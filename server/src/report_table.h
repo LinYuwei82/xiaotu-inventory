@@ -142,6 +142,22 @@ bool send_report_table(const httplib::Request& req, httplib::Response& res,
 
 // 流式版本：produce 把业务行逐条交给 emit（返回 false 表示写出失败），
 // 内存占用与总行数无关；非导出请求返回 false。
+// JSON 列表端点的统一骨架：先尝试导出，未命中再把行逐条映射成 JSON 数组。
+// 这里只收敛「导出分支 → 循环 → json_ok」的重复，不做跨端点的服务/权限注册表，
+// 避免为了抽象而重新拼装各报表不同的过滤与合计逻辑。
+template <typename Row>
+void respond_report_rows(const httplib::Request& req, httplib::Response& res,
+                         const ReportTable& table, const std::vector<Row>& rows,
+                         const std::function<TableRow(const Row&)>& to_table,
+                         const std::function<nlohmann::json(const Row&)>& to_json) {
+  if (send_report_table(req, res, table, rows, to_table)) return;
+  nlohmann::json list = nlohmann::json::array();
+  for (const Row& row : rows) {
+    list.push_back(to_json(row));
+  }
+  json_ok(res, list);
+}
+
 template <typename Row>
 bool send_report_table_stream(
     const httplib::Request& req, httplib::Response& res, const ReportTable& table,
