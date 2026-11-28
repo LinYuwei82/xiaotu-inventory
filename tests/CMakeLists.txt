@@ -64,6 +64,12 @@ target_link_libraries(xiaotu_export_gate_smoke PRIVATE xiaotu_server Threads::Th
 
 add_test(NAME export_gate_smoke COMMAND xiaotu_export_gate_smoke)
 
+add_executable(xiaotu_report_routes_snapshot
+  "${CMAKE_CURRENT_SOURCE_DIR}/report_routes_snapshot.cpp")
+target_link_libraries(xiaotu_report_routes_snapshot PRIVATE xiaotu_server Threads::Threads)
+
+add_test(NAME report_routes_snapshot COMMAND xiaotu_report_routes_snapshot)
+
 add_executable(xiaotu_backup_smoke "${CMAKE_CURRENT_SOURCE_DIR}/backup_smoke.cpp")
 target_link_libraries(xiaotu_backup_smoke PRIVATE xiaotu_core Threads::Threads)
 

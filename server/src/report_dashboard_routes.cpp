@@ -7,6 +7,7 @@
 
 #include "xiaotu/edition.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/qty.h"
 #include "xiaotu/report_service.h"
@@ -16,9 +17,10 @@
 
 namespace xiaotu {
 
+const ReportRouteSpec kReportDashboardRoute{"/api/reports/dashboard", "finance.read"};
+
 void register_report_dashboard_routes(httplib::Server& server, Services& services) {
-  server.Get("/api/reports/dashboard",
-             guard("finance.read",
+  register_report_route(server, kReportDashboardRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      EditionPolicy::instance().require("report.dashboard");
                      const std::string today = req.has_param("today")
@@ -51,7 +53,7 @@ void register_report_dashboard_routes(httplib::Server& server, Services& service
                                        {"profit_cents", result.month_profit_cents}}},
                                      {"stock_value_cents", result.stock_value_cents},
                                      {"top_debtors", debtors}});
-                   }));
+                   });
 }
 
 }  // namespace xiaotu

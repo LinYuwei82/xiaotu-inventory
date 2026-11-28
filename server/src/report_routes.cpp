@@ -1,5 +1,6 @@
 #include <httplib.h>
 
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/services.h"
 
 namespace xiaotu {
@@ -22,6 +23,8 @@ void register_report_fund_ledger_routes(httplib::Server& server, Services& servi
 void register_report_fund_balances_routes(httplib::Server& server, Services& services);
 
 void register_report_routes(httplib::Server& server, Services& services) {
+  // 先校验路由描述（路径唯一、权限非空），避免重复注册后只有后一条生效。
+  validate_report_routes();
   register_report_stock_balance_routes(server, services);
   register_report_inventory_summary_routes(server, services);
   register_report_goods_flow_routes(server, services);

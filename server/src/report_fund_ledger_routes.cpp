@@ -6,6 +6,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/qty.h"
 #include "xiaotu/report_service.h"
@@ -17,10 +18,11 @@ namespace xiaotu {
 
 using namespace report_common;
 
+const ReportRouteSpec kReportFundLedgerRoute{"/api/reports/fund-ledger", "finance.read"};
+
 void register_report_fund_ledger_routes(httplib::Server& server, Services& services) {
   // 资金流水（现金日记账）：包含期初行与逐行余额，按账户 + 日期筛选。
-  server.Get("/api/reports/fund-ledger",
-             guard("finance.read",
+  register_report_route(server, kReportFundLedgerRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      // account_id：数字为指定账户，0 为历史「未指定账户」，all 为全部账户。
                      std::int64_t account_id = 0;
@@ -101,7 +103,7 @@ void register_report_fund_ledger_routes(httplib::Server& server, Services& servi
                        });
                      }
                      json_ok(res, list);
-                   }));
+                   });
 
 
 }

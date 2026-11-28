@@ -7,6 +7,7 @@
 
 #include "xiaotu/edition.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/qty.h"
 #include "xiaotu/report_service.h"
@@ -35,9 +36,10 @@ nlohmann::json profit_to_json(const SalesProfitRow& row) {
 
 }  // namespace
 
+const ReportRouteSpec kReportSalesProfitRoute{"/api/reports/sales-profit", "finance.read"};
+
 void register_report_sales_profit_routes(httplib::Server& server, Services& services) {
-  server.Get("/api/reports/sales-profit",
-             guard("finance.read",
+  register_report_route(server, kReportSalesProfitRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      EditionPolicy::instance().require("report.profit");
                      const ReportFilter filter = parse_filter(req);
@@ -99,7 +101,7 @@ void register_report_sales_profit_routes(httplib::Server& server, Services& serv
                        list.push_back(item);
                      }
                      json_ok(res, list);
-                   }));
+                   });
 
 
 }

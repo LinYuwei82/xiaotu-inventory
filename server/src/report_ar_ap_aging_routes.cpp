@@ -6,6 +6,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/qty.h"
 #include "xiaotu/report_service.h"
@@ -35,9 +36,10 @@ nlohmann::json aging_to_json(const AgingRow& row) {
 
 }  // namespace
 
+const ReportRouteSpec kReportAgingRoute{"/api/reports/ar-ap-aging", "finance.read"};
+
 void register_report_aging_routes(httplib::Server& server, Services& services) {
-  server.Get("/api/reports/ar-ap-aging",
-             guard("finance.read",
+  register_report_route(server, kReportAgingRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      int direction = 0;
                      if (req.has_param("direction")) {
@@ -105,7 +107,7 @@ void register_report_aging_routes(httplib::Server& server, Services& services) {
                        list.push_back(aging_to_json(row));
                      }
                      json_ok(res, list);
-                   }));
+                   });
 }
 
 }  // namespace xiaotu

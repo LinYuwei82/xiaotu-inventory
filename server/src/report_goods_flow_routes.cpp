@@ -7,6 +7,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/models.h"
 #include "xiaotu/qty.h"
@@ -41,9 +42,10 @@ nlohmann::json flow_to_json(const GoodsFlowRow& row) {
 
 }  // namespace
 
+const ReportRouteSpec kReportGoodsFlowRoute{"/api/reports/goods-flow", "stock.read"};
+
 void register_report_goods_flow_routes(httplib::Server& server, Services& services) {
-  server.Get("/api/reports/goods-flow",
-             guard("stock.read",
+  register_report_route(server, kReportGoodsFlowRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const ReportFilter filter = parse_filter(req);
                      const auto rows = services.reports.goods_flow(filter);
@@ -92,7 +94,7 @@ void register_report_goods_flow_routes(httplib::Server& server, Services& servic
                                TableCell::money_of(row.adjust_amount_cents)};
                          },
                          [](const GoodsFlowRow& row) { return flow_to_json(row); });
-                   }));
+                   });
 
 
 }

@@ -7,6 +7,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/models.h"
 #include "xiaotu/qty.h"
@@ -17,10 +18,11 @@
 
 namespace xiaotu {
 
+const ReportRouteSpec kReportCostRecalcRoute{"/api/stock/cost-recalc", "stock.read"};
+
 void register_report_cost_recalc_routes(httplib::Server& server, Services& services) {
   // 成本重算只读核对：按流水重放移动加权平均，与账面结存比对，不写回。
-  server.Get("/api/stock/cost-recalc",
-             guard("stock.read",
+  register_report_route(server, kReportCostRecalcRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const std::int64_t item_id =
                          req.has_param("item_id") ? parse_id(req.get_param_value("item_id")) : 0;
@@ -52,7 +54,7 @@ void register_report_cost_recalc_routes(httplib::Server& server, Services& servi
                                       {"qty_difference_count", result.qty_difference_count},
                                       {"differences", differences},
                                   });
-                   }));
+                   });
 }
 
 }  // namespace xiaotu

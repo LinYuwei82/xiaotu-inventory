@@ -44,6 +44,7 @@ add_library(xiaotu_server STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_purchase_detail_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_purchase_summary_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_routes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_route_registry.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_sales_detail_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_sales_profit_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_sales_summary_routes.cpp"

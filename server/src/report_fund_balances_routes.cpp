@@ -6,6 +6,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/qty.h"
 #include "xiaotu/report_service.h"
@@ -18,10 +19,11 @@ namespace xiaotu {
 
 using namespace report_common;
 
+const ReportRouteSpec kReportFundBalancesRoute{"/api/reports/fund-balances", "finance.read"};
+
 void register_report_fund_balances_routes(httplib::Server& server, Services& services) {
   // 账户余额一览：期初 + 累计收入 − 累计支出。
-  server.Get("/api/reports/fund-balances",
-             guard("finance.read",
+  register_report_route(server, kReportFundBalancesRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const std::string as_of =
                          req.has_param("as_of") ? req.get_param_value("as_of") : "";
@@ -64,7 +66,7 @@ void register_report_fund_balances_routes(httplib::Server& server, Services& ser
                        });
                      }
                      json_ok(res, list);
-                   }));
+                   });
 }
 
 }  // namespace xiaotu

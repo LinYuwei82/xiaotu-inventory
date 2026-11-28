@@ -7,6 +7,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/models.h"
 #include "xiaotu/qty.h"
@@ -85,9 +86,10 @@ std::string qty_direction_label(int direction) {
 
 }  // namespace
 
+const ReportRouteSpec kReportStockLedgerRoute{"/api/reports/stock-ledger", "stock.read"};
+
 void register_report_stock_ledger_routes(httplib::Server& server, Services& services) {
-  server.Get("/api/reports/stock-ledger",
-             guard("stock.read",
+  register_report_route(server, kReportStockLedgerRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      ReportFilter filter = parse_filter(req);
                      const std::string flow =
@@ -171,7 +173,7 @@ void register_report_stock_ledger_routes(httplib::Server& server, Services& serv
                                                  {"totals",
                                                   {{"qty", qty_text(totals.qty)},
                                                    {"amount_cents", totals.amount_cents}}}});
-                   }));
+                   });
 
 
 }

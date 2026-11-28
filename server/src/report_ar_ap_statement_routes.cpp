@@ -6,6 +6,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/qty.h"
 #include "xiaotu/report_service.h"
@@ -81,9 +82,10 @@ nlohmann::json statement_to_json(const StatementResult& result) {
 
 }  // namespace
 
+const ReportRouteSpec kReportStatementRoute{"/api/reports/statement", "finance.read"};
+
 void register_report_statement_routes(httplib::Server& server, Services& services) {
-  server.Get("/api/reports/statement",
-             guard("finance.read",
+  register_report_route(server, kReportStatementRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const std::string partner_key =
                          req.has_param("partner_key") ? req.get_param_value("partner_key") : "";
@@ -204,7 +206,7 @@ void register_report_statement_routes(httplib::Server& server, Services& service
                      nlohmann::json body = statement_to_json(result);
                      body["data_scope"] = kArApScope;
                      json_ok(res, body);
-                   }));
+                   });
 
 
 }

@@ -7,6 +7,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/models.h"
 #include "xiaotu/qty.h"
@@ -41,10 +42,11 @@ std::string other_flow_scope(const ReportFilter& filter) {
 
 }  // namespace
 
+const ReportRouteSpec kReportOtherFlowRoute{"/api/reports/other-flow-summary", "stock.read"};
+
 void register_report_other_flow_routes(httplib::Server& server, Services& services) {
   // 其他出入库按业务类型汇总：入库与出库分列，固定顺序赠品/期初/领用/报损/其他。
-  server.Get("/api/reports/other-flow-summary",
-             guard("stock.read",
+  register_report_route(server, kReportOtherFlowRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      ReportFilter filter = parse_filter(req);
                      if (req.has_param("biz_category")) {
@@ -71,7 +73,7 @@ void register_report_other_flow_routes(httplib::Server& server, Services& servic
                          [](const OtherFlowSummaryRow& row) {
                            return other_flow_to_json(row);
                          });
-                   }));
+                   });
 }
 
 }  // namespace xiaotu

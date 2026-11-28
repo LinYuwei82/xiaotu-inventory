@@ -5,6 +5,7 @@
 #include <string>
 
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/qty.h"
 #include "xiaotu/report_service.h"
@@ -68,10 +69,11 @@ nlohmann::json purchase_totals_to_json(const PurchaseSummaryTotals& totals) {
 
 }  // namespace
 
+const ReportRouteSpec kReportPurchaseSummaryRoute{"/api/reports/purchase-summary", "finance.read"};
+
 void register_report_purchase_summary_routes(httplib::Server& server, Services& services) {
   // 采购汇总：by=supplier（默认）按供应商名称升序，by=item 按商品编码升序。
-  server.Get("/api/reports/purchase-summary",
-             guard("finance.read",
+  register_report_route(server, kReportPurchaseSummaryRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const ReportFilter filter = parse_filter(req);
                      const std::string by =
@@ -170,7 +172,7 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                      }
                      json_ok(res, nlohmann::json{{"rows", list},
                                                  {"totals", purchase_totals_to_json(totals)}});
-                   }));
+                   });
 }
 
 }  // namespace xiaotu

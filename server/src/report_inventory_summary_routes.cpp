@@ -7,6 +7,7 @@
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
+#include "xiaotu/report_route_registry.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/models.h"
 #include "xiaotu/qty.h"
@@ -41,9 +42,10 @@ nlohmann::json summary_to_json(const InventorySummaryRow& row) {
 
 }  // namespace
 
+const ReportRouteSpec kReportInventorySummaryRoute{"/api/reports/inventory-summary", "stock.read"};
+
 void register_report_inventory_summary_routes(httplib::Server& server, Services& services) {
-  server.Get("/api/reports/inventory-summary",
-             guard("stock.read",
+  register_report_route(server, kReportInventorySummaryRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const ReportFilter filter = parse_filter(req);
                      const auto rows = services.reports.inventory_summary(filter);
@@ -105,7 +107,7 @@ void register_report_inventory_summary_routes(httplib::Server& server, Services&
                        list.push_back(summary_to_json(row));
                      }
                      json_ok(res, list);
-                   }));
+                   });
 }
 
 }  // namespace xiaotu
