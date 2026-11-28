@@ -34,6 +34,10 @@ void load_role_permissions(Db& db) {
 }
 
 bool role_has_permission(std::string_view role, std::string_view permission) {
+  // 空角色/空权限码一律拒绝：没有会话的上下文不会被误判为有权限。
+  if (role.empty() || permission.empty()) {
+    return false;
+  }
   const auto& table = mutable_table();
   const auto it = table.find(std::string(role));
   if (it == table.end()) {

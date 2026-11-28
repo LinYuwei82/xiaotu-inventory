@@ -269,6 +269,7 @@ void HttpServer::start_update_scheduler() {
 }
 
 void HttpServer::update_scheduler_loop() {
+  set_system_context();
   using namespace std::chrono;
   std::mt19937 rng(static_cast<std::mt19937::result_type>(
       steady_clock::now().time_since_epoch().count()));
@@ -367,6 +368,7 @@ bool HttpServer::start_update_download(const UpdateSettings& settings,
   }
   const std::filesystem::path directory = update_download_dir();
   update_job_thread_ = std::thread([this, settings, manifest_file, manifest, directory, retry]() {
+    set_system_context();
     for (int attempt = 1; attempt <= 3; ++attempt) {
       if (stopping_.load() || update_job_cancel_.load()) {
         std::lock_guard<std::mutex> lock(update_job_mutex_);

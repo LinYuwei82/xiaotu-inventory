@@ -25,6 +25,7 @@
 
 #include "xiaotu/audit.h"
 #include "xiaotu/backup.h"
+#include "xiaotu/context.h"
 #include "xiaotu/customer_service.h"
 #include "xiaotu/document.h"
 #include "xiaotu/edition.h"
@@ -263,6 +264,15 @@ int main() {
       check(xiaotu::role_has_permission("viewer", "item.read"), "只读角色应能查询商品");
       check(!xiaotu::role_has_permission("viewer", "item.write"), "只读角色不应能修改商品");
       check(!xiaotu::role_has_permission("ghost", "item.read"), "未登记角色应一律拒绝");
+      check(!xiaotu::role_has_permission("", "item.read"), "空角色应一律拒绝");
+      check(!xiaotu::role_has_permission("admin", ""), "空权限码应一律拒绝");
+      // 默认上下文不得自带任何角色；后台任务显式声明 system 身份且不获得权限。
+      check(xiaotu::RequestContext{}.role.empty(), "请求上下文默认角色应为空");
+      xiaotu::set_system_context();
+      check(xiaotu::current_context().user == "system", "系统上下文用户应为 system");
+      check(xiaotu::current_context().role.empty(), "系统上下文不应带角色");
+      check(!xiaotu::role_has_permission(xiaotu::current_context().role, "item.read"),
+            "系统上下文不应获得业务权限");
       check(xiaotu::role_has_permission("operator", "print.template.write"),
             "操作员应能维护打印模板");
       check(xiaotu::role_has_permission("viewer", "print.template.read"),

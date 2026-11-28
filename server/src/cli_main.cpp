@@ -16,6 +16,7 @@
 #include "xiaotu/audit.h"
 #include "xiaotu/backup.h"
 #include "xiaotu/config.h"
+#include "xiaotu/context.h"
 #include "xiaotu/customer_service.h"
 #include "xiaotu/db.h"
 #include "xiaotu/edition.h"
@@ -174,6 +175,7 @@ class DailyBackupScheduler {
 
  private:
   void loop() {
+    xiaotu::set_system_context();
     while (running_.load()) {
       // 首检延时（方案：启动速度优化 P1-5）：先等 60s 再跑首次备份，
       // 避开启动期与首请求抢 DB/磁盘；「补当天备份」语义不变（下次启动仍会补）。
@@ -491,7 +493,10 @@ int main(int argc, char** argv) {
     if (db.schema_version() != previous_version || !database_existed) {
       run_credit_mirror_repair();
     } else {
-      repair_thread = std::thread(run_credit_mirror_repair);
+      repair_thread = std::thread([run_credit_mirror_repair] {
+        xiaotu::set_system_context();
+        run_credit_mirror_repair();
+      });
     }
     xiaotu::load_role_permissions(db);
     xiaotu::log_info("启动耗时 阶段=角色加载 elapsed=" + std::to_string(stage_ms()) + "ms");

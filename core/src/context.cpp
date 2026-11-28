@@ -12,6 +12,12 @@ RequestContext& current_context() { return t_context; }
 
 std::string current_user() { return t_context.user; }
 
+void set_system_context() {
+  t_context = RequestContext{};
+  t_context.user = "system";
+  t_context.role.clear();
+}
+
 AuditStamp audit_stamp() {
   AuditStamp stamp;
   stamp.at = now_text();
