@@ -1149,6 +1149,35 @@ const std::vector<Migration>& all_migrations() {
 
 std::string_view partner_id_backfill_sql() { return kV36; }
 
+namespace {
+
+// 全新库的基线脚本：把发布过的迁移按顺序拼接后一次执行。
+// 空库没有历史数据需要回填，逐版执行与一次执行得到的结构完全一致，
+// 区别只在写事务次数（每次提交都要落盘）。
+std::string baseline_sql(int target_version) {
+  std::string sql;
+  for (const Migration& migration : all_migrations()) {
+    if (migration.version > target_version) {
+      break;
+    }
+    sql += migration.sql;
+    sql += '\n';
+  }
+  return sql;
+}
+
+// 是否已有业务表：用于区分「全新库」与「早期版本创建、尚无迁移记录的库」。
+bool has_user_schema(Db& db) {
+  bool found = false;
+  db.read([&](Conn& conn) {
+    Stmt stmt(conn, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'warehouse';");
+    found = stmt.step();
+  });
+  return found;
+}
+
+}  // namespace
+
 void migrate_to(Db& db, int target_version) {
   db.write_raw([&](Conn& conn) {
     exec_sql(conn,
@@ -1168,6 +1197,42 @@ void migrate_to(Db& db, int target_version) {
     }
   });
 
+  // 全新库走基线：单事务建到最新版本并登记全部版本记录，避免 40 次写事务提交；
+  // 老库（有业务表或已有版本记录）仍逐版升级，迁移前的探测与回填逻辑保持不变。
+  const int latest = target_schema_version();
+  bool baselined = false;
+  if (applied.empty() && target_version >= latest && !has_user_schema(db)) {
+    const std::string sql = baseline_sql(latest);
+    db.write_raw([&](Conn& conn) {
+      exec_sql(conn, "BEGIN IMMEDIATE;");
+      try {
+        exec_sql(conn, sql);
+        for (const Migration& migration : all_migrations()) {
+          if (migration.version > latest) {
+            break;
+          }
+          Stmt record(conn,
+                      "INSERT INTO schema_migration (version, name, checksum, applied_at)"
+                      " VALUES (?, ?, ?, ?);");
+          record.bind(1, static_cast<std::int64_t>(migration.version))
+              .bind(2, migration.name)
+              .bind(3, checksum_of(migration.sql))
+              .bind(4, now_text())
+              .run();
+        }
+        exec_sql(conn, "PRAGMA user_version = " + std::to_string(latest) + ";");
+        exec_sql(conn, "COMMIT;");
+      } catch (...) {
+        try {
+          exec_sql(conn, "ROLLBACK;");
+        } catch (...) {
+        }
+        throw;
+      }
+    });
+    baselined = true;
+  }
+
   // v12 及更早的老库里，零金额流水是合法数据（旧 CHECK 只约束 qty <> 0），
   // 而 v13 重建 stock_ledger 时新增的 CHECK(amount_cents <> 0) 会让拷贝整批失败，
   // 升级被拦停。已发布脚本不允许修改，这里在 v13 执行前探测违例老流水：
@@ -1175,7 +1240,7 @@ void migrate_to(Db& db, int target_version) {
   // 必须跨步骤保持：违例行落在 v13 重建出的新表里，v15 还会按方向 UPDATE 盘点流水。
   bool ledger_check_suppressed = false;
   for (const Migration& migration : all_migrations()) {
-    if (migration.version > target_version) {
+    if (baselined || migration.version > target_version) {
       break;
     }
     const std::string checksum = checksum_of(migration.sql);
