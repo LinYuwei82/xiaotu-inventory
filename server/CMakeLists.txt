@@ -17,6 +17,7 @@ add_library(xiaotu_server STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/health_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/instance_lock.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/local_auth_common.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/metrics.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/local_auth_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/login_limiter.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/masterdata_routes.cpp"

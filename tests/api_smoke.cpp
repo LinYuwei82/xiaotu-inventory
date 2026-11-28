@@ -283,6 +283,27 @@ void run_server_mode(const std::filesystem::path& dir) {
 
   client.set_default_headers({{"Cookie", cookie}, {"X-CSRF-Token", csrf}});
 
+  // 运行指标：请求计数、延迟直方桶、数据库慢块与导出闸门状态都应可见。
+  // 先发一个已鉴权的业务请求，确保累计计数不为 0（指标端点自身的请求在响应后才计入）。
+  const auto items_for_metrics = client.Get("/api/items");
+  check(items_for_metrics && items_for_metrics->status == 200, "登录后应能读取主数据");
+  const auto metrics = client.Get("/api/metrics");
+  check(metrics && metrics->status == 200, "/api/metrics 应返回 200");
+  if (metrics && metrics->status == 200) {
+    const auto body = nlohmann::json::parse(metrics->body);
+    check(body.contains("requests") && body["requests"].value("total", 0) >= 1,
+          "/api/metrics 应统计请求总数");
+    check(body["requests"].contains("latency_ms") &&
+              body["requests"]["latency_ms"].contains("buckets"),
+          "/api/metrics 应返回延迟直方桶");
+    check(body.contains("sql") && body["sql"].value("blocks", 0) >= 1,
+          "/api/metrics 应统计数据库访问块");
+    check(body["sql"].value("slow_threshold_ms", 0) == 200,
+          "/api/metrics 应返回慢 SQL 阈值");
+    check(body.contains("export") && body["export"].value("limit", 0) >= 1,
+          "/api/metrics 应返回导出闸门状态");
+  }
+
   const auto me = client.Get("/api/me");
   check(me && me->status == 200, "登录后 /api/me 应返回 200");
 

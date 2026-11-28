@@ -1,6 +1,7 @@
 #include "xiaotu/db.h"
 
 #include <algorithm>
+#include <atomic>
 #include <ctime>
 #include <utility>
 
@@ -9,6 +10,32 @@
 #include "xiaotu/platform.h"
 
 namespace xiaotu {
+namespace {
+
+// 统计一次 Db 访问块（可能含多条语句，含事务提交）的耗时。
+// 只在块结束时做两次原子累加，避免给热路径加锁。
+class SqlBlockTimer {
+ public:
+  SqlBlockTimer(std::atomic<std::uint64_t>& blocks, std::atomic<std::uint64_t>& slow_blocks)
+      : blocks_(blocks), slow_(slow_blocks), start_(std::chrono::steady_clock::now()) {}
+
+  ~SqlBlockTimer() {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - start_)
+                             .count();
+    blocks_.fetch_add(1, std::memory_order_relaxed);
+    if (elapsed >= static_cast<long long>(Db::kSlowSqlThresholdMs)) {
+      slow_.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+ private:
+  std::atomic<std::uint64_t>& blocks_;
+  std::atomic<std::uint64_t>& slow_;
+  std::chrono::steady_clock::time_point start_;
+};
+
+}  // namespace
 
 // ---- Conn ----
 
@@ -62,6 +89,7 @@ Db::Db(std::filesystem::path file, int read_connections, std::chrono::millisecon
 Db::~Db() = default;
 
 void Db::write(const std::function<void(Conn&)>& fn) {
+  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
   // 写锁不能无限等：一次大导入占住写连接时，其他写请求（保存单据、记审计）
   // 会全部堆在这里，客户端也拿不到任何反馈。超时让调用方回 503 重试。
   std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
@@ -80,6 +108,7 @@ void Db::write(const std::function<void(Conn&)>& fn) {
 }
 
 void Db::write_durable(const std::function<void(Conn&)>& fn) {
+  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
   std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
   if (!lock.try_lock_for(wait_timeout_)) {
     throw AppError("DB_BUSY", "数据库繁忙，请稍后重试");
@@ -107,6 +136,7 @@ void Db::write_durable(const std::function<void(Conn&)>& fn) {
 }
 
 void Db::write_raw(const std::function<void(Conn&)>& fn) {
+  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
   std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
   if (!lock.try_lock_for(wait_timeout_)) {
     throw AppError("DB_BUSY", "数据库繁忙，请稍后重试");
@@ -116,6 +146,7 @@ void Db::write_raw(const std::function<void(Conn&)>& fn) {
 }
 
 void Db::read(const std::function<void(Conn&)>& fn) const {
+  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
   std::size_t index = reads_.size();
   {
     std::unique_lock<std::mutex> lock(pool_mutex_);
@@ -179,6 +210,14 @@ std::string Db::durability_text() {
     text = journal + "/synchronous=" + (conn.raw_.durable() ? "FULL" : "NORMAL");
   });
   return text;
+}
+
+Db::SqlStats Db::sql_stats() const {
+  SqlStats stats;
+  stats.blocks = sql_blocks_.load(std::memory_order_relaxed);
+  stats.slow_blocks = sql_slow_blocks_.load(std::memory_order_relaxed);
+  stats.slow_threshold_ms = kSlowSqlThresholdMs;
+  return stats;
 }
 
 void exec_sql(Conn& conn, std::string_view sql) { conn.raw_.exec(sql); }

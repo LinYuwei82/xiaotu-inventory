@@ -17,10 +17,13 @@
 #include "xiaotu/auth_middleware.h"
 #include "xiaotu/context.h"
 #include "xiaotu/error.h"
+#include "xiaotu/export_gate.h"
+#include "xiaotu/http_guard.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/ids.h"
 #include "xiaotu/log.h"
 #include "xiaotu/masterdata_io.h"
+#include "xiaotu/metrics.h"
 #include "xiaotu/routes.h"
 #include "xiaotu/services.h"
 #include "xiaotu/update.h"
@@ -158,6 +161,43 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
   register_system_routes();
   // 先注册全部 API 业务路由，再注册静态资源兜底路由，避免正则把 /api/* 吞掉。
   register_routes();
+  // 运行指标：只读进程内计数，不查业务表、不落盘，避免监控本身放大开销。
+  server_->Get("/api/metrics", guard("setting.read", [this](const httplib::Request&,
+                                                            httplib::Response& res) {
+    const RequestMetrics::Snapshot requests = RequestMetrics::instance().snapshot();
+    const Db::SqlStats sql = services_.db.sql_stats();
+    const ExportLimiter& exports = report_export_limiter();
+    const nlohmann::json latency{
+        {"lt_10", requests.latency.lt_10},
+        {"lt_50", requests.latency.lt_50},
+        {"lt_100", requests.latency.lt_100},
+        {"lt_300", requests.latency.lt_300},
+        {"lt_1000", requests.latency.lt_1000},
+        {"lt_3000", requests.latency.lt_3000},
+        {"ge_3000", requests.latency.ge_3000},
+    };
+    nlohmann::json top_paths = nlohmann::json::array();
+    for (const auto& [path, count] : requests.top_paths) {
+      top_paths.push_back({{"path", path}, {"count", count}});
+    }
+    json_ok(res, nlohmann::json{
+                     {"requests",
+                      {{"total", requests.total},
+                       {"client_errors", requests.client_errors},
+                       {"server_errors", requests.server_errors},
+                       {"latency_ms",
+                        {{"sum", requests.total_ms}, {"max", requests.max_ms}, {"buckets", latency}}},
+                       {"top_paths", top_paths}}},
+                     {"sql",
+                      {{"blocks", sql.blocks},
+                       {"slow", sql.slow_blocks},
+                       {"slow_threshold_ms", sql.slow_threshold_ms}}},
+                     {"export",
+                      {{"in_use", exports.in_use()},
+                       {"limit", exports.limit()},
+                       {"rejected", exports.rejected()}}},
+                 });
+  }));
   register_static_routes();
 }
 

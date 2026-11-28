@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -90,6 +91,15 @@ class Db {
   std::int64_t schema_version() const;
   // 写连接当前的日志模式与同步档位，如 "wal/synchronous=NORMAL"，用于启动日志。
   std::string durability_text();
+  // 数据库访问的轻量统计：以一次 read/write 回调为一个「块」（含事务提交），
+  // 仅累加原子计数，供 /api/metrics 排查慢查询，不做采样或持久化。
+  struct SqlStats {
+    std::uint64_t blocks = 0;
+    std::uint64_t slow_blocks = 0;
+    std::uint64_t slow_threshold_ms = 0;
+  };
+  static constexpr std::uint64_t kSlowSqlThresholdMs = 200;
+  SqlStats sql_stats() const;
   const std::filesystem::path& file() const { return file_; }
 
  private:
@@ -101,6 +111,8 @@ class Db {
   mutable std::mutex pool_mutex_;
   mutable std::condition_variable pool_cv_;
   std::chrono::milliseconds wait_timeout_;
+  mutable std::atomic<std::uint64_t> sql_blocks_{0};
+  mutable std::atomic<std::uint64_t> sql_slow_blocks_{0};
   struct ReadSlot {
     std::unique_ptr<IConn> conn;
     bool busy = false;
