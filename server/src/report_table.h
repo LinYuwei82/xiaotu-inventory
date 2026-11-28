@@ -7,11 +7,13 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "report_common.h"
+#include "xiaotu/export_gate.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/xlsx.h"
 
@@ -104,7 +106,12 @@ template <typename Row>
 bool send_report_table(const httplib::Request& req, httplib::Response& res,
                        const ReportTable& table, const std::vector<Row>& rows,
                        const std::function<TableRow(const Row&)>& map_row) {
-  if (csv_requested(req)) {
+  const bool want_csv = csv_requested(req);
+  const bool want_xlsx = xlsx_requested(req);
+  if (!want_csv && !want_xlsx) return false;
+  // 整段导出（序列化 + 内容交付）共用同一个并发槽位，超限抛 EXPORT_BUSY。
+  auto lease = std::make_shared<ExportLease>(acquire_report_export_slot());
+  if (want_csv) {
     std::string csv;
     csv_preamble(csv, table.title, table.scope);
     csv_row(csv, table.header);
@@ -114,10 +121,10 @@ bool send_report_table(const httplib::Request& req, httplib::Response& res,
     if (!table.total.empty()) {
       csv_row(csv, csv_cells(table.total));
     }
-    send_csv(res, table.file_stem + "-" + date_stamp() + ".csv", csv);
+    send_csv(res, table.file_stem + "-" + date_stamp() + ".csv", csv, lease);
     return true;
   }
-  if (xlsx_requested(req)) {
+  if (want_xlsx) {
     XlsxSheet sheet(table.title);
     xlsx_preamble(sheet, table.title, table.scope);
     sheet.add_header_row(table.header);
@@ -127,7 +134,7 @@ bool send_report_table(const httplib::Request& req, httplib::Response& res,
     if (!table.total.empty()) {
       sheet.add_row(xlsx_cells(table.total));
     }
-    send_xlsx(res, table.file_stem + "-" + date_stamp() + ".xlsx", sheet.build());
+    send_xlsx(res, table.file_stem + "-" + date_stamp() + ".xlsx", sheet.build(), lease);
     return true;
   }
   return false;
@@ -140,23 +147,30 @@ bool send_report_table_stream(
     const httplib::Request& req, httplib::Response& res, const ReportTable& table,
     const std::function<bool(const std::function<bool(const Row&)>&)>& produce,
     const std::function<TableRow(const Row&)>& map_row) {
-  if (csv_requested(req)) {
+  const bool want_csv = csv_requested(req);
+  const bool want_xlsx = xlsx_requested(req);
+  if (!want_csv && !want_xlsx) return false;
+  // 槽位覆盖「逐行取数 + 写出」整段；CSV 由 provider 持有到响应结束。
+  auto lease = std::make_shared<ExportLease>(acquire_report_export_slot());
+  if (want_csv) {
     // provider 在路由处理器返回后才触发，必须按值捕获，否则引用会悬空。
-    send_csv_stream(res, table.file_stem + "-" + date_stamp() + ".csv",
-                    [table, produce, map_row](httplib::DataSink& sink, CsvStream& out) {
-                      std::string preamble;
-                      csv_preamble(preamble, table.title, table.scope);
-                      if (!out.raw(sink, preamble)) return false;
-                      if (!out.row(sink, table.header)) return false;
-                      const bool streamed = produce([&](const Row& row) {
-                        return out.row(sink, csv_cells(map_row(row)));
-                      });
-                      if (!streamed) return false;
-                      return table.total.empty() || out.row(sink, csv_cells(table.total));
-                    });
+    send_csv_stream(
+        res, table.file_stem + "-" + date_stamp() + ".csv",
+        [table, produce, map_row](httplib::DataSink& sink, CsvStream& out) {
+          std::string preamble;
+          csv_preamble(preamble, table.title, table.scope);
+          if (!out.raw(sink, preamble)) return false;
+          if (!out.row(sink, table.header)) return false;
+          const bool streamed = produce([&](const Row& row) {
+            return out.row(sink, csv_cells(map_row(row)));
+          });
+          if (!streamed) return false;
+          return table.total.empty() || out.row(sink, csv_cells(table.total));
+        },
+        lease);
     return true;
   }
-  if (xlsx_requested(req)) {
+  if (want_xlsx) {
     XlsxStreamWriter sheet(table.title);
     xlsx_preamble(sheet, table.title, table.scope);
     sheet.add_header_row(table.header);
@@ -172,7 +186,7 @@ bool send_report_table_stream(
       json_error(res, 500, "EXPORT_FAILED", "导出文件生成失败");
       return true;
     }
-    send_xlsx_file(res, table.file_stem + "-" + date_stamp() + ".xlsx", path);
+    send_xlsx_file(res, table.file_stem + "-" + date_stamp() + ".xlsx", path, lease);
     return true;
   }
   return false;

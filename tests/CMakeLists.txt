@@ -58,6 +58,12 @@ target_link_libraries(xiaotu_system_shutdown_smoke PRIVATE xiaotu_server Threads
 
 add_test(NAME system_shutdown_smoke COMMAND xiaotu_system_shutdown_smoke)
 
+# 导出并发闸门：限流器与租约语义，不启动 HTTP 服务。
+add_executable(xiaotu_export_gate_smoke "${CMAKE_CURRENT_SOURCE_DIR}/export_gate_smoke.cpp")
+target_link_libraries(xiaotu_export_gate_smoke PRIVATE xiaotu_server Threads::Threads)
+
+add_test(NAME export_gate_smoke COMMAND xiaotu_export_gate_smoke)
+
 add_executable(xiaotu_backup_smoke "${CMAKE_CURRENT_SOURCE_DIR}/backup_smoke.cpp")
 target_link_libraries(xiaotu_backup_smoke PRIVATE xiaotu_core Threads::Threads)
 

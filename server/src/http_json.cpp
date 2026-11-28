@@ -69,6 +69,9 @@ void json_from_exception(httplib::Response& res, const AppError& error) {
   } else if (code == "DB_BUSY") {
     // 读池已满：属于临时拥塞，让客户端稍后重试而不是当成请求错误。
     status = 503;
+  } else if (code == "EXPORT_BUSY") {
+    // 导出并发闸门已满：同样是临时拥塞，回 429 让前端退避重试。
+    status = 429;
   } else if (code == "BIND_FAILED" || code == "INTERNAL") {
     status = 500;
   }

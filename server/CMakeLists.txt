@@ -8,6 +8,7 @@ add_library(xiaotu_server STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/backup_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/config.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/document_routes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/export_gate.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/finance_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/http_guard.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/http_json.cpp"

@@ -33,6 +33,10 @@ namespace {
 // 单机版本机口令开关：键不存在=从未询问，'1'=已启用门禁，'0'=已选择跳过。
 constexpr const char* kLocalPasswordSettingKey = "local_password_enabled";
 
+// 显式线程池规模：读连接池默认 4、导出并发闸门 2，8 个 worker 足以覆盖
+// 会话校验 + 常规读写 + 少量导出；再大只会让慢查询在内存里排队。
+constexpr std::size_t kHttpWorkerCount = 8;
+
 // 导出入口：报表/主子表的 format=csv|xlsx，以及主数据 /export。
 bool is_export_request(const httplib::Request& req) {
   if (req.method != "GET") {
@@ -95,6 +99,9 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
   // （默认 5s）为止；浏览器每个页面会开多条连接，用户一多新请求就要排队数秒。
   // 关掉复用后线程只在处理请求时被占用，局域网新建连接的开销远小于排队等待。
   server_->set_keep_alive_max_count(1);
+  // 显式固定线程池：不依赖 httplib 的硬件并发默认值，避免不同机器上
+  // 工作线程数漂移导致导出/慢查询的排队行为不可预期。
+  server_->new_task_queue = [] { return new httplib::ThreadPool(kHttpWorkerCount); };
 
   // 访问日志只记录方法、路径、状态与请求标识；查询串、Cookie 与请求体不落盘。
   server_->set_logger([](const httplib::Request& req, const httplib::Response& res) {
