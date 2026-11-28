@@ -1,0 +1,2 @@
+
+ALTER TABLE doc_header ADD COLUMN remark TEXT NOT NULL DEFAULT '';

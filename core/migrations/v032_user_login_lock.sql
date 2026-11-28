@@ -1,0 +1,4 @@
+
+ALTER TABLE app_user ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE app_user ADD COLUMN failed_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE app_user ADD COLUMN locked_until TEXT NOT NULL DEFAULT '';

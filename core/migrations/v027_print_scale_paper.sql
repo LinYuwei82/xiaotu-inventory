@@ -1,0 +1,3 @@
+
+ALTER TABLE print_template ADD COLUMN paper_kind TEXT NOT NULL DEFAULT 'SHEET';
+ALTER TABLE print_template ADD COLUMN scale_mode TEXT NOT NULL DEFAULT 'FIT_WIDTH';

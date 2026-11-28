@@ -1,0 +1,5 @@
+
+ALTER TABLE doc_line ADD COLUMN batch_no TEXT NOT NULL DEFAULT '';
+ALTER TABLE doc_line ADD COLUMN expiry_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE stock_ledger ADD COLUMN batch_no TEXT NOT NULL DEFAULT '';
+ALTER TABLE stock_ledger ADD COLUMN expiry_date TEXT NOT NULL DEFAULT '';

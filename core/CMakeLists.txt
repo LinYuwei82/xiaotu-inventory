@@ -71,6 +71,24 @@ if(MSVC)
   set_source_files_properties(${ARGON2_SOURCES} PROPERTIES COMPILE_OPTIONS "/wd4804")
 endif()
 
+# 迁移脚本文件化：core/migrations/vNNN_*.sql 在构建期生成内嵌头，
+# migrations.cpp 只读这张表，不再保留 SQL 字符串字面量。
+file(GLOB MIGRATION_SQL_FILES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/migrations/v[0-9][0-9][0-9]_*.sql")
+list(SORT MIGRATION_SQL_FILES)
+set(MIGRATIONS_EMBED_DIR "${CMAKE_CURRENT_BINARY_DIR}/gen")
+set(MIGRATIONS_EMBED_HEADER "${MIGRATIONS_EMBED_DIR}/migrations_data.h")
+add_custom_command(
+  OUTPUT "${MIGRATIONS_EMBED_HEADER}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${MIGRATIONS_EMBED_DIR}"
+  COMMAND "${CMAKE_COMMAND}"
+          "-DMIGRATION_DIR=${CMAKE_CURRENT_SOURCE_DIR}/migrations"
+          "-DOUTPUT=${MIGRATIONS_EMBED_HEADER}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_migrations.cmake"
+  DEPENDS ${MIGRATION_SQL_FILES} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_migrations.cmake"
+  COMMENT "生成迁移脚本内嵌头"
+  VERBATIM)
+
 add_library(xiaotu_core STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/audit.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/context.cpp"
@@ -116,6 +134,7 @@ add_library(xiaotu_core STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_state.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/user_service.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/xlsx_reader.cpp"
+  ${MIGRATIONS_EMBED_HEADER}
   ${XIAOTU_GENERATED_CORE_SOURCES}
   "${SQLITE_SOURCE}"
   "${MINIZ_SOURCE}"
@@ -124,6 +143,7 @@ add_library(xiaotu_core STATIC
 
 target_include_directories(xiaotu_core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE "${MIGRATIONS_EMBED_DIR}"
   PUBLIC "${THIRD_PARTY}/sqlite"
   PRIVATE "${MINIZ_DIR}"
   PRIVATE "${ARGON2_DIR}/include"

@@ -1,0 +1,6 @@
+
+ALTER TABLE doc_line ADD COLUMN tax_rate_bp INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE doc_line ADD COLUMN price_includes_tax INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE doc_line ADD COLUMN net_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE doc_line ADD COLUMN tax_cents INTEGER NOT NULL DEFAULT 0;
+UPDATE doc_line SET net_cents = amount_cents;

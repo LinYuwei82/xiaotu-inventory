@@ -1,0 +1,3 @@
+
+ALTER TABLE audit_log ADD COLUMN client_ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
