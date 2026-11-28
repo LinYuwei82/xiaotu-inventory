@@ -15,6 +15,8 @@
 #include <shellapi.h>
 // IFileDialog / IFileSaveDialog / IFileOpenDialog —— 文件对话框（不在 WIN32_LEAN_AND_MEAN 默认包含里）
 #include <shobjidl.h>
+// CreateDispTypeInfo：给 WebView2 HostObject 提供 ITypeInfo（区分方法与属性）
+#include <oleauto.h>
 // DISP_E_TOOFEWPARAMS 不在 WIN32_LEAN_AND_MEAN 包含的头里，直接用 E_INVALIDARG 表达参数不足。
 // OAIdl.h / dispids.h 都会引入大量 oidl 常量，没必要为一个错误码 include 进来。
 
@@ -148,6 +150,101 @@ static xiaotu::updater::Completion BindCompletion(const std::string& event) {
 //   7 checkMinSupportedVersion() 检查服务端最低要求
 //   8 installResult()      协助器安装结果 JSON（同步，重启后拉一次）
 //   9 ackInstallResult()   删除结果文件（一次性展示）
+//  10 reportStartup()      前端启动时触发，把状态/安装结果用 WebMessage 推回去
+
+// WebView2 用 ITypeInfo 区分成员的种类（方法/属性）。GetTypeInfoCount 返回 0 时，
+// 运行时把成员访问一律当成属性读取（Invoke 收到 DISPATCH_PROPERTYGET），JS 里再
+// obj.method() 就会报 "Unable to call method on non-function."。用
+// CreateDispTypeInfo 按下面的静态描述表生成最小类型信息即可。参数统一声明为
+// VT_VARIANT：脚本侧传什么类型由 Invoke 自己解析。
+PARAMDATA kTwoVariantParams[] = {
+    {const_cast<OLECHAR*>(L"arg0"), VT_VARIANT},
+    {const_cast<OLECHAR*>(L"arg1"), VT_VARIANT},
+};
+METHODDATA kUpdaterMethods[] = {
+    {const_cast<OLECHAR*>(L"checkNow"), nullptr, 1, 0, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"downloadUpdate"), nullptr, 2, 1, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"installUpdate"), nullptr, 3, 2, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"cancelPrefetch"), nullptr, 4, 3, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"setOptions"), kTwoVariantParams, 5, 4, CC_STDCALL, 2, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"statusJson"), nullptr, 6, 5, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"checkMinSupportedVersion"), nullptr, 7, 6, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"installResult"), nullptr, 8, 7, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"ackInstallResult"), nullptr, 9, 8, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"reportStartup"), nullptr, 10, 9, CC_STDCALL, 0, DISPATCH_METHOD, VT_VARIANT},
+};
+INTERFACEDATA kUpdaterInterface = {kUpdaterMethods, 10};
+
+// 静态局部变量的初始化是线程安全的；失败时返回 nullptr，调用方退回旧行为。
+ITypeInfo* updater_type_info() {
+  static ITypeInfo* ti = []() -> ITypeInfo* {
+    ITypeInfo* created = nullptr;
+    if (FAILED(CreateDispTypeInfo(&kUpdaterInterface, LOCALE_USER_DEFAULT, &created))) {
+      return nullptr;
+    }
+    return created;
+  }();
+  return ti;
+}
+
+// WebView2 读取成员（get 请求）时，方法必须返回一个「可调用的分派对象」；
+// 返回字符串/布尔等普通值会被当成属性值，JS 里再调用就报
+// "Unable to call method on non-function."。BoundMethod 把 apply 请求
+// （空方法名 + DISPATCH_METHOD）转发回宿主对象的具体 DISPID。
+class BoundMethod : public IDispatch {
+ public:
+  BoundMethod(IDispatch* target, DISPID dispid) : target_(target), dispid_(dispid) {
+    target_->AddRef();
+  }
+  ~BoundMethod() { target_->Release(); }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown || riid == IID_IDispatch) {
+      *ppv = static_cast<IDispatch*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&ref_)); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG c = static_cast<ULONG>(InterlockedDecrement(&ref_));
+    if (c == 0) delete this;
+    return c;
+  }
+  HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* ctinfo) override {
+    if (!ctinfo) return E_POINTER;
+    *ctinfo = 0;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR* names, UINT count, LCID, DISPID* ids) override {
+    // 运行时对函数对象用空名字解析，直接映射到默认成员。
+    if (!count || !names || !ids) return S_OK;
+    if (names[0] && names[0][0] == L'\0') { ids[0] = DISPID_VALUE; return S_OK; }
+    return DISP_E_UNKNOWNNAME;
+  }
+  HRESULT STDMETHODCALLTYPE Invoke(DISPID, REFIID riid, LCID lcid, WORD flags,
+                                   DISPPARAMS* params, VARIANT* result,
+                                   EXCEPINFO* excep, UINT* arg_err) override {
+    return target_->Invoke(dispid_, riid, lcid, flags, params, result, excep, arg_err);
+  }
+
+ private:
+  LONG ref_ = 1;
+  IDispatch* target_;
+  DISPID dispid_;
+};
+
+static HRESULT make_bound_method(IDispatch* target, DISPID dispid, VARIANT* result) {
+  if (!result) return S_OK;
+  result->vt = VT_DISPATCH;
+  result->pdispVal = new BoundMethod(target, dispid);
+  return S_OK;
+}
+
 class UpdaterHost : public IDispatch {
  public:
   UpdaterHost() : ref_(1) {}
@@ -173,10 +270,19 @@ class UpdaterHost : public IDispatch {
   }
   HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* ctinfo) override {
     if (!ctinfo) return E_POINTER;
-    *ctinfo = 0;
+    // 必须报告有类型信息：WebView2 靠它判断成员是方法还是属性。
+    *ctinfo = updater_type_info() ? 1 : 0;
     return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT index, LCID, ITypeInfo** pp) override {
+    if (!pp) return E_POINTER;
+    if (index != 0) return DISP_E_BADINDEX;
+    ITypeInfo* ti = updater_type_info();
+    if (!ti) return E_NOTIMPL;
+    ti->AddRef();
+    *pp = ti;
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR* names, UINT count, LCID, DISPID* ids) override {
     static const wchar_t* kNames[] = {
         L"checkNow", L"downloadUpdate", L"installUpdate",
@@ -196,7 +302,11 @@ class UpdaterHost : public IDispatch {
   HRESULT STDMETHODCALLTYPE Invoke(DISPID dispid, REFIID, LCID, WORD flags,
                                    DISPPARAMS* params, VARIANT* result,
                                    EXCEPINFO*, UINT*) override {
-    (void)flags;
+    // 属性读取：运行时用 get 探测成员，返回绑定方法对象，JS 才能 obj.method(...)
+    if ((flags & DISPATCH_PROPERTYGET) && !(flags & (DISPATCH_METHOD | DISPATCH_PROPERTYPUT))) {
+      if (dispid >= 1 && dispid <= 10) return make_bound_method(this, dispid, result);
+      return DISP_E_MEMBERNOTFOUND;
+    }
     auto& upd = xiaotu::updater::UpdaterWin::instance();
     auto set_str = [&](const std::string& s) -> HRESULT {
       if (!result) return S_OK;
@@ -434,6 +544,28 @@ bool write_file_bytes(const std::wstring& path, const uint8_t* data, size_t len)
 // NativeIoHost —— saveFile + openFile，暴露给前端做 WebView2 HostObject。
 // DISPID 映射：1 saveFile(filenameUtf8, contentBase64Utf8) → bool
 //              2 openFile(filterNameUtf8) → JSON {"ok":true,"name":"...","base64":"...","size":n} 或 {"ok":false}
+//              3 openUrl(urlUtf8) → bool
+PARAMDATA kOneVariantParam[] = {
+    {const_cast<OLECHAR*>(L"arg0"), VT_VARIANT},
+};
+METHODDATA kNativeIoMethods[] = {
+    {const_cast<OLECHAR*>(L"saveFile"), kTwoVariantParams, 1, 0, CC_STDCALL, 2, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"openFile"), kTwoVariantParams, 2, 1, CC_STDCALL, 2, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"openUrl"), kOneVariantParam, 3, 2, CC_STDCALL, 1, DISPATCH_METHOD, VT_VARIANT},
+};
+INTERFACEDATA kNativeIoInterface = {kNativeIoMethods, 3};
+
+ITypeInfo* native_io_type_info() {
+  static ITypeInfo* ti = []() -> ITypeInfo* {
+    ITypeInfo* created = nullptr;
+    if (FAILED(CreateDispTypeInfo(&kNativeIoInterface, LOCALE_USER_DEFAULT, &created))) {
+      return nullptr;
+    }
+    return created;
+  }();
+  return ti;
+}
+
 class NativeIoHost : public IDispatch {
  public:
   NativeIoHost() : ref_(1) {}
@@ -452,8 +584,20 @@ class NativeIoHost : public IDispatch {
     if (c == 0) delete this;
     return c;
   }
-  HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* ctinfo) override { if (!ctinfo) return E_POINTER; *ctinfo = 0; return S_OK; }
-  HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* ctinfo) override {
+    if (!ctinfo) return E_POINTER;
+    *ctinfo = native_io_type_info() ? 1 : 0;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT index, LCID, ITypeInfo** pp) override {
+    if (!pp) return E_POINTER;
+    if (index != 0) return DISP_E_BADINDEX;
+    ITypeInfo* ti = native_io_type_info();
+    if (!ti) return E_NOTIMPL;
+    ti->AddRef();
+    *pp = ti;
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR* names, UINT count, LCID, DISPID* ids) override {
     static const wchar_t* kNames[] = { L"saveFile", L"openFile", L"openUrl" };
     for (UINT i = 0; i < count; ++i) {
@@ -464,8 +608,13 @@ class NativeIoHost : public IDispatch {
     }
     return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE Invoke(DISPID dispid, REFIID, LCID, WORD, DISPPARAMS* params,
+  HRESULT STDMETHODCALLTYPE Invoke(DISPID dispid, REFIID, LCID, WORD flags, DISPPARAMS* params,
                                    VARIANT* result, EXCEPINFO*, UINT*) override {
+    // 属性读取：返回绑定方法对象（见 BoundMethod 注释）
+    if ((flags & DISPATCH_PROPERTYGET) && !(flags & (DISPATCH_METHOD | DISPATCH_PROPERTYPUT))) {
+      if (dispid >= 1 && dispid <= 3) return make_bound_method(this, dispid, result);
+      return DISP_E_MEMBERNOTFOUND;
+    }
     auto set_str = [&](const std::string& s) -> HRESULT {
       if (!result) return S_OK;
       // BSTR 是 UTF-16：直接塞 UTF-8 字节会把中文变乱码，必须先转换。
