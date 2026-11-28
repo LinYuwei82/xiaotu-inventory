@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 namespace xiaotu {
 namespace {
@@ -51,64 +52,42 @@ void register_report_sales_profit_routes(httplib::Server& server, Services& serv
                        profit_cost += row.cost_cents;
                        profit_total += row.profit_cents;
                      }
-                     if (csv_requested(req)) {
-                       std::string csv;
-                       csv_preamble(csv, "销售毛利",
-                                    period_label(filter) + "；" +
-                                        dimension_label(filter.item_id, "商品") +
-                                        "；客户 " +
-                                        (filter.customer_id == 0
-                                             ? std::string("全部")
-                                             : "ID " + std::to_string(filter.customer_id)) +
-                                        "；收入取单据金额，成本取审核写入的库存流水，"
-                                        "已反审核单据不计入；成本口径 " +
-                                        cost_basis_label(settings));
-                       csv_row(csv, {"商品编码", "商品名称", "单位", "销售数量",
-                                     "销售收入（元）", "销售成本（元）", "毛利（元）", "毛利率"});
-                       for (const auto& row : rows) {
-                         csv_row(csv, {row.item_code, row.item_name, row.unit,
-                                       qty_text(row.qty), yuan(row.revenue_cents),
-                                       yuan(row.cost_cents), yuan(row.profit_cents),
-                                       margin_text(row.revenue_cents, row.profit_cents)});
-                       }
-                       csv_row(csv, {"合计", "", "", "", yuan(profit_revenue),
-                                     yuan(profit_cost), yuan(profit_total),
-                                     margin_text(profit_revenue, profit_total)});
-                       send_csv(res, "sales-profit-" + date_stamp() + ".csv", csv);
-                       return;
-                     }
-                     if (xlsx_requested(req)) {
-                       XlsxSheet sheet("销售毛利");
-                       xlsx_preamble(sheet, "销售毛利",
-                                     period_label(filter) + "；" +
-                                         dimension_label(filter.item_id, "商品") + "；客户 " +
-                                         (filter.customer_id == 0
-                                              ? std::string("全部")
-                                              : "ID " + std::to_string(filter.customer_id)) +
-                                         "；收入取单据金额，成本取审核写入的库存流水，"
-                                         "已反审核单据不计入；成本口径 " +
-                                         cost_basis_label(settings));
-                       sheet.add_header_row({"商品编码", "商品名称", "单位", "销售数量",
-                                             "销售收入（元）", "销售成本（元）", "毛利（元）",
-                                             "毛利率"});
-                       for (const auto& row : rows) {
-                         sheet.add_row({XlsxCell::text(row.item_code),
-                                        XlsxCell::text(row.item_name),
-                                        XlsxCell::text(row.unit),
-                                        XlsxCell::text(qty_text(row.qty)),
-                                        XlsxCell::money(row.revenue_cents),
-                                        XlsxCell::money(row.cost_cents),
-                                        XlsxCell::money(row.profit_cents),
-                                        XlsxCell::text(
-                                            margin_text(row.revenue_cents, row.profit_cents))});
-                       }
-                       sheet.add_row({XlsxCell::text("合计"), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::money(profit_revenue),
-                                      XlsxCell::money(profit_cost),
-                                      XlsxCell::money(profit_total),
-                                      XlsxCell::text(margin_text(profit_revenue, profit_total))});
-                       send_xlsx(res, "sales-profit-" + date_stamp() + ".xlsx", sheet.build());
+                     if (csv_requested(req) || xlsx_requested(req)) {
+                       const ReportTable table{
+                           .title = "销售毛利",
+                           .scope = period_label(filter) + "；" +
+                                    dimension_label(filter.item_id, "商品") + "；客户 " +
+                                    (filter.customer_id == 0
+                                         ? std::string("全部")
+                                         : "ID " + std::to_string(filter.customer_id)) +
+                                    "；收入取单据金额，成本取审核写入的库存流水，"
+                                    "已反审核单据不计入；成本口径 " +
+                                    cost_basis_label(settings),
+                           .header = {"商品编码", "商品名称", "单位", "销售数量",
+                                      "销售收入（元）", "销售成本（元）", "毛利（元）",
+                                      "毛利率"},
+                           .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""),
+                                     TableCell::money_of(profit_revenue),
+                                     TableCell::money_of(profit_cost),
+                                     TableCell::money_of(profit_total),
+                                     TableCell::text_of(
+                                         margin_text(profit_revenue, profit_total))},
+                           .file_stem = "sales-profit"};
+                       send_report_table<SalesProfitRow>(
+                           req, res, table, rows, [](const SalesProfitRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.item_code),
+                                 TableCell::text_of(row.item_name),
+                                 TableCell::text_of(row.unit),
+                                 TableCell::text_of(qty_text(row.qty)),
+                                 TableCell::money_of(row.revenue_cents),
+                                 TableCell::money_of(row.cost_cents),
+                                 TableCell::money_of(row.profit_cents),
+                                 TableCell::text_of(
+                                     margin_text(row.revenue_cents, row.profit_cents))};
+                           });
                        return;
                      }
                      nlohmann::json list = nlohmann::json::array();

@@ -14,6 +14,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 namespace xiaotu {
 namespace {
@@ -59,69 +60,44 @@ void register_report_inventory_summary_routes(httplib::Server& server, Services&
                        sum_adjust += row.adjust_amount_cents;
                        sum_closing += row.closing_amount_cents;
                      }
-                     if (csv_requested(req)) {
-                       std::string csv;
-                       csv_preamble(csv, "进销存汇总",
-                                    period_label(filter) + "；" +
-                                        dimension_label(filter.item_id, "商品") + "；" +
-                                        dimension_label(filter.warehouse_id, "仓库") +
-                                        "；按商品跨仓库汇总；数量跨单位不可加总，合计只汇总金额；"
-                                        "数量为 0、只动金额的流水单列「其他调整」");
-                       csv_row(csv, {"商品编码", "商品名称", "单位", "期初数量",
-                                     "期初金额（元）", "入库数量", "入库金额（元）",
-                                     "出库数量", "出库金额（元）", "其他调整（元）",
-                                     "期末数量", "期末金额（元）"});
-                       for (const auto& row : rows) {
-                         csv_row(csv, {row.item_code, row.item_name, row.unit,
-                                       qty_text(row.opening_qty),
-                                       yuan(row.opening_amount_cents),
-                                       qty_text(row.in_qty), yuan(row.in_amount_cents),
-                                       qty_text(row.out_qty), yuan(row.out_amount_cents),
-                                       yuan(row.adjust_amount_cents),
-                                       qty_text(row.closing_qty),
-                                       yuan(row.closing_amount_cents)});
-                       }
-                       csv_row(csv, {"合计", "", "", "", yuan(sum_opening), "",
-                                     yuan(sum_in), "", yuan(sum_out), yuan(sum_adjust), "",
-                                     yuan(sum_closing)});
-                       send_csv(res, "inventory-summary-" + date_stamp() + ".csv", csv);
-                       return;
-                     }
-                     if (xlsx_requested(req)) {
-                       XlsxSheet sheet("进销存汇总");
-                       xlsx_preamble(sheet, "进销存汇总",
-                                     period_label(filter) + "；" +
-                                         dimension_label(filter.item_id, "商品") + "；" +
-                                         dimension_label(filter.warehouse_id, "仓库") +
-                                         "；按商品跨仓库汇总；数量跨单位不可加总，合计只汇总金额；"
-                                         "数量为 0、只动金额的流水单列「其他调整」");
-                       sheet.add_header_row({"商品编码", "商品名称", "单位", "期初数量",
-                                             "期初金额（元）", "入库数量", "入库金额（元）",
-                                             "出库数量", "出库金额（元）", "其他调整（元）",
-                                             "期末数量", "期末金额（元）"});
-                       for (const auto& row : rows) {
-                         sheet.add_row({XlsxCell::text(row.item_code),
-                                        XlsxCell::text(row.item_name),
-                                        XlsxCell::text(row.unit),
-                                        XlsxCell::text(qty_text(row.opening_qty)),
-                                        XlsxCell::money(row.opening_amount_cents),
-                                        XlsxCell::text(qty_text(row.in_qty)),
-                                        XlsxCell::money(row.in_amount_cents),
-                                        XlsxCell::text(qty_text(row.out_qty)),
-                                        XlsxCell::money(row.out_amount_cents),
-                                        XlsxCell::money(row.adjust_amount_cents),
-                                        XlsxCell::text(qty_text(row.closing_qty)),
-                                        XlsxCell::money(row.closing_amount_cents)});
-                       }
-                       sheet.add_row({XlsxCell::text("合计"), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::money(sum_opening), XlsxCell::text(""),
-                                      XlsxCell::money(sum_in), XlsxCell::text(""),
-                                      XlsxCell::money(sum_out),
-                                      XlsxCell::money(sum_adjust), XlsxCell::text(""),
-                                      XlsxCell::money(sum_closing)});
-                       send_xlsx(res, "inventory-summary-" + date_stamp() + ".xlsx",
-                                 sheet.build());
+                     if (csv_requested(req) || xlsx_requested(req)) {
+                       const ReportTable table{
+                           .title = "进销存汇总",
+                           .scope = period_label(filter) + "；" +
+                                    dimension_label(filter.item_id, "商品") + "；" +
+                                    dimension_label(filter.warehouse_id, "仓库") +
+                                    "；按商品跨仓库汇总；数量跨单位不可加总，合计只汇总金额；"
+                                    "数量为 0、只动金额的流水单列「其他调整」",
+                           .header = {"商品编码", "商品名称", "单位", "期初数量",
+                                      "期初金额（元）", "入库数量", "入库金额（元）",
+                                      "出库数量", "出库金额（元）", "其他调整（元）",
+                                      "期末数量", "期末金额（元）"},
+                           .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""),
+                                     TableCell::money_of(sum_opening),
+                                     TableCell::text_of(""),
+                                     TableCell::money_of(sum_in), TableCell::text_of(""),
+                                     TableCell::money_of(sum_out),
+                                     TableCell::money_of(sum_adjust), TableCell::text_of(""),
+                                     TableCell::money_of(sum_closing)},
+                           .file_stem = "inventory-summary"};
+                       send_report_table<InventorySummaryRow>(
+                           req, res, table, rows, [](const InventorySummaryRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.item_code),
+                                 TableCell::text_of(row.item_name),
+                                 TableCell::text_of(row.unit),
+                                 TableCell::text_of(qty_text(row.opening_qty)),
+                                 TableCell::money_of(row.opening_amount_cents),
+                                 TableCell::text_of(qty_text(row.in_qty)),
+                                 TableCell::money_of(row.in_amount_cents),
+                                 TableCell::text_of(qty_text(row.out_qty)),
+                                 TableCell::money_of(row.out_amount_cents),
+                                 TableCell::money_of(row.adjust_amount_cents),
+                                 TableCell::text_of(qty_text(row.closing_qty)),
+                                 TableCell::money_of(row.closing_amount_cents)};
+                           });
                        return;
                      }
                      nlohmann::json list = nlohmann::json::array();

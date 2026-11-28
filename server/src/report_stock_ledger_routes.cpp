@@ -14,6 +14,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 namespace xiaotu {
 namespace {
@@ -112,67 +113,36 @@ void register_report_stock_ledger_routes(httplib::Server& server, Services& serv
                        ReportFilter export_filter = filter;
                        export_filter.limit = 0;
                        export_filter.offset = 0;
-                       const std::string scope = base_scope + "；全部导出";
-                       if (csv_requested(req)) {
-                         send_csv_stream(
-                             res, "stock-ledger-" + date_stamp() + ".csv",
-                             [&services, export_filter, scope, totals](httplib::DataSink& sink,
-                                                                       CsvStream& out) {
-                               std::string preamble;
-                               csv_preamble(preamble, "库存流水明细", scope);
-                               if (!out.raw(sink, preamble)) return false;
-                               if (!out.row(sink, {"时间", "类型", "业务类型", "单据号",
-                                                   "商品编码", "商品名称", "仓库", "数量",
-                                                   "金额（元）"})) {
-                                 return false;
-                               }
-                               const bool streamed = services.reports.stream_stock_ledger(
-                                   export_filter, [&](const LedgerDetailRow& row) {
-                                     return out.row(
-                                         sink, {row.biz_time, ledger_biz_label(row),
-                                                biz_category_label(row.biz_category),
-                                                row.doc_no, row.item_code, row.item_name,
-                                                row.warehouse_name, qty_text(row.qty),
-                                                yuan(row.amount_cents)});
-                                   });
-                               if (!streamed) return false;
-                               return out.row(sink, {"合计", "", "", "", "", "", "",
-                                                     qty_text(totals.qty),
-                                                     yuan(totals.amount_cents)});
-                             });
-                         return;
-                       }
-                       XlsxStreamWriter sheet("库存流水明细");
-                       xlsx_preamble(sheet, "库存流水明细", scope);
-                       sheet.add_header_row({"时间", "类型", "业务类型", "单据号", "商品编码",
-                                             "商品名称", "仓库", "数量", "金额（元）"});
-                       const bool streamed = services.reports.stream_stock_ledger(
-                           export_filter, [&](const LedgerDetailRow& row) {
-                             sheet.add_row({XlsxCell::text(row.biz_time),
-                                            XlsxCell::text(ledger_biz_label(row)),
-                                            XlsxCell::text(biz_category_label(row.biz_category)),
-                                            XlsxCell::text(row.doc_no),
-                                            XlsxCell::text(row.item_code),
-                                            XlsxCell::text(row.item_name),
-                                            XlsxCell::text(row.warehouse_name),
-                                            XlsxCell::text(qty_text(row.qty)),
-                                            XlsxCell::money(row.amount_cents)});
-                             return sheet.ok();
+                       const ReportTable table{
+                           .title = "库存流水明细",
+                           .scope = base_scope + "；全部导出",
+                           .header = {"时间", "类型", "业务类型", "单据号", "商品编码",
+                                      "商品名称", "仓库", "数量", "金额（元）"},
+                           .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(qty_text(totals.qty)),
+                                     TableCell::money_of(totals.amount_cents)},
+                           .file_stem = "stock-ledger"};
+                       send_report_table_stream<LedgerDetailRow>(
+                           req, res, table,
+                           [&services, export_filter](
+                               const std::function<bool(const LedgerDetailRow&)>& emit) {
+                             return services.reports.stream_stock_ledger(export_filter, emit);
+                           },
+                           [](const LedgerDetailRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.biz_time),
+                                 TableCell::text_of(ledger_biz_label(row)),
+                                 TableCell::text_of(biz_category_label(row.biz_category)),
+                                 TableCell::text_of(row.doc_no),
+                                 TableCell::text_of(row.item_code),
+                                 TableCell::text_of(row.item_name),
+                                 TableCell::text_of(row.warehouse_name),
+                                 TableCell::text_of(qty_text(row.qty)),
+                                 TableCell::money_of(row.amount_cents)};
                            });
-                       if (streamed) {
-                         sheet.add_row({XlsxCell::text("合计"),
-                                        XlsxCell::text(""), XlsxCell::text(""),
-                                        XlsxCell::text(""), XlsxCell::text(""),
-                                        XlsxCell::text(""), XlsxCell::text(""),
-                                        XlsxCell::text(qty_text(totals.qty)),
-                                        XlsxCell::money(totals.amount_cents)});
-                       }
-                       const std::string path = sheet.finish();
-                       if (path.empty()) {
-                         json_error(res, 500, "EXPORT_FAILED", "导出文件生成失败");
-                         return;
-                       }
-                       send_xlsx_file(res, "stock-ledger-" + date_stamp() + ".xlsx", path);
                        return;
                      }
                      const auto rows = services.reports.stock_ledger(filter);

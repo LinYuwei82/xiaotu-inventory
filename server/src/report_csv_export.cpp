@@ -26,6 +26,16 @@ void csv_row(std::string& out, std::initializer_list<std::string> fields) {
   out += "\r\n";
 }
 
+void csv_row(std::string& out, const std::vector<std::string>& fields) {
+  bool first = true;
+  for (const auto& field : fields) {
+    if (!first) out += ',';
+    first = false;
+    out += csv_escape(field);
+  }
+  out += "\r\n";
+}
+
 void csv_preamble(std::string& out, const std::string& title, const std::string& scope) {
   csv_row(out, {"报表", title});
   csv_row(out, {"筛选条件", scope});
@@ -48,6 +58,11 @@ bool CsvStream::raw(httplib::DataSink& sink, const std::string& text) {
 }
 
 bool CsvStream::row(httplib::DataSink& sink, std::initializer_list<std::string> fields) {
+  csv_row(buffer_, fields);
+  return buffer_.size() < kFlushBytes || flush(sink);
+}
+
+bool CsvStream::row(httplib::DataSink& sink, const std::vector<std::string>& fields) {
   csv_row(buffer_, fields);
   return buffer_.size() < kFlushBytes || flush(sink);
 }

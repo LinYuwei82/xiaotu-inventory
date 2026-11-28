@@ -14,6 +14,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 namespace xiaotu {
 namespace {
@@ -55,65 +56,41 @@ void register_report_goods_flow_routes(httplib::Server& server, Services& servic
                        flow_out_amount += row.out_amount_cents;
                        flow_adjust_amount += row.adjust_amount_cents;
                      }
-                     if (csv_requested(req)) {
-                       std::string csv;
-                       csv_preamble(csv, "收发明细",
-                                    period_label(filter) + "；" +
-                                        dimension_label(filter.warehouse_id, "仓库") +
-                                        "；数量跨单位不可加总，合计只汇总金额；"
-                                        "数量为 0、只动金额的流水单列「其他调整」");
-                       csv_row(csv, {"商品编码", "商品名称", "单位", "仓库编码", "仓库名称",
-                                     "期初数量", "收入数量", "发出数量", "期末数量",
-                                     "收入金额（元）", "发出金额（元）", "其他调整（元）"});
-                       for (const auto& row : rows) {
-                         csv_row(csv, {row.item_code, row.item_name, row.unit,
-                                       row.warehouse_code, row.warehouse_name,
-                                       qty_text(row.opening_qty),
-                                       qty_text(row.in_qty), qty_text(row.out_qty),
-                                       qty_text(row.closing_qty),
-                                       yuan(row.in_amount_cents), yuan(row.out_amount_cents),
-                                       yuan(row.adjust_amount_cents)});
-                       }
-                       csv_row(csv, {"合计", "", "", "", "", "", "", "", "",
-                                     yuan(flow_in_amount), yuan(flow_out_amount),
-                                     yuan(flow_adjust_amount)});
-                       send_csv(res, "goods-flow-" + date_stamp() + ".csv", csv);
-                       return;
-                     }
-                     if (xlsx_requested(req)) {
-                       XlsxSheet sheet("收发明细");
-                       xlsx_preamble(sheet, "收发明细",
-                                     period_label(filter) + "；" +
-                                         dimension_label(filter.warehouse_id, "仓库") +
-                                         "；数量跨单位不可加总，合计只汇总金额；"
-                                         "数量为 0、只动金额的流水单列「其他调整」");
-                       sheet.add_header_row({"商品编码", "商品名称", "单位", "仓库编码",
-                                             "仓库名称", "期初数量", "收入数量", "发出数量",
-                                             "期末数量", "收入金额（元）", "发出金额（元）",
-                                             "其他调整（元）"});
-                       for (const auto& row : rows) {
-                         sheet.add_row({XlsxCell::text(row.item_code),
-                                        XlsxCell::text(row.item_name),
-                                        XlsxCell::text(row.unit),
-                                        XlsxCell::text(row.warehouse_code),
-                                        XlsxCell::text(row.warehouse_name),
-                                        XlsxCell::text(qty_text(row.opening_qty)),
-                                        XlsxCell::text(qty_text(row.in_qty)),
-                                        XlsxCell::text(qty_text(row.out_qty)),
-                                        XlsxCell::text(qty_text(row.closing_qty)),
-                                        XlsxCell::money(row.in_amount_cents),
-                                        XlsxCell::money(row.out_amount_cents),
-                                        XlsxCell::money(row.adjust_amount_cents)});
-                       }
-                       sheet.add_row({XlsxCell::text("合计"),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::money(flow_in_amount),
-                                      XlsxCell::money(flow_out_amount),
-                                      XlsxCell::money(flow_adjust_amount)});
-                       send_xlsx(res, "goods-flow-" + date_stamp() + ".xlsx", sheet.build());
+                     if (csv_requested(req) || xlsx_requested(req)) {
+                       const ReportTable table{
+                           .title = "收发明细",
+                           .scope = period_label(filter) + "；" +
+                                    dimension_label(filter.warehouse_id, "仓库") +
+                                    "；数量跨单位不可加总，合计只汇总金额；"
+                                    "数量为 0、只动金额的流水单列「其他调整」",
+                           .header = {"商品编码", "商品名称", "单位", "仓库编码", "仓库名称",
+                                      "期初数量", "收入数量", "发出数量", "期末数量",
+                                      "收入金额（元）", "发出金额（元）", "其他调整（元）"},
+                           .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::money_of(flow_in_amount),
+                                     TableCell::money_of(flow_out_amount),
+                                     TableCell::money_of(flow_adjust_amount)},
+                           .file_stem = "goods-flow"};
+                       send_report_table<GoodsFlowRow>(
+                           req, res, table, rows, [](const GoodsFlowRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.item_code),
+                                 TableCell::text_of(row.item_name),
+                                 TableCell::text_of(row.unit),
+                                 TableCell::text_of(row.warehouse_code),
+                                 TableCell::text_of(row.warehouse_name),
+                                 TableCell::text_of(qty_text(row.opening_qty)),
+                                 TableCell::text_of(qty_text(row.in_qty)),
+                                 TableCell::text_of(qty_text(row.out_qty)),
+                                 TableCell::text_of(qty_text(row.closing_qty)),
+                                 TableCell::money_of(row.in_amount_cents),
+                                 TableCell::money_of(row.out_amount_cents),
+                                 TableCell::money_of(row.adjust_amount_cents)};
+                           });
                        return;
                      }
                      nlohmann::json list = nlohmann::json::array();

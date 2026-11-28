@@ -12,6 +12,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 namespace xiaotu {
 namespace {
@@ -63,61 +64,40 @@ void register_report_aging_routes(httplib::Server& server, Services& services) {
                        aging_d90_plus += row.d90_plus_cents;
                      }
                      res.set_header(kArApScopeHeader, kArApScope);
-                     if (csv_requested(req)) {
-                       std::string csv;
-                       csv_preamble(csv, "应收应付余额与账龄",
-                                    std::string("方向 ") + (direction == -1 ? "应付" : "应收") +
-                                        "；截止日 " + as_of +
-                                        "；仅统计 v7 迁移后审核的单据"
-                                        "；按截止日时点还原：业务日期晚于截止日不计入，"
-                                        "核销按核销日期还原");
-                       csv_row(csv, {"往来单位", "方向", "合计（元）", "未到期（元）", "1-30 天（元）",
-                                     "31-60 天（元）", "61-90 天（元）", "90 天以上（元）"});
-                       for (const auto& row : rows) {
-                         csv_row(csv, {row.partner_name.empty() ? row.partner_key
-                                                               : row.partner_name,
-                                       row.direction == -1 ? "应付" : "应收",
-                                       yuan(row.total_cents), yuan(row.not_due_cents),
-                                       yuan(row.d1_30_cents), yuan(row.d31_60_cents),
-                                       yuan(row.d61_90_cents), yuan(row.d90_plus_cents)});
-                       }
-                       csv_row(csv, {"合计", "", yuan(aging_total), yuan(aging_not_due),
-                                     yuan(aging_d1_30), yuan(aging_d31_60),
-                                     yuan(aging_d61_90), yuan(aging_d90_plus)});
-                       send_csv(res, "ar-ap-aging-" + date_stamp() + ".csv", csv);
-                       return;
-                     }
-                     if (xlsx_requested(req)) {
-                       XlsxSheet sheet("应收应付余额与账龄");
-                       xlsx_preamble(sheet, "应收应付余额与账龄",
-                                     std::string("方向 ") + (direction == -1 ? "应付" : "应收") +
-                                         "；截止日 " + as_of +
-                                         "；仅统计 v7 迁移后审核的单据"
-                                         "；按截止日时点还原：业务日期晚于截止日不计入，"
-                                         "核销按核销日期还原");
-                       sheet.add_header_row({"往来单位", "方向", "合计（元）", "未到期（元）",
-                                             "1-30 天（元）", "31-60 天（元）", "61-90 天（元）",
-                                             "90 天以上（元）"});
-                       for (const auto& row : rows) {
-                         sheet.add_row(
-                             {XlsxCell::text(row.partner_name.empty() ? row.partner_key
-                                                                      : row.partner_name),
-                              XlsxCell::text(row.direction == -1 ? "应付" : "应收"),
-                              XlsxCell::money(row.total_cents),
-                              XlsxCell::money(row.not_due_cents),
-                              XlsxCell::money(row.d1_30_cents),
-                              XlsxCell::money(row.d31_60_cents),
-                              XlsxCell::money(row.d61_90_cents),
-                              XlsxCell::money(row.d90_plus_cents)});
-                       }
-                       sheet.add_row({XlsxCell::text("合计"), XlsxCell::text(""),
-                                      XlsxCell::money(aging_total),
-                                      XlsxCell::money(aging_not_due),
-                                      XlsxCell::money(aging_d1_30),
-                                      XlsxCell::money(aging_d31_60),
-                                      XlsxCell::money(aging_d61_90),
-                                      XlsxCell::money(aging_d90_plus)});
-                       send_xlsx(res, "ar-ap-aging-" + date_stamp() + ".xlsx", sheet.build());
+                     if (csv_requested(req) || xlsx_requested(req)) {
+                       const ReportTable table{
+                           .title = "应收应付余额与账龄",
+                           .scope = std::string("方向 ") +
+                                    (direction == -1 ? "应付" : "应收") + "；截止日 " + as_of +
+                                    "；仅统计 v7 迁移后审核的单据"
+                                    "；按截止日时点还原：业务日期晚于截止日不计入，"
+                                    "核销按核销日期还原",
+                           .header = {"往来单位", "方向", "合计（元）", "未到期（元）",
+                                      "1-30 天（元）", "31-60 天（元）", "61-90 天（元）",
+                                      "90 天以上（元）"},
+                           .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(""),
+                                     TableCell::money_of(aging_total),
+                                     TableCell::money_of(aging_not_due),
+                                     TableCell::money_of(aging_d1_30),
+                                     TableCell::money_of(aging_d31_60),
+                                     TableCell::money_of(aging_d61_90),
+                                     TableCell::money_of(aging_d90_plus)},
+                           .file_stem = "ar-ap-aging"};
+                       send_report_table<AgingRow>(
+                           req, res, table, rows, [direction](const AgingRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.partner_name.empty()
+                                                        ? row.partner_key
+                                                        : row.partner_name),
+                                 TableCell::text_of(row.direction == -1 ? "应付" : "应收"),
+                                 TableCell::money_of(row.total_cents),
+                                 TableCell::money_of(row.not_due_cents),
+                                 TableCell::money_of(row.d1_30_cents),
+                                 TableCell::money_of(row.d31_60_cents),
+                                 TableCell::money_of(row.d61_90_cents),
+                                 TableCell::money_of(row.d90_plus_cents)};
+                           });
                        return;
                      }
                      nlohmann::json list = nlohmann::json::array();

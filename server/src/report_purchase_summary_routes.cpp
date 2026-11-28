@@ -11,6 +11,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 #include "report_purchase_scope.h"
 
@@ -77,67 +78,48 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                          req.has_param("by") ? req.get_param_value("by") : std::string("supplier");
                      const bool by_item = by == "item";
                      const auto totals = services.reports.purchase_summary_totals(filter);
-                     const std::string avg_text =
-                         totals.has_inbound ? yuan(totals.avg_price_cents) : "—";
                      const std::string scope = purchase_scope(filter) + "；维度 " +
                                                (by_item ? "按商品" : "按供应商") +
                                                "；均价 = 入库金额 ÷ 入库数量（只计入库，退货不参与）";
 
                      if (by_item) {
                        const auto rows = services.reports.purchase_summary_by_item(filter);
-                       if (csv_requested(req)) {
-                         std::string csv;
-                         csv_preamble(csv, "采购汇总（按商品）", scope);
-                         csv_row(csv, {"商品编码", "商品名称", "规格", "单位", "入库数量",
-                                       "入库金额（元）", "退货额（元）", "净数量", "净金额（元）",
-                                       "入库均价（元）"});
-                         for (const auto& row : rows) {
-                           csv_row(csv, {row.item_code, row.item_name, row.spec, row.unit,
-                                         qty_text(row.in_qty), yuan(row.in_amount_cents),
-                                         yuan(row.return_amount_cents), qty_text(row.qty),
-                                         yuan(row.amount_cents),
-                                         row.has_inbound ? yuan(row.avg_price_cents) : "—"});
-                         }
-                         csv_row(csv, {"合计", "", "", "", qty_text(totals.in_qty),
-                                       yuan(totals.in_amount_cents),
-                                       yuan(totals.return_amount_cents), qty_text(totals.qty),
-                                       yuan(totals.amount_cents), avg_text});
-                         send_csv(res, "purchase-summary-item-" + date_stamp() + ".csv", csv);
-                         return;
-                       }
-                       if (xlsx_requested(req)) {
-                         XlsxSheet sheet("采购汇总（按商品）");
-                         xlsx_preamble(sheet, "采购汇总（按商品）", scope);
-                         sheet.add_header_row({"商品编码", "商品名称", "规格", "单位", "入库数量",
-                                               "入库金额（元）", "退货额（元）", "净数量",
-                                               "净金额（元）", "入库均价（元）"});
-                         for (const auto& row : rows) {
-                           sheet.add_row({XlsxCell::text(row.item_code),
-                                          XlsxCell::text(row.item_name),
-                                          XlsxCell::text(row.spec),
-                                          XlsxCell::text(row.unit),
-                                          XlsxCell::text(qty_text(row.in_qty)),
-                                          XlsxCell::money(row.in_amount_cents),
-                                          XlsxCell::money(row.return_amount_cents),
-                                          XlsxCell::text(qty_text(row.qty)),
-                                          XlsxCell::money(row.amount_cents),
-                                          row.has_inbound ? XlsxCell::money(row.avg_price_cents)
-                                                          : XlsxCell::text("—")});
-                         }
-                         sheet.add_row({XlsxCell::text("合计"),
-                                        XlsxCell::text(""),
-                                        XlsxCell::text(""),
-                                        XlsxCell::text(""),
-                                        XlsxCell::text(qty_text(totals.in_qty)),
-                                        XlsxCell::money(totals.in_amount_cents),
-                                        XlsxCell::money(totals.return_amount_cents),
-                                        XlsxCell::text(qty_text(totals.qty)),
-                                        XlsxCell::money(totals.amount_cents),
-                                        totals.has_inbound
-                                            ? XlsxCell::money(totals.avg_price_cents)
-                                            : XlsxCell::text("—")});
-                         send_xlsx(res, "purchase-summary-item-" + date_stamp() + ".xlsx",
-                                   sheet.build());
+                       if (csv_requested(req) || xlsx_requested(req)) {
+                         const ReportTable table{
+                             .title = "采购汇总（按商品）",
+                             .scope = scope,
+                             .header = {"商品编码", "商品名称", "规格", "单位", "入库数量",
+                                        "入库金额（元）", "退货额（元）", "净数量",
+                                        "净金额（元）", "入库均价（元）"},
+                             .total = {TableCell::text_of("合计"),
+                                       TableCell::text_of(""), TableCell::text_of(""),
+                                       TableCell::text_of(""),
+                                       TableCell::text_of(qty_text(totals.in_qty)),
+                                       TableCell::money_of(totals.in_amount_cents),
+                                       TableCell::money_of(totals.return_amount_cents),
+                                       TableCell::text_of(qty_text(totals.qty)),
+                                       TableCell::money_of(totals.amount_cents),
+                                       totals.has_inbound
+                                           ? TableCell::money_of(totals.avg_price_cents)
+                                           : TableCell::text_of("—")},
+                             .file_stem = "purchase-summary-item"};
+                         send_report_table<PurchaseItemSummaryRow>(
+                             req, res, table, rows,
+                             [](const PurchaseItemSummaryRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.item_code),
+                                   TableCell::text_of(row.item_name),
+                                   TableCell::text_of(row.spec),
+                                   TableCell::text_of(row.unit),
+                                   TableCell::text_of(qty_text(row.in_qty)),
+                                   TableCell::money_of(row.in_amount_cents),
+                                   TableCell::money_of(row.return_amount_cents),
+                                   TableCell::text_of(qty_text(row.qty)),
+                                   TableCell::money_of(row.amount_cents),
+                                   row.has_inbound
+                                       ? TableCell::money_of(row.avg_price_cents)
+                                       : TableCell::text_of("—")};
+                             });
                          return;
                        }
                        nlohmann::json list = nlohmann::json::array();
@@ -150,51 +132,36 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                      }
 
                      const auto rows = services.reports.purchase_summary_by_supplier(filter);
-                     if (csv_requested(req)) {
-                       std::string csv;
-                       csv_preamble(csv, "采购汇总（按供应商）", scope);
-                       csv_row(csv, {"供应商", "入库数量", "入库金额（元）", "退货额（元）",
-                                     "净数量", "净金额（元）", "入库均价（元）"});
-                       for (const auto& row : rows) {
-                         csv_row(csv, {row.supplier, qty_text(row.in_qty),
-                                       yuan(row.in_amount_cents),
-                                       yuan(row.return_amount_cents), qty_text(row.qty),
-                                       yuan(row.amount_cents),
-                                       row.has_inbound ? yuan(row.avg_price_cents) : "—"});
-                       }
-                       csv_row(csv, {"合计", qty_text(totals.in_qty),
-                                     yuan(totals.in_amount_cents),
-                                     yuan(totals.return_amount_cents), qty_text(totals.qty),
-                                     yuan(totals.amount_cents), avg_text});
-                       send_csv(res, "purchase-summary-supplier-" + date_stamp() + ".csv", csv);
-                       return;
-                     }
-                     if (xlsx_requested(req)) {
-                       XlsxSheet sheet("采购汇总（按供应商）");
-                       xlsx_preamble(sheet, "采购汇总（按供应商）", scope);
-                       sheet.add_header_row({"供应商", "入库数量", "入库金额（元）", "退货额（元）",
-                                             "净数量", "净金额（元）", "入库均价（元）"});
-                       for (const auto& row : rows) {
-                         sheet.add_row({XlsxCell::text(row.supplier),
-                                        XlsxCell::text(qty_text(row.in_qty)),
-                                        XlsxCell::money(row.in_amount_cents),
-                                        XlsxCell::money(row.return_amount_cents),
-                                        XlsxCell::text(qty_text(row.qty)),
-                                        XlsxCell::money(row.amount_cents),
-                                        row.has_inbound ? XlsxCell::money(row.avg_price_cents)
-                                                        : XlsxCell::text("—")});
-                       }
-                       sheet.add_row({XlsxCell::text("合计"),
-                                      XlsxCell::text(qty_text(totals.in_qty)),
-                                      XlsxCell::money(totals.in_amount_cents),
-                                      XlsxCell::money(totals.return_amount_cents),
-                                      XlsxCell::text(qty_text(totals.qty)),
-                                      XlsxCell::money(totals.amount_cents),
-                                      totals.has_inbound
-                                          ? XlsxCell::money(totals.avg_price_cents)
-                                          : XlsxCell::text("—")});
-                       send_xlsx(res, "purchase-summary-supplier-" + date_stamp() + ".xlsx",
-                                 sheet.build());
+                     if (csv_requested(req) || xlsx_requested(req)) {
+                       const ReportTable table{
+                           .title = "采购汇总（按供应商）",
+                           .scope = scope,
+                           .header = {"供应商", "入库数量", "入库金额（元）", "退货额（元）",
+                                      "净数量", "净金额（元）", "入库均价（元）"},
+                           .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(qty_text(totals.in_qty)),
+                                     TableCell::money_of(totals.in_amount_cents),
+                                     TableCell::money_of(totals.return_amount_cents),
+                                     TableCell::text_of(qty_text(totals.qty)),
+                                     TableCell::money_of(totals.amount_cents),
+                                     totals.has_inbound
+                                         ? TableCell::money_of(totals.avg_price_cents)
+                                         : TableCell::text_of("—")},
+                           .file_stem = "purchase-summary-supplier"};
+                       send_report_table<PurchaseSupplierSummaryRow>(
+                           req, res, table, rows,
+                           [](const PurchaseSupplierSummaryRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.supplier),
+                                 TableCell::text_of(qty_text(row.in_qty)),
+                                 TableCell::money_of(row.in_amount_cents),
+                                 TableCell::money_of(row.return_amount_cents),
+                                 TableCell::text_of(qty_text(row.qty)),
+                                 TableCell::money_of(row.amount_cents),
+                                 row.has_inbound
+                                     ? TableCell::money_of(row.avg_price_cents)
+                                     : TableCell::text_of("—")};
+                           });
                        return;
                      }
                      nlohmann::json list = nlohmann::json::array();

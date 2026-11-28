@@ -6,6 +6,7 @@
 #include <functional>
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 namespace xiaotu {
 namespace report_common {
@@ -13,6 +14,8 @@ namespace report_common {
 bool csv_requested(const httplib::Request& req);
 
 void csv_row(std::string& out, std::initializer_list<std::string> fields);
+
+void csv_row(std::string& out, const std::vector<std::string>& fields);
 
 void csv_preamble(std::string& out, const std::string& title, const std::string& scope);
 
@@ -26,6 +29,8 @@ class CsvStream {
   bool raw(httplib::DataSink& sink, const std::string& text);
 
   bool row(httplib::DataSink& sink, std::initializer_list<std::string> fields);
+
+  bool row(httplib::DataSink& sink, const std::vector<std::string>& fields);
 
   bool flush(httplib::DataSink& sink);
 

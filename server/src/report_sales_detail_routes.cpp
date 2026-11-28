@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 namespace xiaotu {
 namespace {
@@ -52,77 +53,45 @@ void register_report_sales_detail_routes(httplib::Server& server, Services& serv
                        ReportFilter export_filter = filter;
                        export_filter.limit = 0;
                        export_filter.offset = 0;
-                       if (csv_requested(req)) {
-                         send_csv_stream(
-                             res, "sales-detail-" + date_stamp() + ".csv",
-                             [&services, export_filter, title, scope,
-                              totals](httplib::DataSink& sink, CsvStream& out) {
-                               std::string preamble;
-                               csv_preamble(preamble, title, scope + "；全部导出");
-                               if (!out.raw(sink, preamble)) return false;
-                               if (!out.row(sink, {"日期", "单号", "客户", "业务员", "商品编码",
-                                                   "商品名称", "规格", "单位", "数量",
-                                                   "单价（元）", "金额（元）", "成本（元）",
-                                                   "毛利（元）"})) {
-                                 return false;
-                               }
-                               const bool streamed = services.reports.stream_sales_detail(
-                                   export_filter, [&](const SalesDetailRow& row) {
-                                     return out.row(
-                                         sink, {row.date, row.doc_no, row.customer,
-                                                row.salesperson, row.item_code, row.item_name,
-                                                row.spec, row.unit, qty_text(row.qty),
-                                                yuan(row.price_cents), yuan(row.amount_cents),
-                                                yuan(row.cost_cents),
-                                                yuan(row.amount_cents - row.cost_cents)});
-                                   });
-                               if (!streamed) return false;
-                               return out.row(sink, {"合计", "", "", "", "", "", "", "",
-                                                     qty_text(totals.qty), "",
-                                                     yuan(totals.amount_cents),
-                                                     yuan(totals.cost_cents),
-                                                     yuan(totals.profit_cents)});
-                             });
-                         return;
-                       }
-                       XlsxStreamWriter sheet(title);
-                       xlsx_preamble(sheet, title, scope + "；全部导出");
-                       sheet.add_header_row({"日期", "单号", "客户", "业务员", "商品编码",
-                                             "商品名称", "规格", "单位", "数量", "单价（元）",
-                                             "金额（元）", "成本（元）", "毛利（元）"});
-                       const bool streamed = services.reports.stream_sales_detail(
-                           export_filter, [&](const SalesDetailRow& row) {
-                             sheet.add_row({XlsxCell::text(row.date),
-                                            XlsxCell::text(row.doc_no),
-                                            XlsxCell::text(row.customer),
-                                            XlsxCell::text(row.salesperson),
-                                            XlsxCell::text(row.item_code),
-                                            XlsxCell::text(row.item_name),
-                                            XlsxCell::text(row.spec), XlsxCell::text(row.unit),
-                                            XlsxCell::text(qty_text(row.qty)),
-                                            XlsxCell::money(row.price_cents),
-                                            XlsxCell::money(row.amount_cents),
-                                            XlsxCell::money(row.cost_cents),
-                                            XlsxCell::money(row.amount_cents - row.cost_cents)});
-                             return sheet.ok();
+                       const ReportTable table{
+                           .title = title,
+                           .scope = scope + "；全部导出",
+                           .header = {"日期", "单号", "客户", "业务员", "商品编码",
+                                      "商品名称", "规格", "单位", "数量", "单价（元）",
+                                      "金额（元）", "成本（元）", "毛利（元）"},
+                           .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""),
+                                     TableCell::text_of(qty_text(totals.qty)),
+                                     TableCell::text_of(""),
+                                     TableCell::money_of(totals.amount_cents),
+                                     TableCell::money_of(totals.cost_cents),
+                                     TableCell::money_of(totals.profit_cents)},
+                           .file_stem = "sales-detail"};
+                       send_report_table_stream<SalesDetailRow>(
+                           req, res, table,
+                           [&services, export_filter](
+                               const std::function<bool(const SalesDetailRow&)>& emit) {
+                             return services.reports.stream_sales_detail(export_filter, emit);
+                           },
+                           [](const SalesDetailRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.date),
+                                 TableCell::text_of(row.doc_no),
+                                 TableCell::text_of(row.customer),
+                                 TableCell::text_of(row.salesperson),
+                                 TableCell::text_of(row.item_code),
+                                 TableCell::text_of(row.item_name),
+                                 TableCell::text_of(row.spec),
+                                 TableCell::text_of(row.unit),
+                                 TableCell::text_of(qty_text(row.qty)),
+                                 TableCell::money_of(row.price_cents),
+                                 TableCell::money_of(row.amount_cents),
+                                 TableCell::money_of(row.cost_cents),
+                                 TableCell::money_of(row.amount_cents - row.cost_cents)};
                            });
-                       if (streamed) {
-                         sheet.add_row({XlsxCell::text("合计"), XlsxCell::text(""),
-                                        XlsxCell::text(""), XlsxCell::text(""),
-                                        XlsxCell::text(""), XlsxCell::text(""),
-                                        XlsxCell::text(""), XlsxCell::text(""),
-                                        XlsxCell::text(qty_text(totals.qty)),
-                                        XlsxCell::text(""),
-                                        XlsxCell::money(totals.amount_cents),
-                                        XlsxCell::money(totals.cost_cents),
-                                        XlsxCell::money(totals.profit_cents)});
-                       }
-                       const std::string path = sheet.finish();
-                       if (path.empty()) {
-                         json_error(res, 500, "EXPORT_FAILED", "导出文件生成失败");
-                         return;
-                       }
-                       send_xlsx_file(res, "sales-detail-" + date_stamp() + ".xlsx", path);
                        return;
                      }
                      const auto rows = services.reports.sales_detail(filter, "customer");

@@ -14,6 +14,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_table.h"
 
 namespace xiaotu {
 namespace {
@@ -58,41 +59,29 @@ void register_report_stock_balance_routes(httplib::Server& server, Services& ser
                          dimension_label(item_id, "商品") +
                          (hide_zero ? "；隐藏零库存" : "；包含零库存") +
                          "；数量跨单位不可加总，合计只汇总金额";
-                     if (csv_requested(req)) {
-                       std::string csv;
-                       csv_preamble(csv, "库存余额表", scope);
-                       csv_row(csv, {"商品编码", "商品名称", "单位", "仓库编码", "仓库名称",
-                                     "数量", "金额（元）"});
-                       for (const auto& row : rows) {
-                         csv_row(csv, {row.item_code, row.item_name, row.unit,
-                                       row.warehouse_code, row.warehouse_name,
-                                       qty_text(row.qty), yuan(row.amount_cents)});
-                       }
-                       csv_row(csv, {balance_total_label, "", "", "", "", "",
-                                     yuan(balance_amount)});
-                       send_csv(res, "stock-balance-" + date_stamp() + ".csv", csv);
-                       return;
-                     }
-                     if (xlsx_requested(req)) {
-                       XlsxSheet sheet("库存余额表");
-                       xlsx_preamble(sheet, "库存余额表", scope);
-                       sheet.add_header_row({"商品编码", "商品名称", "单位", "仓库编码",
-                                             "仓库名称", "数量", "金额（元）"});
-                       for (const auto& row : rows) {
-                         sheet.add_row({XlsxCell::text(row.item_code),
-                                        XlsxCell::text(row.item_name),
-                                        XlsxCell::text(row.unit),
-                                        XlsxCell::text(row.warehouse_code),
-                                        XlsxCell::text(row.warehouse_name),
-                                        XlsxCell::text(qty_text(row.qty)),
-                                        XlsxCell::money(row.amount_cents)});
-                       }
-                       sheet.add_row({XlsxCell::text(balance_total_label),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::text(""),
-                                      XlsxCell::money(balance_amount)});
-                       send_xlsx(res, "stock-balance-" + date_stamp() + ".xlsx", sheet.build());
+                     if (csv_requested(req) || xlsx_requested(req)) {
+                       const ReportTable table{
+                           .title = "库存余额表",
+                           .scope = scope,
+                           .header = {"商品编码", "商品名称", "单位", "仓库编码", "仓库名称",
+                                      "数量", "金额（元）"},
+                           .total = {TableCell::text_of(balance_total_label),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""),
+                                     TableCell::money_of(balance_amount)},
+                           .file_stem = "stock-balance"};
+                       send_report_table<StockBalanceRow>(
+                           req, res, table, rows, [](const StockBalanceRow& row) {
+                             return TableRow{
+                                 TableCell::text_of(row.item_code),
+                                 TableCell::text_of(row.item_name),
+                                 TableCell::text_of(row.unit),
+                                 TableCell::text_of(row.warehouse_code),
+                                 TableCell::text_of(row.warehouse_name),
+                                 TableCell::text_of(qty_text(row.qty)),
+                                 TableCell::money_of(row.amount_cents)};
+                           });
                        return;
                      }
                      nlohmann::json list = nlohmann::json::array();

@@ -1,0 +1,182 @@
+#pragma once
+
+// 报表导出表格描述：表头 + 行映射只写一份，CSV 与 XLSX 由同一份数据生成。
+// 金额单元格统一存整数分，CSV 换算成「元」文本，XLSX 写成数值单元格。
+
+#include <httplib.h>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "report_common.h"
+#include "xiaotu/http_json.h"
+#include "xiaotu/xlsx.h"
+
+namespace xiaotu {
+namespace report_common {
+
+struct TableCell {
+  enum class Kind { Text, Integer, Money };
+
+  std::string text;
+  std::int64_t number = 0;
+  Kind kind = Kind::Text;
+
+  static TableCell text_of(std::string value) {
+    TableCell cell;
+    cell.text = std::move(value);
+    return cell;
+  }
+
+  static TableCell integer_of(std::int64_t value) {
+    TableCell cell;
+    cell.number = value;
+    cell.kind = Kind::Integer;
+    return cell;
+  }
+
+  static TableCell money_of(std::int64_t cents) {
+    TableCell cell;
+    cell.number = cents;
+    cell.kind = Kind::Money;
+    return cell;
+  }
+};
+
+inline std::string cell_text(const TableCell& cell) {
+  switch (cell.kind) {
+    case TableCell::Kind::Integer:
+      return std::to_string(cell.number);
+    case TableCell::Kind::Money:
+      return yuan(cell.number);
+    case TableCell::Kind::Text:
+      break;
+  }
+  return cell.text;
+}
+
+inline XlsxCell cell_xlsx(const TableCell& cell) {
+  switch (cell.kind) {
+    case TableCell::Kind::Integer:
+      return XlsxCell::integer(cell.number);
+    case TableCell::Kind::Money:
+      return XlsxCell::money(cell.number);
+    case TableCell::Kind::Text:
+      break;
+  }
+  return XlsxCell::text(cell.text);
+}
+
+using TableRow = std::vector<TableCell>;
+
+// 一张可导出的报表：file_stem 不含日期与扩展名；total 为空表示不输出合计行。
+struct ReportTable {
+  std::string title;
+  std::string scope;
+  std::vector<std::string> header;
+  TableRow total;
+  std::string file_stem;
+};
+
+inline std::vector<std::string> csv_cells(const TableRow& row) {
+  std::vector<std::string> cells;
+  cells.reserve(row.size());
+  for (const TableCell& cell : row) {
+    cells.push_back(cell_text(cell));
+  }
+  return cells;
+}
+
+inline std::vector<XlsxCell> xlsx_cells(const TableRow& row) {
+  std::vector<XlsxCell> cells;
+  cells.reserve(row.size());
+  for (const TableCell& cell : row) {
+    cells.push_back(cell_xlsx(cell));
+  }
+  return cells;
+}
+
+// 一次性把内存里的行写成 CSV/XLSX；非导出请求返回 false，由调用方继续走 JSON。
+template <typename Row>
+bool send_report_table(const httplib::Request& req, httplib::Response& res,
+                       const ReportTable& table, const std::vector<Row>& rows,
+                       const std::function<TableRow(const Row&)>& map_row) {
+  if (csv_requested(req)) {
+    std::string csv;
+    csv_preamble(csv, table.title, table.scope);
+    csv_row(csv, table.header);
+    for (const Row& row : rows) {
+      csv_row(csv, csv_cells(map_row(row)));
+    }
+    if (!table.total.empty()) {
+      csv_row(csv, csv_cells(table.total));
+    }
+    send_csv(res, table.file_stem + "-" + date_stamp() + ".csv", csv);
+    return true;
+  }
+  if (xlsx_requested(req)) {
+    XlsxSheet sheet(table.title);
+    xlsx_preamble(sheet, table.title, table.scope);
+    sheet.add_header_row(table.header);
+    for (const Row& row : rows) {
+      sheet.add_row(xlsx_cells(map_row(row)));
+    }
+    if (!table.total.empty()) {
+      sheet.add_row(xlsx_cells(table.total));
+    }
+    send_xlsx(res, table.file_stem + "-" + date_stamp() + ".xlsx", sheet.build());
+    return true;
+  }
+  return false;
+}
+
+// 流式版本：produce 把业务行逐条交给 emit（返回 false 表示写出失败），
+// 内存占用与总行数无关；非导出请求返回 false。
+template <typename Row>
+bool send_report_table_stream(
+    const httplib::Request& req, httplib::Response& res, const ReportTable& table,
+    const std::function<bool(const std::function<bool(const Row&)>&)>& produce,
+    const std::function<TableRow(const Row&)>& map_row) {
+  if (csv_requested(req)) {
+    // provider 在路由处理器返回后才触发，必须按值捕获，否则引用会悬空。
+    send_csv_stream(res, table.file_stem + "-" + date_stamp() + ".csv",
+                    [table, produce, map_row](httplib::DataSink& sink, CsvStream& out) {
+                      std::string preamble;
+                      csv_preamble(preamble, table.title, table.scope);
+                      if (!out.raw(sink, preamble)) return false;
+                      if (!out.row(sink, table.header)) return false;
+                      const bool streamed = produce([&](const Row& row) {
+                        return out.row(sink, csv_cells(map_row(row)));
+                      });
+                      if (!streamed) return false;
+                      return table.total.empty() || out.row(sink, csv_cells(table.total));
+                    });
+    return true;
+  }
+  if (xlsx_requested(req)) {
+    XlsxStreamWriter sheet(table.title);
+    xlsx_preamble(sheet, table.title, table.scope);
+    sheet.add_header_row(table.header);
+    const bool streamed = produce([&](const Row& row) {
+      sheet.add_row(xlsx_cells(map_row(row)));
+      return sheet.ok();
+    });
+    if (streamed && !table.total.empty()) {
+      sheet.add_row(xlsx_cells(table.total));
+    }
+    const std::string path = sheet.finish();
+    if (path.empty()) {
+      json_error(res, 500, "EXPORT_FAILED", "导出文件生成失败");
+      return true;
+    }
+    send_xlsx_file(res, table.file_stem + "-" + date_stamp() + ".xlsx", path);
+    return true;
+  }
+  return false;
+}
+
+}  // namespace report_common
+}  // namespace xiaotu
