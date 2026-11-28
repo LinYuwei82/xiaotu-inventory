@@ -9,21 +9,20 @@
 
 ### 构建与分发
 
-- 版本统一升到 1.0.29，构建号 `25`；本次功能变更仅涉及 Windows 壳，macOS 产物同版本重建。
+- Windows 更新到 1.0.29，构建号 `25`；macOS 保持 1.0.28 不变（本次无 macOS 变更）。
 
 ### 下载
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| macOS（Apple Silicon） | `xiaotu-1.0.29-macos-arm64.dmg` | Developer ID 签名 + 公证，`.app` 与 DMG 均已 staple |
 | Windows | `xiaotu-1.0.29-win64-setup.exe` | Inno Setup 安装包 |
 | Windows | `xiaotu-1.0.29-win64-portable.zip` | 绿色版 |
 
 ### 校验
 
 ```bash
-shasum -a 256 xiaotu-1.0.29-macos-arm64.dmg
-# 期望：见 stable/manifest.json 的 platforms.macos.artifacts.dmg.sha256
+# SHA256 见线上清单 platforms.windows.artifacts.setup.sha256 / portable.sha256
+# https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json
 ```
 
 ### 升级说明
