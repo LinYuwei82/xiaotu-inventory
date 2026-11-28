@@ -125,6 +125,18 @@ import { NAV_GROUPS, NAV_LAYOUT } from "./system.js";
   export let routeToken = 0;
   // 页面挂载序号：切页只做一次原子替换，旧页在新页首屏就绪前保持不动。
   export let mountSeq = 0;
+  // 页面生命周期契约：render 可返回 { dispose() } 或一个函数，切页时调用一次，
+  // 用于解绑全局监听、停止轮询等；返回空值表示无需清理。
+  let currentLifecycle = null;
+  function disposeLifecycle(lifecycle) {
+    if (!lifecycle) return;
+    try {
+      if (typeof lifecycle === "function") lifecycle();
+      else if (typeof lifecycle.dispose === "function") lifecycle.dispose();
+    } catch (error) {
+      console.warn("页面清理失败", error);
+    }
+  }
   export async function handleHashChange() {
     const pages = state.allPages;
     if (!pages.length) return;
@@ -196,13 +208,24 @@ import { NAV_GROUPS, NAV_LAYOUT } from "./system.js";
         }
       });
       showNotice("");
+      // 旧页的清理只做一次：在它被移出文档之后、新页接上之前调用。
+      disposeLifecycle(currentLifecycle);
+      currentLifecycle = null;
       main.appendChild(container);
       main.scrollTop = 0;
     };
     // 兜底：某页渲染卡住时不能让旧页一直留在屏幕上。
     fallbackTimer = setTimeout(swap, 1500);
     Promise.resolve(page.render(container, { crudPage, itemPage, money, escapeHtml, can }))
-      .then(swap)
+      .then((lifecycle) => {
+        if (seq !== mountSeq) {
+          // 这次渲染已被更新的切页作废，只清理它自己创建的资源。
+          disposeLifecycle(lifecycle);
+          return;
+        }
+        swap();
+        currentLifecycle = lifecycle;
+      })
       .catch((error) => {
         showNotice(error.message, "error");
         swap();

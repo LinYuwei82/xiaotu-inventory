@@ -279,6 +279,24 @@ std::int64_t parse_yuan_cents(const std::string& raw) {
   }
 }
 
+// 单据列表的筛选与分页参数：/api/documents 的兼容分支与 /api/documents/page 共用。
+DocListQuery build_list_query(const httplib::Request& req, std::string doc_type) {
+  DocListQuery query;
+  query.doc_type = std::move(doc_type);
+  query.keyword = param_or_empty(req, "keyword");
+  query.date_from = param_or_empty(req, "date_from");
+  query.date_to = param_or_empty(req, "date_to");
+  query.status = param_or_empty(req, "status");
+  // 金额按「元」字符串接收，服务端整数换算成分。
+  query.amount_min_cents = parse_yuan_cents(param_or_empty(req, "amount_min"));
+  query.amount_max_cents = parse_yuan_cents(param_or_empty(req, "amount_max"));
+  query.page = static_cast<int>(
+      std::clamp<std::int64_t>(parse_int_param(req, "page", 1), 1, 1000000));
+  query.page_size = static_cast<int>(
+      std::clamp<std::int64_t>(parse_int_param(req, "page_size", 20), 1, 100));
+  return query;
+}
+
 }  // namespace
 
 void register_document_routes(httplib::Server& server, Services& services) {
@@ -297,19 +315,28 @@ void register_document_routes(httplib::Server& server, Services& services) {
                        json_ok(res, list);
                        return;
                      }
-                     DocListQuery query;
-                     query.doc_type = doc_type;
-                     query.keyword = param_or_empty(req, "keyword");
-                     query.date_from = param_or_empty(req, "date_from");
-                     query.date_to = param_or_empty(req, "date_to");
-                     query.status = param_or_empty(req, "status");
-                     // 金额按「元」字符串接收，服务端整数换算成分。
-                     query.amount_min_cents = parse_yuan_cents(param_or_empty(req, "amount_min"));
-                     query.amount_max_cents = parse_yuan_cents(param_or_empty(req, "amount_max"));
-                     query.page = static_cast<int>(std::clamp<std::int64_t>(
-                         parse_int_param(req, "page", 1), 1, 1000000));
-                     query.page_size = static_cast<int>(std::clamp<std::int64_t>(
-                         parse_int_param(req, "page_size", 20), 1, 100));
+                     DocListQuery query = build_list_query(req, doc_type);
+                     const DocListPage page = services.docs.list_page(query);
+                     nlohmann::json rows = nlohmann::json::array();
+                     for (const auto& summary : page.rows) {
+                       rows.push_back(summary_to_json(summary));
+                     }
+                     json_ok(res, nlohmann::json{{"rows", rows},
+                                                 {"total_count", page.total_count},
+                                                 {"total_amount_cents", page.total_amount_cents},
+                                                 {"page", page.page},
+                                                 {"page_size", page.page_size}});
+                   }));
+
+  // 显式分页入口：始终返回 {rows, total_count, total_amount_cents, page, page_size}，
+  // 不随参数有无切换返回形态，新前端可直接使用。
+  server.Get("/api/documents/page",
+             guard("document.read",
+                   [&services](const httplib::Request& req, httplib::Response& res) {
+                     const std::string doc_type = req.has_param("doc_type")
+                                                      ? req.get_param_value("doc_type")
+                                                      : "SAL_OUT";
+                     const DocListQuery query = build_list_query(req, doc_type);
                      const DocListPage page = services.docs.list_page(query);
                      nlohmann::json rows = nlohmann::json::array();
                      for (const auto& summary : page.rows) {

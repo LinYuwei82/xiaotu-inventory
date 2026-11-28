@@ -221,6 +221,9 @@ int main(int argc, char** argv) {
         .count();
   };
   configure_console_encoding();
+  // CLI 是独立于 HTTP 会话的执行者，入口处显式声明系统身份，
+  // 由它触发的数据写入与审计不再依赖上下文默认值。
+  xiaotu::set_system_context();
   try {
     const Options options = parse_args(argc, argv);
     if (options.show_help) {

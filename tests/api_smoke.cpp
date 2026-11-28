@@ -636,6 +636,21 @@ void run_server_mode(const std::filesystem::path& dir) {
             "第二页应只返回一行且 total_count 不变");
     }
 
+    const auto page_api = client.Get("/api/documents/page?doc_type=PUR_IN&page_size=2");
+    check(page_api && page_api->status == 200, "显式分页入口应返回 200");
+    if (page_api) {
+      const auto body = nlohmann::json::parse(page_api->body);
+      check(body.is_object() && body["rows"].size() == 2,
+            "显式分页入口应始终返回对象且按 page_size 截断");
+      check(body.value("total_count", 0LL) == 3, "显式分页入口的 total_count 应一致");
+    }
+    const auto page_api_default = client.Get("/api/documents/page?doc_type=PUR_IN");
+    if (page_api_default) {
+      const auto body = nlohmann::json::parse(page_api_default->body);
+      check(body.is_object() && body["rows"].size() == 3,
+            "显式分页入口不带分页参数时也应返回对象");
+    }
+
     const auto drafts = client.Get("/api/documents?doc_type=PUR_IN&status=draft");
     if (drafts) {
       const auto body = nlohmann::json::parse(drafts->body);
