@@ -41,9 +41,34 @@ struct StatementRaw {
   StatementLine line;
 };
 
+// 导出分批取数：每批在独立短读事务内读取，写出时不占用读连接。
+constexpr std::int64_t kStreamBatchRows = 512;
+
 // 采购报表统一取数：采购入库与采购退货都取已审核单据的明细行。
 // 退货行数量、金额取负；单价保持正数（退货单价）。limit <= 0 表示不限行数。
 // 回调返回 false 时立即停止；返回 false 表示中途被调用方终止。
+PurchaseDetailRow map_purchase_row(Stmt& stmt) {
+  PurchaseDetailRow row;
+  row.date = stmt.text(0);
+  row.doc_no = stmt.text(1);
+  const bool is_return = stmt.text(2) == "PUR_RET";
+  row.kind = is_return ? "采购退货" : "采购入库";
+  row.supplier = stmt.text(3);
+  row.partner_id = stmt.i64(4);
+  row.item_id = stmt.i64(5);
+  row.item_code = stmt.text(6);
+  row.item_name = stmt.text(7);
+  row.spec = stmt.text(8);
+  row.unit = stmt.text(9);
+  row.warehouse_name = stmt.text(10);
+  const std::int64_t qty = stmt.i64(11);
+  row.qty = is_return ? -qty : qty;
+  row.price_cents = stmt.i64(12);
+  const std::int64_t amount = stmt.i64(13);
+  row.amount_cents = is_return ? -amount : amount;
+  return row;
+}
+
 bool for_each_purchase_row(Conn& conn, const ReportFilter& filter, std::int64_t limit,
                            const std::function<bool(const PurchaseDetailRow&)>& sink) {
   Stmt stmt(conn,
@@ -78,24 +103,7 @@ bool for_each_purchase_row(Conn& conn, const ReportFilter& filter, std::int64_t 
       .bind(11, limit <= 0 ? std::int64_t{-1} : limit)
       .bind(12, static_cast<std::int64_t>(filter.offset));
   while (stmt.step()) {
-    PurchaseDetailRow row;
-    row.date = stmt.text(0);
-    row.doc_no = stmt.text(1);
-    const bool is_return = stmt.text(2) == "PUR_RET";
-    row.kind = is_return ? "采购退货" : "采购入库";
-    row.supplier = stmt.text(3);
-    row.partner_id = stmt.i64(4);
-    row.item_id = stmt.i64(5);
-    row.item_code = stmt.text(6);
-    row.item_name = stmt.text(7);
-    row.spec = stmt.text(8);
-    row.unit = stmt.text(9);
-    row.warehouse_name = stmt.text(10);
-    const std::int64_t qty = stmt.i64(11);
-    row.qty = is_return ? -qty : qty;
-    row.price_cents = stmt.i64(12);
-    const std::int64_t amount = stmt.i64(13);
-    row.amount_cents = is_return ? -amount : amount;
+    const PurchaseDetailRow row = map_purchase_row(stmt);
     if (!sink(row)) return false;
   }
   return true;
@@ -109,6 +117,39 @@ std::vector<PurchaseDetailRow> load_purchase_rows(Conn& conn, const ReportFilter
     return true;
   });
   return rows;
+}
+
+LedgerDetailRow map_ledger_row(Stmt& stmt) {
+  LedgerDetailRow row;
+  row.id = stmt.i64(0);
+  row.biz_time = stmt.text(1);
+  row.biz_type = stmt.text(2);
+  row.doc_no = stmt.text(3);
+  row.doc_date = stmt.text(4);
+  row.item_code = stmt.text(5);
+  row.item_name = stmt.text(6);
+  row.warehouse_name = stmt.text(7);
+  row.qty = stmt.i64(8);
+  row.amount_cents = stmt.i64(9);
+  row.biz_category = stmt.text(10);
+  return row;
+}
+
+SalesDetailRow map_sales_row(Stmt& stmt) {
+  SalesDetailRow row;
+  row.date = stmt.text(0);
+  row.doc_no = stmt.text(1);
+  row.customer = stmt.text(2);
+  row.salesperson = stmt.text(3);
+  row.item_code = stmt.text(4);
+  row.item_name = stmt.text(5);
+  row.spec = stmt.text(6);
+  row.unit = stmt.text(7);
+  row.qty = stmt.i64(8);
+  row.price_cents = stmt.i64(9);
+  row.amount_cents = stmt.i64(10);
+  row.cost_cents = stmt.i64(11);
+  return row;
 }
 
 // 均价（分/单位）= 净金额 × 10000 ÷ 净数量，整数四舍五入，不进浮点。
@@ -212,56 +253,70 @@ int partner_key_direction(Conn& conn, std::string_view partner_key) {
 bool ReportService::stream_stock_ledger(
     const ReportFilter& filter,
     const std::function<bool(const LedgerDetailRow&)>& sink) const {
-  bool completed = true;
-  db_.read([&](Conn& conn) {
-    Stmt stmt(conn,
-              "SELECT l.id, l.biz_time, l.biz_type, h.doc_no, h.doc_date, i.code, i.name,"
-              " w.name, l.qty, l.amount_cents, COALESCE(h.biz_category, '')"
-              " FROM stock_ledger l"
-              " JOIN doc_header h ON h.id = l.doc_id"
-              " JOIN item i ON i.id = l.item_id"
-              " JOIN warehouse w ON w.id = l.warehouse_id"
-              " WHERE (? = '' OR substr(l.biz_time, 1, 10) >= ?)"
-              "   AND (? = '' OR substr(l.biz_time, 1, 10) <= ?)"
-              "   AND (? = 0 OR l.item_id = ?)"
-              "   AND (? = 0 OR l.warehouse_id = ?)"
-              "   AND (? = 0 OR l.qty * ? > 0)"
-              "   AND (? = '' OR COALESCE(h.biz_category, '') = ?)"
-              " ORDER BY l.id DESC LIMIT ? OFFSET ?;");
-    stmt.bind(1, filter.from)
-        .bind(2, filter.from)
-        .bind(3, filter.to)
-        .bind(4, filter.to)
-        .bind(5, filter.item_id)
-        .bind(6, filter.item_id)
-        .bind(7, filter.warehouse_id)
-        .bind(8, filter.warehouse_id)
-        .bind(9, static_cast<std::int64_t>(filter.qty_direction))
-        .bind(10, static_cast<std::int64_t>(filter.qty_direction))
-        .bind(11, filter.biz_category)
-        .bind(12, filter.biz_category)
-        .bind(13, filter.limit <= 0 ? std::int64_t{-1} : static_cast<std::int64_t>(filter.limit))
-        .bind(14, static_cast<std::int64_t>(filter.offset));
-    while (stmt.step()) {
-      LedgerDetailRow row;
-      row.id = stmt.i64(0);
-      row.biz_time = stmt.text(1);
-      row.biz_type = stmt.text(2);
-      row.doc_no = stmt.text(3);
-      row.doc_date = stmt.text(4);
-      row.item_code = stmt.text(5);
-      row.item_name = stmt.text(6);
-      row.warehouse_name = stmt.text(7);
-      row.qty = stmt.i64(8);
-      row.amount_cents = stmt.i64(9);
-      row.biz_category = stmt.text(10);
+  // 键集分页：按 l.id 倒序逐批短读，批次之间释放读连接，慢速写出不占连接。
+  std::int64_t remaining = filter.limit > 0 ? static_cast<std::int64_t>(filter.limit) : -1;
+  std::int64_t offset = filter.offset;
+  std::int64_t last_id = 0;
+  bool has_cursor = false;
+  while (remaining != 0) {
+    const std::int64_t batch_limit =
+        remaining < 0 ? kStreamBatchRows : std::min(remaining, kStreamBatchRows);
+    std::vector<LedgerDetailRow> batch;
+    db_.read([&](Conn& conn) {
+      Stmt stmt(conn,
+                "SELECT l.id, l.biz_time, l.biz_type, h.doc_no, h.doc_date, i.code, i.name,"
+                " w.name, l.qty, l.amount_cents, COALESCE(h.biz_category, '')"
+                " FROM stock_ledger l"
+                " JOIN doc_header h ON h.id = l.doc_id"
+                " JOIN item i ON i.id = l.item_id"
+                " JOIN warehouse w ON w.id = l.warehouse_id"
+                " WHERE (? = '' OR substr(l.biz_time, 1, 10) >= ?)"
+                "   AND (? = '' OR substr(l.biz_time, 1, 10) <= ?)"
+                "   AND (? = 0 OR l.item_id = ?)"
+                "   AND (? = 0 OR l.warehouse_id = ?)"
+                "   AND (? = 0 OR l.qty * ? > 0)"
+                "   AND (? = '' OR COALESCE(h.biz_category, '') = ?)"
+                "   AND (? = 0 OR l.id < ?)"
+                " ORDER BY l.id DESC LIMIT ? OFFSET ?;");
+      stmt.bind(1, filter.from)
+          .bind(2, filter.from)
+          .bind(3, filter.to)
+          .bind(4, filter.to)
+          .bind(5, filter.item_id)
+          .bind(6, filter.item_id)
+          .bind(7, filter.warehouse_id)
+          .bind(8, filter.warehouse_id)
+          .bind(9, static_cast<std::int64_t>(filter.qty_direction))
+          .bind(10, static_cast<std::int64_t>(filter.qty_direction))
+          .bind(11, filter.biz_category)
+          .bind(12, filter.biz_category)
+          .bind(13, has_cursor ? std::int64_t{1} : std::int64_t{0})
+          .bind(14, last_id)
+          .bind(15, batch_limit)
+          .bind(16, static_cast<std::int64_t>(offset));
+      while (stmt.step()) {
+        batch.push_back(map_ledger_row(stmt));
+      }
+    });
+    if (batch.empty()) {
+      break;
+    }
+    for (const auto& row : batch) {
       if (!sink(row)) {
-        completed = false;
-        break;
+        return false;
       }
     }
-  });
-  return completed;
+    last_id = batch.back().id;
+    has_cursor = true;
+    offset = 0;  // 偏移只作用于首批
+    if (remaining > 0) {
+      remaining -= static_cast<std::int64_t>(batch.size());
+    }
+    if (static_cast<std::int64_t>(batch.size()) < batch_limit) {
+      break;
+    }
+  }
+  return true;
 }
 
 std::vector<LedgerDetailRow> ReportService::stock_ledger(const ReportFilter& filter) const {
@@ -458,11 +513,84 @@ std::vector<PurchaseDetailRow> ReportService::purchase_detail(const ReportFilter
 bool ReportService::stream_purchase_detail(
     const ReportFilter& filter,
     const std::function<bool(const PurchaseDetailRow&)>& sink) const {
-  bool completed = true;
-  db_.read([&](Conn& conn) {
-    completed = for_each_purchase_row(conn, filter, filter.limit, sink);
-  });
-  return completed;
+  // 键集分页：(doc_date, doc_no, l.id) 递增，逐批短读后释放读连接再写出。
+  std::int64_t remaining = filter.limit > 0 ? static_cast<std::int64_t>(filter.limit) : -1;
+  std::int64_t offset = filter.offset;
+  std::string cursor_date;
+  std::string cursor_doc_no;
+  std::int64_t cursor_line_id = 0;
+  bool has_cursor = false;
+  while (remaining != 0) {
+    const std::int64_t batch_limit =
+        remaining < 0 ? kStreamBatchRows : std::min(remaining, kStreamBatchRows);
+    std::vector<PurchaseDetailRow> batch;
+    db_.read([&](Conn& conn) {
+      Stmt stmt(conn,
+                "SELECT h.doc_date, h.doc_no, h.doc_type,"
+                " COALESCE(NULLIF(s.name, ''), NULLIF(h.customer, ''), '未指定供应商'),"
+                " h.partner_id,"
+                " l.item_id, i.code, i.name, i.spec, i.unit, w.name,"
+                " l.qty, l.price_cents, l.amount_cents, l.id"
+                " FROM doc_header h"
+                " JOIN doc_line l ON l.doc_id = h.id"
+                " JOIN item i ON i.id = l.item_id"
+                " JOIN warehouse w ON w.id = h.warehouse_id"
+                " LEFT JOIN supplier s ON s.id = h.partner_id"
+                " WHERE h.doc_type IN ('PUR_IN', 'PUR_RET') AND h.status = 'APPROVED'"
+                "   AND (? = '' OR h.doc_date >= ?)"
+                "   AND (? = '' OR h.doc_date <= ?)"
+                "   AND (? = 0 OR h.partner_id = ?)"
+                "   AND (? = 0 OR l.item_id = ?)"
+                "   AND (? = 0 OR h.warehouse_id = ?)"
+                "   AND (? = 0 OR h.doc_date > ?"
+                "        OR (h.doc_date = ? AND (h.doc_no > ?"
+                "            OR (h.doc_no = ? AND l.id > ?))))"
+                " ORDER BY h.doc_date, h.doc_no, l.id"
+                " LIMIT ? OFFSET ?;");
+      stmt.bind(1, filter.from)
+          .bind(2, filter.from)
+          .bind(3, filter.to)
+          .bind(4, filter.to)
+          .bind(5, filter.supplier_id)
+          .bind(6, filter.supplier_id)
+          .bind(7, filter.item_id)
+          .bind(8, filter.item_id)
+          .bind(9, filter.warehouse_id)
+          .bind(10, filter.warehouse_id)
+          .bind(11, has_cursor ? std::int64_t{1} : std::int64_t{0})
+          .bind(12, cursor_date)
+          .bind(13, cursor_date)
+          .bind(14, cursor_doc_no)
+          .bind(15, cursor_doc_no)
+          .bind(16, cursor_line_id)
+          .bind(17, batch_limit)
+          .bind(18, static_cast<std::int64_t>(offset));
+      while (stmt.step()) {
+        batch.push_back(map_purchase_row(stmt));
+        cursor_line_id = stmt.i64(14);
+      }
+    });
+    if (batch.empty()) {
+      break;
+    }
+    for (const auto& row : batch) {
+      if (!sink(row)) {
+        return false;
+      }
+    }
+    cursor_date = batch.back().date;
+    cursor_doc_no = batch.back().doc_no;
+    // cursor_line_id 已在读取批次时同步到最后一行。
+    has_cursor = true;
+    offset = 0;  // 偏移只作用于首批
+    if (remaining > 0) {
+      remaining -= static_cast<std::int64_t>(batch.size());
+    }
+    if (static_cast<std::int64_t>(batch.size()) < batch_limit) {
+      break;
+    }
+  }
+  return true;
 }
 
 std::vector<PurchaseSupplierSummaryRow> ReportService::purchase_summary_by_supplier(
@@ -949,66 +1077,90 @@ std::vector<SalesSummaryRow> ReportService::sales_summary(const ReportFilter& fi
 bool ReportService::stream_sales_detail(
     const ReportFilter& filter,
     const std::function<bool(const SalesDetailRow&)>& sink) const {
-  bool completed = true;
-  db_.read([&](Conn& conn) {
-    Stmt stmt(conn,
-              "SELECT h.doc_date, h.doc_no,"
-              " COALESCE(NULLIF(h.customer, ''), '未指定客户'),"
-              " COALESCE(NULLIF(h.salesperson_name, ''), '未指定业务员'),"
-              " i.code, i.name, i.spec, i.unit,"
-              " CASE WHEN h.doc_type = 'SAL_RET' THEN -l.qty ELSE l.qty END,"
-              " l.price_cents,"
-              " CASE WHEN h.doc_type = 'SAL_RET' THEN -l.amount_cents ELSE l.amount_cents END,"
-              " -COALESCE(s.amount_cents, 0)"
-              " FROM doc_header h"
-              " JOIN doc_line l ON l.doc_id = h.id"
-              " JOIN item i ON i.id = l.item_id"
-              " LEFT JOIN stock_ledger s ON s.doc_id = h.id AND s.doc_line_id = l.id"
-              "   AND s.biz_type = h.doc_type"
-              " WHERE h.doc_type IN ('SAL_OUT', 'SAL_RET') AND h.status = 'APPROVED'"
-              "   AND (? = '' OR h.doc_date >= ?)"
-              "   AND (? = '' OR h.doc_date <= ?)"
-              "   AND (? = 0 OR h.customer_id = ?)"
-              "   AND (? = 0 OR l.item_id = ?)"
-              "   AND (? = 0 OR h.warehouse_id = ?)"
-              "   AND (? = 0 OR h.salesperson_id = ?)"
-              " ORDER BY h.doc_date, h.doc_no, l.id"
-              " LIMIT ? OFFSET ?;");
-    stmt.bind(1, filter.from)
-        .bind(2, filter.from)
-        .bind(3, filter.to)
-        .bind(4, filter.to)
-        .bind(5, filter.customer_id)
-        .bind(6, filter.customer_id)
-        .bind(7, filter.item_id)
-        .bind(8, filter.item_id)
-        .bind(9, filter.warehouse_id)
-        .bind(10, filter.warehouse_id)
-        .bind(11, filter.salesperson_id)
-        .bind(12, filter.salesperson_id)
-        .bind(13, filter.limit <= 0 ? std::int64_t{-1} : static_cast<std::int64_t>(filter.limit))
-        .bind(14, static_cast<std::int64_t>(filter.offset));
-    while (stmt.step()) {
-      SalesDetailRow row;
-      row.date = stmt.text(0);
-      row.doc_no = stmt.text(1);
-      row.customer = stmt.text(2);
-      row.salesperson = stmt.text(3);
-      row.item_code = stmt.text(4);
-      row.item_name = stmt.text(5);
-      row.spec = stmt.text(6);
-      row.unit = stmt.text(7);
-      row.qty = stmt.i64(8);
-      row.price_cents = stmt.i64(9);
-      row.amount_cents = stmt.i64(10);
-      row.cost_cents = stmt.i64(11);
+  // 键集分页：(doc_date, doc_no, l.id) 递增，逐批短读后释放读连接再写出。
+  std::int64_t remaining = filter.limit > 0 ? static_cast<std::int64_t>(filter.limit) : -1;
+  std::int64_t offset = filter.offset;
+  std::string cursor_date;
+  std::string cursor_doc_no;
+  std::int64_t cursor_line_id = 0;
+  bool has_cursor = false;
+  while (remaining != 0) {
+    const std::int64_t batch_limit =
+        remaining < 0 ? kStreamBatchRows : std::min(remaining, kStreamBatchRows);
+    std::vector<SalesDetailRow> batch;
+    db_.read([&](Conn& conn) {
+      Stmt stmt(conn,
+                "SELECT h.doc_date, h.doc_no,"
+                " COALESCE(NULLIF(h.customer, ''), '未指定客户'),"
+                " COALESCE(NULLIF(h.salesperson_name, ''), '未指定业务员'),"
+                " i.code, i.name, i.spec, i.unit,"
+                " CASE WHEN h.doc_type = 'SAL_RET' THEN -l.qty ELSE l.qty END,"
+                " l.price_cents,"
+                " CASE WHEN h.doc_type = 'SAL_RET' THEN -l.amount_cents ELSE l.amount_cents END,"
+                " -COALESCE(s.amount_cents, 0), l.id"
+                " FROM doc_header h"
+                " JOIN doc_line l ON l.doc_id = h.id"
+                " JOIN item i ON i.id = l.item_id"
+                " LEFT JOIN stock_ledger s ON s.doc_id = h.id AND s.doc_line_id = l.id"
+                "   AND s.biz_type = h.doc_type"
+                " WHERE h.doc_type IN ('SAL_OUT', 'SAL_RET') AND h.status = 'APPROVED'"
+                "   AND (? = '' OR h.doc_date >= ?)"
+                "   AND (? = '' OR h.doc_date <= ?)"
+                "   AND (? = 0 OR h.customer_id = ?)"
+                "   AND (? = 0 OR l.item_id = ?)"
+                "   AND (? = 0 OR h.warehouse_id = ?)"
+                "   AND (? = 0 OR h.salesperson_id = ?)"
+                "   AND (? = 0 OR h.doc_date > ?"
+                "        OR (h.doc_date = ? AND (h.doc_no > ?"
+                "            OR (h.doc_no = ? AND l.id > ?))))"
+                " ORDER BY h.doc_date, h.doc_no, l.id"
+                " LIMIT ? OFFSET ?;");
+      stmt.bind(1, filter.from)
+          .bind(2, filter.from)
+          .bind(3, filter.to)
+          .bind(4, filter.to)
+          .bind(5, filter.customer_id)
+          .bind(6, filter.customer_id)
+          .bind(7, filter.item_id)
+          .bind(8, filter.item_id)
+          .bind(9, filter.warehouse_id)
+          .bind(10, filter.warehouse_id)
+          .bind(11, filter.salesperson_id)
+          .bind(12, filter.salesperson_id)
+          .bind(13, has_cursor ? std::int64_t{1} : std::int64_t{0})
+          .bind(14, cursor_date)
+          .bind(15, cursor_date)
+          .bind(16, cursor_doc_no)
+          .bind(17, cursor_doc_no)
+          .bind(18, cursor_line_id)
+          .bind(19, batch_limit)
+          .bind(20, static_cast<std::int64_t>(offset));
+      while (stmt.step()) {
+        batch.push_back(map_sales_row(stmt));
+        cursor_line_id = stmt.i64(12);
+      }
+    });
+    if (batch.empty()) {
+      break;
+    }
+    for (const auto& row : batch) {
       if (!sink(row)) {
-        completed = false;
-        break;
+        return false;
       }
     }
-  });
-  return completed;
+    cursor_date = batch.back().date;
+    cursor_doc_no = batch.back().doc_no;
+    // cursor_line_id 已在读取批次时同步到最后一行。
+    has_cursor = true;
+    offset = 0;  // 偏移只作用于首批
+    if (remaining > 0) {
+      remaining -= static_cast<std::int64_t>(batch.size());
+    }
+    if (static_cast<std::int64_t>(batch.size()) < batch_limit) {
+      break;
+    }
+  }
+  return true;
 }
 
 std::vector<SalesDetailRow> ReportService::sales_detail(const ReportFilter& filter,

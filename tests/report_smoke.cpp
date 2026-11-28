@@ -208,6 +208,67 @@ int main() {
     check(reports.purchase_detail_totals(purchase_page).rows == 2,
           "采购合计按全量计算，不受分页 offset 影响");
 
+    // 键集分批：流水超过单批 512 行时，流式顺序与一次性取数必须完全一致；
+    // limit/offset 只在首批生效，跨批不能重行或漏行。
+    constexpr int kBulkRows = 600;
+    db.write([&](xiaotu::Conn& conn) {
+      xiaotu::exec_sql(conn,
+                       "INSERT INTO doc_header (doc_no, doc_type, doc_date, warehouse_id,"
+                       " status, total_qty, total_amount_cents, created_at)"
+                       " VALUES ('BULK-KEYSET', 'OTH_IN', '" + today + "', 1, 'APPROVED', 0, 0, '"
+                       + xiaotu::now_text() + "');");
+      const std::int64_t bulk_doc_id = conn.last_insert_id();
+      for (int i = 0; i < kBulkRows; ++i) {
+        xiaotu::Stmt stmt(conn,
+                          "INSERT INTO stock_ledger (doc_id, doc_line_id, biz_type, biz_time,"
+                          " warehouse_id, item_id, qty, amount_cents, created_at)"
+                          " VALUES (?, ?, 'OTH_IN', ?, 1, ?, ?, 100, ?);");
+        stmt.bind(1, bulk_doc_id)
+            .bind(2, static_cast<std::int64_t>(100000 + i))
+            .bind(3, today + " 08:00:00")
+            .bind(4, item.id)
+            .bind(5, xiaotu::qty_from_int(1))
+            .bind(6, xiaotu::now_text());
+        stmt.run();
+      }
+    });
+    auto ledger_ids = [](const std::vector<xiaotu::LedgerDetailRow>& rows) {
+      std::vector<std::int64_t> ids;
+      ids.reserve(rows.size());
+      for (const auto& row : rows) ids.push_back(row.id);
+      return ids;
+    };
+    xiaotu::ReportFilter bulk_filter;
+    bulk_filter.from = today;
+    bulk_filter.to = today;
+    bulk_filter.limit = 0;  // 全量
+    const auto bulk_all = reports.stock_ledger(bulk_filter);
+    const auto bulk_totals = reports.stock_ledger_totals(bulk_filter);
+    check(bulk_all.size() == static_cast<std::size_t>(bulk_totals.rows) &&
+              bulk_all.size() > 512,
+          "跨批流式取数应覆盖全部流水（实际 " + std::to_string(bulk_all.size()) + "）");
+    std::vector<xiaotu::LedgerDetailRow> bulk_streamed;
+    const bool bulk_completed = reports.stream_stock_ledger(
+        bulk_filter, [&](const xiaotu::LedgerDetailRow& row) {
+          bulk_streamed.push_back(row);
+          return true;
+        });
+    check(bulk_completed && ledger_ids(bulk_streamed) == ledger_ids(bulk_all),
+          "跨批流式库存流水应与一次性取数逐行一致");
+    xiaotu::ReportFilter bulk_page = bulk_filter;
+    bulk_page.limit = 520;
+    bulk_page.offset = 5;
+    const auto bulk_page_rows = reports.stock_ledger(bulk_page);
+    std::vector<xiaotu::LedgerDetailRow> bulk_page_streamed;
+    const bool page_completed = reports.stream_stock_ledger(
+        bulk_page, [&](const xiaotu::LedgerDetailRow& row) {
+          bulk_page_streamed.push_back(row);
+          return true;
+        });
+    check(page_completed && bulk_page_rows.size() == 520 &&
+              ledger_ids(bulk_page_streamed) == ledger_ids(bulk_page_rows),
+          "跨批分页（limit 520 / offset 5）应与一次性取数逐行一致");
+
     // 流式 xlsx：分批写入 3000 行，生成的文件应能被读取器完整读出。
     xiaotu::XlsxStreamWriter writer("流式导出");
     check(writer.ok(), "流式 xlsx 写入器应能创建临时文件");
