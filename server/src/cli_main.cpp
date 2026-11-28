@@ -422,6 +422,7 @@ int main(int argc, char** argv) {
     xiaotu::log_runtime_tuning(tuning);
     xiaotu::Db db(database_path, tuning.db_read_connections,
                   std::chrono::milliseconds(tuning.db_write_wait_ms));
+    db.set_slow_sql_threshold_ms(static_cast<std::uint64_t>(tuning.slow_sql_ms));
     xiaotu::log_info("启动耗时 阶段=数据库打开 elapsed=" + std::to_string(stage_ms()) + "ms");
     xiaotu::log_info("写事务持久性 " + db.durability_text() +
                      "（审核/反审核/收付款临时切换 FULL）");

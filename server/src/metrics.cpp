@@ -9,6 +9,24 @@ RequestMetrics& RequestMetrics::instance() {
   return metrics;
 }
 
+void RequestMetrics::configure_latency_bounds(const std::vector<std::uint64_t>& bounds_ms) {
+  std::vector<std::uint64_t> cleaned;
+  for (const std::uint64_t bound : bounds_ms) {
+    if (bound > 0) cleaned.push_back(bound);
+  }
+  if (cleaned.empty()) return;
+  std::sort(cleaned.begin(), cleaned.end());
+  cleaned.erase(std::unique(cleaned.begin(), cleaned.end()), cleaned.end());
+  if (cleaned.size() > kBoundCount) cleaned.resize(kBoundCount);
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  data_.bounds_ms = {};
+  data_.buckets = {};
+  for (std::size_t i = 0; i < cleaned.size(); ++i) {
+    data_.bounds_ms[i] = cleaned[i];
+  }
+}
+
 void RequestMetrics::record(const std::string& path, int status, double elapsed_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++data_.total;
@@ -19,21 +37,15 @@ void RequestMetrics::record(const std::string& path, int status, double elapsed_
   }
   data_.total_ms += elapsed_ms;
   data_.max_ms = std::max(data_.max_ms, elapsed_ms);
-  if (elapsed_ms < 10) {
-    ++data_.latency.lt_10;
-  } else if (elapsed_ms < 50) {
-    ++data_.latency.lt_50;
-  } else if (elapsed_ms < 100) {
-    ++data_.latency.lt_100;
-  } else if (elapsed_ms < 300) {
-    ++data_.latency.lt_300;
-  } else if (elapsed_ms < 1000) {
-    ++data_.latency.lt_1000;
-  } else if (elapsed_ms < 3000) {
-    ++data_.latency.lt_3000;
-  } else {
-    ++data_.latency.ge_3000;
+  // 找到第一个大于耗时的上界；都不满足则落到溢出桶。
+  std::size_t slot = kBoundCount;
+  for (std::size_t i = 0; i < kBoundCount; ++i) {
+    if (data_.bounds_ms[i] != 0 && elapsed_ms < static_cast<double>(data_.bounds_ms[i])) {
+      slot = i;
+      break;
+    }
   }
+  ++data_.buckets[slot];
   ++paths_[path];
 }
 

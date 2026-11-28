@@ -31,7 +31,9 @@ void audit_write_as(Conn& conn, std::string_view actor, std::string_view action,
       // 默认参数是空 string_view（data() 为空），直接绑定会被当成 NULL。
       .bind(7, detail.empty() ? std::string_view{""} : detail)
       .bind(8, context.client_ip)
-      .bind(9, context.audit_request_id);
+      // 业务显式给了幂等键就用它；否则退回本次请求号，保证审计能按请求关联。
+      .bind(9, context.audit_request_id.empty() ? context.request_id
+                                                : context.audit_request_id);
   stmt.run();
 }
 

@@ -306,6 +306,8 @@ void run_server_mode(const std::filesystem::path& dir) {
 
   const auto me = client.Get("/api/me");
   check(me && me->status == 200, "登录后 /api/me 应返回 200");
+  check(me && !me->get_header_value("X-Request-Id").empty(),
+        "响应应回写 X-Request-Id，便于按请求关联日志与审计");
 
   // 手动备份接口：管理员可执行，返回文件名/大小/时间且不含绝对路径。
   const auto backup_done = client.Post("/api/backup", "", "application/json");

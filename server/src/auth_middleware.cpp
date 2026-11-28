@@ -34,6 +34,8 @@ void install_auth_middleware(httplib::Server& server, AuthMiddlewareContext cont
                                        session ? session->must_change_password : false,
                                        req.remote_addr,
                                        std::string{}};
+    // 请求号回写响应头：前端报错时可直接带上，便于按 req 关联访问日志与审计。
+    res.set_header("X-Request-Id", current_context().request_id);
 
     // 单机版只接受来自 127.0.0.1 的请求，防御 DNS rebinding。
     if (context.mode == "local") {

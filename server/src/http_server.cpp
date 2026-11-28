@@ -5,12 +5,15 @@
 #include <chrono>
 #include <condition_variable>
 #include <ctime>
+#include <deque>
 #include <exception>
 #include <filesystem>
+#include <mutex>
 #include <random>
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "local_auth_common.h"
 #include "xiaotu/audit.h"
@@ -36,6 +39,27 @@ namespace {
 
 // 单机版本机口令开关：键不存在=从未询问，'1'=已启用门禁，'0'=已选择跳过。
 constexpr const char* kLocalPasswordSettingKey = "local_password_enabled";
+
+// 本机回环地址：/api/metrics 允许无管理员会话的本机访问（运维脚本/诊断页）。
+bool is_loopback(const std::string& addr) {
+  return addr == "127.0.0.1" || addr == "::1" || addr == "::ffff:127.0.0.1";
+}
+
+// /api/metrics 自限流：单进程每分钟最多 30 次，避免监控把指标本身打成热点。
+bool metrics_rate_allow() {
+  static std::mutex mutex;
+  static std::deque<std::chrono::steady_clock::time_point> hits;
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(mutex);
+  while (!hits.empty() && now - hits.front() > std::chrono::minutes(1)) {
+    hits.pop_front();
+  }
+  if (hits.size() >= 30) {
+    return false;
+  }
+  hits.push_back(now);
+  return true;
+}
 
 // 审计里保留筛选条件，便于回答「导出了哪个期间、哪个仓库」；过长的查询串截断。
 std::string query_text(const httplib::Request& req) {
@@ -91,6 +115,13 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
   server_->new_task_queue = [workers = tuning.http_workers] {
     return new httplib::ThreadPool(static_cast<std::size_t>(workers));
   };
+  // 延迟桶上界随启动参数生效；空列表保持默认 10/50/100/300/1000/3000。
+  std::vector<std::uint64_t> latency_bounds;
+  latency_bounds.reserve(tuning.latency_buckets.size());
+  for (const int bound : tuning.latency_buckets) {
+    latency_bounds.push_back(static_cast<std::uint64_t>(bound));
+  }
+  RequestMetrics::instance().configure_latency_bounds(latency_bounds);
 
   // 访问日志只记录方法、路径、状态与请求标识；查询串、Cookie 与请求体不落盘。
   server_->set_logger([](const httplib::Request& req, const httplib::Response& res) {
@@ -148,20 +179,32 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
   // 先注册全部 API 业务路由，再注册静态资源兜底路由，避免正则把 /api/* 吞掉。
   register_routes();
   // 运行指标：只读进程内计数，不查业务表、不落盘，避免监控本身放大开销。
-  server_->Get("/api/metrics", guard("setting.read", [this](const httplib::Request&,
-                                                            httplib::Response& res) {
+  // 访问收紧：仅管理员或本机回环地址可读，并做每分钟 30 次的自限流。
+  server_->Get("/api/metrics", [this](const httplib::Request& req,
+                                      httplib::Response& res) {
+    const RequestContext& ctx = current_context();
+    if (ctx.role != "admin" && !is_loopback(req.remote_addr)) {
+      json_error(res, 403, "FORBIDDEN", "运行指标仅管理员或本机可读");
+      return;
+    }
+    if (!metrics_rate_allow()) {
+      json_error(res, 429, "RATE_LIMITED", "运行指标请求过于频繁，请稍后重试");
+      return;
+    }
     const RequestMetrics::Snapshot requests = RequestMetrics::instance().snapshot();
     const Db::SqlStats sql = services_.db.sql_stats();
     const ExportLimiter& exports = report_export_limiter();
-    const nlohmann::json latency{
-        {"lt_10", requests.latency.lt_10},
-        {"lt_50", requests.latency.lt_50},
-        {"lt_100", requests.latency.lt_100},
-        {"lt_300", requests.latency.lt_300},
-        {"lt_1000", requests.latency.lt_1000},
-        {"lt_3000", requests.latency.lt_3000},
-        {"ge_3000", requests.latency.ge_3000},
-    };
+    nlohmann::json buckets = nlohmann::json::array();
+    for (std::size_t i = 0; i < RequestMetrics::kBoundCount; ++i) {
+      if (requests.bounds_ms[i] == 0) break;
+      buckets.push_back(
+          {{"le_ms", requests.bounds_ms[i]}, {"count", requests.buckets[i]}});
+    }
+    buckets.push_back({{"over", true}, {"count", requests.buckets[RequestMetrics::kBoundCount]}});
+    nlohmann::json slow_samples = nlohmann::json::array();
+    for (const Db::SlowBlockSample& sample : sql.slow_samples) {
+      slow_samples.push_back({{"elapsed_ms", sample.elapsed_ms}, {"at", sample.at}});
+    }
     nlohmann::json top_paths = nlohmann::json::array();
     for (const auto& [path, count] : requests.top_paths) {
       top_paths.push_back({{"path", path}, {"count", count}});
@@ -172,18 +215,21 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
                        {"client_errors", requests.client_errors},
                        {"server_errors", requests.server_errors},
                        {"latency_ms",
-                        {{"sum", requests.total_ms}, {"max", requests.max_ms}, {"buckets", latency}}},
+                        {{"sum", requests.total_ms},
+                         {"max", requests.max_ms},
+                         {"buckets", buckets}}},
                        {"top_paths", top_paths}}},
                      {"sql",
                       {{"blocks", sql.blocks},
                        {"slow", sql.slow_blocks},
-                       {"slow_threshold_ms", sql.slow_threshold_ms}}},
+                       {"slow_threshold_ms", sql.slow_threshold_ms},
+                       {"slow_samples", slow_samples}}},
                      {"export",
                       {{"in_use", exports.in_use()},
                        {"limit", exports.limit()},
                        {"rejected", exports.rejected()}}},
                  });
-  }));
+  });
   register_static_routes();
 }
 

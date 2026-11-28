@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -93,13 +94,23 @@ class Db {
   std::string durability_text();
   // 数据库访问的轻量统计：以一次 read/write 回调为一个「块」（含事务提交），
   // 仅累加原子计数，供 /api/metrics 排查慢查询，不做采样或持久化。
+  // 慢块样本只记录耗时与发生时间，不保存 SQL 文本（避免把业务数据写进日志/指标）。
+  struct SlowBlockSample {
+    std::uint64_t elapsed_ms = 0;
+    std::string at;  // 本地时间，精确到秒
+  };
   struct SqlStats {
     std::uint64_t blocks = 0;
     std::uint64_t slow_blocks = 0;
     std::uint64_t slow_threshold_ms = 0;
+    std::vector<SlowBlockSample> slow_samples;  // 最近 5 条慢块
   };
   static constexpr std::uint64_t kSlowSqlThresholdMs = 200;
+  // 慢块阈值（毫秒）：启动时由配置覆盖，默认 200。
+  void set_slow_sql_threshold_ms(std::uint64_t threshold_ms);
   SqlStats sql_stats() const;
+  // 供内部计时器在块结束时调用；记录慢块计数与最近样本。
+  void note_sql_block(std::uint64_t elapsed_ms) const;
   const std::filesystem::path& file() const { return file_; }
 
  private:
@@ -113,6 +124,9 @@ class Db {
   std::chrono::milliseconds wait_timeout_;
   mutable std::atomic<std::uint64_t> sql_blocks_{0};
   mutable std::atomic<std::uint64_t> sql_slow_blocks_{0};
+  std::atomic<std::uint64_t> slow_threshold_ms_{kSlowSqlThresholdMs};
+  mutable std::mutex slow_mutex_;
+  mutable std::deque<SlowBlockSample> slow_samples_;
   struct ReadSlot {
     std::unique_ptr<IConn> conn;
     bool busy = false;

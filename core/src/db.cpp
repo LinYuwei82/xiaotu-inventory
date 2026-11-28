@@ -13,25 +13,20 @@ namespace xiaotu {
 namespace {
 
 // 统计一次 Db 访问块（可能含多条语句，含事务提交）的耗时。
-// 只在块结束时做两次原子累加，避免给热路径加锁。
+// 只在块结束时做两次原子累加，避免给热路径加锁；慢块样本由 Db 侧限长保存。
 class SqlBlockTimer {
  public:
-  SqlBlockTimer(std::atomic<std::uint64_t>& blocks, std::atomic<std::uint64_t>& slow_blocks)
-      : blocks_(blocks), slow_(slow_blocks), start_(std::chrono::steady_clock::now()) {}
+  explicit SqlBlockTimer(const Db& db) : db_(db), start_(std::chrono::steady_clock::now()) {}
 
   ~SqlBlockTimer() {
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                              std::chrono::steady_clock::now() - start_)
                              .count();
-    blocks_.fetch_add(1, std::memory_order_relaxed);
-    if (elapsed >= static_cast<long long>(Db::kSlowSqlThresholdMs)) {
-      slow_.fetch_add(1, std::memory_order_relaxed);
-    }
+    db_.note_sql_block(static_cast<std::uint64_t>(elapsed));
   }
 
  private:
-  std::atomic<std::uint64_t>& blocks_;
-  std::atomic<std::uint64_t>& slow_;
+  const Db& db_;
   std::chrono::steady_clock::time_point start_;
 };
 
@@ -89,7 +84,7 @@ Db::Db(std::filesystem::path file, int read_connections, std::chrono::millisecon
 Db::~Db() = default;
 
 void Db::write(const std::function<void(Conn&)>& fn) {
-  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
+  const SqlBlockTimer block_timer{*this};
   // 写锁不能无限等：一次大导入占住写连接时，其他写请求（保存单据、记审计）
   // 会全部堆在这里，客户端也拿不到任何反馈。超时让调用方回 503 重试。
   std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
@@ -108,7 +103,7 @@ void Db::write(const std::function<void(Conn&)>& fn) {
 }
 
 void Db::write_durable(const std::function<void(Conn&)>& fn) {
-  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
+  const SqlBlockTimer block_timer{*this};
   std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
   if (!lock.try_lock_for(wait_timeout_)) {
     throw AppError("DB_BUSY", "数据库繁忙，请稍后重试");
@@ -136,7 +131,7 @@ void Db::write_durable(const std::function<void(Conn&)>& fn) {
 }
 
 void Db::write_raw(const std::function<void(Conn&)>& fn) {
-  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
+  const SqlBlockTimer block_timer{*this};
   std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
   if (!lock.try_lock_for(wait_timeout_)) {
     throw AppError("DB_BUSY", "数据库繁忙，请稍后重试");
@@ -146,7 +141,7 @@ void Db::write_raw(const std::function<void(Conn&)>& fn) {
 }
 
 void Db::read(const std::function<void(Conn&)>& fn) const {
-  const SqlBlockTimer block_timer{sql_blocks_, sql_slow_blocks_};
+  const SqlBlockTimer block_timer{*this};
   std::size_t index = reads_.size();
   {
     std::unique_lock<std::mutex> lock(pool_mutex_);
@@ -212,11 +207,36 @@ std::string Db::durability_text() {
   return text;
 }
 
+void Db::set_slow_sql_threshold_ms(std::uint64_t threshold_ms) {
+  // 0/非法值回落默认阈值，避免配置错误把所有块都当成慢块。
+  slow_threshold_ms_.store(threshold_ms == 0 ? kSlowSqlThresholdMs : threshold_ms,
+                           std::memory_order_relaxed);
+}
+
+void Db::note_sql_block(std::uint64_t elapsed_ms) const {
+  sql_blocks_.fetch_add(1, std::memory_order_relaxed);
+  const std::uint64_t threshold = slow_threshold_ms_.load(std::memory_order_relaxed);
+  if (elapsed_ms < threshold) {
+    return;
+  }
+  sql_slow_blocks_.fetch_add(1, std::memory_order_relaxed);
+  // 只保留耗时与时间，不保存 SQL 文本；固定保留最近 5 条。
+  std::lock_guard<std::mutex> lock(slow_mutex_);
+  slow_samples_.push_back(SlowBlockSample{.elapsed_ms = elapsed_ms, .at = now_text()});
+  while (slow_samples_.size() > 5) {
+    slow_samples_.pop_front();
+  }
+}
+
 Db::SqlStats Db::sql_stats() const {
   SqlStats stats;
   stats.blocks = sql_blocks_.load(std::memory_order_relaxed);
   stats.slow_blocks = sql_slow_blocks_.load(std::memory_order_relaxed);
-  stats.slow_threshold_ms = kSlowSqlThresholdMs;
+  stats.slow_threshold_ms = slow_threshold_ms_.load(std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> lock(slow_mutex_);
+    stats.slow_samples.assign(slow_samples_.begin(), slow_samples_.end());
+  }
   return stats;
 }
 
