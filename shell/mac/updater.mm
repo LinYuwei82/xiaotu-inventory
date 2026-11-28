@@ -24,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "../common/host_contract.h"
 #include "xiaotu/log.h"
 #include "xiaotu/update.h"
 #include "xiaotu/update_engine.h"
@@ -41,19 +42,23 @@
 #endif
 
 namespace {
+// 宿主共享契约里的 C 字符串转 NSString；返回码与 Windows 壳共用同一份常量。
+NSString* code_text(const char* code) {
+  return [NSString stringWithUTF8String:code];
+}
 // 引擎状态单键（唯一运行期状态键）。
-NSString* const kEngineStateKey = @"XiaotuUpdateEngineState";
+NSString* const kEngineStateKey = code_text(xiaotu::host::kMacEngineStateKey);
 // 灰度分桶用的安装标识：首次检查时生成 UUID，之后保持不变。
 NSString* const kInstallIDKey = @"XiaotuInstallID";
-NSString* const kAutoCheckKey = @"XiaotuAutoCheckEnabled";
+NSString* const kAutoCheckKey = code_text(xiaotu::host::kMacAutoCheckKey);
 // 一次性清理旧壳残留目录的标记（previous.app 副本 / updates 预下载包）。
 NSString* const kLegacyDirsCleanedKey = @"XiaotuUpdateLegacyDirsCleaned";
 
 constexpr NSTimeInterval kRequestTimeout = 10;
 
 // status.last_result 与 checkNow 的 code 取值，和交接单第 2、3 节保持一致。
-NSString* const kResultCheckFailed = @"CHECK_FAILED";
-NSString* const kResultNotConfigured = @"NOT_CONFIGURED";
+NSString* const kResultCheckFailed = code_text(xiaotu::host::kCodeCheckFailed);
+NSString* const kResultNotConfigured = code_text(xiaotu::host::kCodeNotConfigured);
 
 NSDictionary* fetch_json(NSURL* url, NSString** errorOut) {
   __block NSDictionary* result = nil;
@@ -434,7 +439,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
   if (autoValue != nil && ![autoValue isKindOfClass:[NSNumber class]]) {
     respond(@{
       @"ok" : @NO,
-      @"code" : @"INVALID_ARGUMENT",
+      @"code" : code_text(xiaotu::host::kCodeInvalidArgument),
       @"status" : [self status],
     });
     return;
@@ -454,7 +459,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
     }
     respond(@{
       @"ok" : @YES,
-      @"code" : @"UPDATED",
+      @"code" : code_text(xiaotu::host::kCodeUpdated),
       @"status" : [self status],
     });
   });
@@ -470,7 +475,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
   if (app_is_translocated()) {
     respond(@{
       @"ok" : @NO,
-      @"code" : @"TRANSLOCATED",
+      @"code" : code_text(xiaotu::host::kCodeTranslocated),
       @"message" : @"当前程序从只读位置运行（例如直接打开 dmg），"
                    @"请先把「小兔进销存」拖入「应用程序」并从那里启动，再执行更新。",
     });
@@ -485,7 +490,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
                                xiaotu::current_product_version(), current_build())) {
     respond(@{
       @"ok" : @NO,
-      @"code" : @"NO_PENDING_UPDATE",
+      @"code" : code_text(xiaotu::host::kCodeNoPendingUpdate),
       @"message" : @"没有待安装的版本",
     });
     return;
@@ -496,13 +501,13 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
   dispatch_async(dispatch_get_main_queue(), ^{
     [[[self sparkleController] updater] checkForUpdates];
   });
-  respond(@{@"ok" : @YES, @"code" : @"STARTED"});
+  respond(@{@"ok" : @YES, @"code" : code_text(xiaotu::host::kCodeStarted)});
 #else
   // dev 构建（未链接 Sparkle）没有自动安装能力，前端按失败文案提示手动下载。
   (void)pendingVer;
   respond(@{
     @"ok" : @NO,
-    @"code" : @"UNAVAILABLE",
+    @"code" : code_text(xiaotu::host::kCodeUnavailable),
     @"message" : @"当前构建没有可用的自动安装（未链接 Sparkle），请手动下载安装",
   });
 #endif
@@ -530,7 +535,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
     [self armTimerOnQueue];
     respond(@{
       @"ok" : @(judged),
-      @"code" : judged ? @"CHECKED" : kResultCheckFailed,
+      @"code" : judged ? code_text(xiaotu::host::kCodeChecked) : kResultCheckFailed,
       @"update_available" : @(hasPending),
       @"status" : [self status],
     });
@@ -633,7 +638,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
     return;
   }
   nlohmann::json s = [self engineStatus];
-  if (jstr(s, "state") == "UPDATE_AVAILABLE") {
+  if (jstr(s, "state") == xiaotu::host::kCodeUpdateAvailable) {
     xiaotu::log_info("更新：发现新版本 " + jstr(s, "version"));
   }
 }
