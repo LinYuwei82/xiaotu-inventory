@@ -70,6 +70,12 @@ target_link_libraries(xiaotu_report_routes_snapshot PRIVATE xiaotu_server Thread
 
 add_test(NAME report_routes_snapshot COMMAND xiaotu_report_routes_snapshot)
 
+add_executable(xiaotu_migration_v39_to_v40_smoke
+  "${CMAKE_CURRENT_SOURCE_DIR}/migration_v39_to_v40_smoke.cpp")
+target_link_libraries(xiaotu_migration_v39_to_v40_smoke PRIVATE xiaotu_core Threads::Threads)
+
+add_test(NAME migration_v39_to_v40_smoke COMMAND xiaotu_migration_v39_to_v40_smoke)
+
 add_executable(xiaotu_backup_smoke "${CMAKE_CURRENT_SOURCE_DIR}/backup_smoke.cpp")
 target_link_libraries(xiaotu_backup_smoke PRIVATE xiaotu_core Threads::Threads)
 
