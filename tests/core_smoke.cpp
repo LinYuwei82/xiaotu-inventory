@@ -154,6 +154,48 @@ int main() {
         check(write_busy, "写连接占用时应在超时后报 DB_BUSY");
       }
 
+      // 持久性档位：默认 NORMAL；write_durable 切 FULL 提交，结束后（含异常）恢复 NORMAL。
+      {
+        xiaotu::Db ddb(dir / "durable.db", 2);
+        xiaotu::migrate(ddb);
+        check(ddb.durability_text().find("synchronous=NORMAL") != std::string::npos,
+              "默认写事务档位应为 synchronous=NORMAL");
+        bool committed = false;
+        try {
+          ddb.write_durable([](xiaotu::Conn& conn) {
+            xiaotu::exec_sql(conn, "CREATE TABLE durable_probe(x INTEGER);");
+            xiaotu::exec_sql(conn, "INSERT INTO durable_probe VALUES (1);");
+          });
+          committed = true;
+        } catch (const xiaotu::AppError&) {
+          committed = false;
+        }
+        check(committed, "write_durable 事务应能提交");
+        check(ddb.durability_text().find("synchronous=NORMAL") != std::string::npos,
+              "write_durable 提交后应恢复 synchronous=NORMAL");
+        ddb.read([](xiaotu::Conn& conn) {
+          xiaotu::Stmt stmt(conn, "SELECT COUNT(*) FROM durable_probe;");
+          check(stmt.step() && stmt.i64(0) == 1, "write_durable 提交的数据应可读回");
+        });
+
+        bool rolled_back = false;
+        try {
+          ddb.write_durable([](xiaotu::Conn& conn) {
+            xiaotu::exec_sql(conn, "INSERT INTO durable_probe VALUES (2);");
+            throw xiaotu::AppError("PROBE", "rollback probe");
+          });
+        } catch (const xiaotu::AppError&) {
+          rolled_back = true;
+        }
+        check(rolled_back, "write_durable 应把异常向上抛出");
+        check(ddb.durability_text().find("synchronous=NORMAL") != std::string::npos,
+              "write_durable 异常后应恢复 synchronous=NORMAL");
+        ddb.read([](xiaotu::Conn& conn) {
+          xiaotu::Stmt stmt(conn, "SELECT COUNT(*) FROM durable_probe;");
+          check(stmt.step() && stmt.i64(0) == 1, "write_durable 异常后应回滚");
+        });
+      }
+
       // v28 无数据情形：空库只建表，不产生任何 partner / 映射行。
       db.read([&](xiaotu::Conn& conn) {
         xiaotu::Stmt partner_count(conn, "SELECT COUNT(*) FROM partner;");

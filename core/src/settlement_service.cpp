@@ -164,7 +164,7 @@ SettlementRow SettlementService::create(const SettlementCreateInput& input) {
   }
 
   SettlementRow created;
-  db_.write([&](Conn& conn) {
+  db_.write_durable([&](Conn& conn) {
     ensure_account(conn, input.account_id);
 
     std::vector<EntryState> entries;
@@ -281,7 +281,7 @@ SettlementRow SettlementService::create(const SettlementCreateInput& input) {
 
 SettlementRow SettlementService::reverse(std::int64_t settlement_id) {
   SettlementRow created;
-  db_.write([&](Conn& conn) {
+  db_.write_durable([&](Conn& conn) {
     SettlementRow original;
     {
       Stmt stmt(conn,

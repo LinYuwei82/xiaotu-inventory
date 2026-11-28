@@ -112,6 +112,16 @@ class SqliteConn : public IConn {
     }
     return version;
   }
+  // synchronous 是连接级设置：默认 NORMAL（WAL 下断电可能丢最近事务），
+  // 关键写入临时切 FULL（每次提交 fsync），事务结束后由 Db 恢复 NORMAL。
+  void set_durability(bool durable) override {
+    exec(durable ? "PRAGMA synchronous=FULL;" : "PRAGMA synchronous=NORMAL;");
+  }
+  bool durable() const override {
+    // PRAGMA synchronous: 0=OFF, 1=NORMAL, 2=FULL, 3=EXTRA
+    SqliteStmt stmt(db_, "PRAGMA synchronous;");
+    return stmt.step() && stmt.i64(0) >= 2;
+  }
 
  private:
   sqlite3* db_ = nullptr;

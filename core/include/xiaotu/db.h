@@ -79,12 +79,17 @@ class Db {
 
   // 串行执行并包裹写事务；fn 抛异常则回滚。
   void write(const std::function<void(Conn&)>& fn);
+  // 与 write 相同，但把该事务切到「落盘」档位（SQLite: synchronous=FULL），
+  // 用于审核/反审核、结算等断电不可容忍的关键写入；事务结束后恢复默认档位。
+  void write_durable(const std::function<void(Conn&)>& fn);
   // 串行执行但不包裹事务，供迁移脚本自行控制 BEGIN/COMMIT。
   void write_raw(const std::function<void(Conn&)>& fn);
   // 从连接池取一个读连接，包裹只读事务。
   void read(const std::function<void(Conn&)>& fn) const;
 
   std::int64_t schema_version() const;
+  // 写连接当前的日志模式与同步档位，如 "wal/synchronous=NORMAL"，用于启动日志。
+  std::string durability_text();
   const std::filesystem::path& file() const { return file_; }
 
  private:

@@ -79,6 +79,33 @@ void Db::write(const std::function<void(Conn&)>& fn) {
   }
 }
 
+void Db::write_durable(const std::function<void(Conn&)>& fn) {
+  std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
+  if (!lock.try_lock_for(wait_timeout_)) {
+    throw AppError("DB_BUSY", "数据库繁忙，请稍后重试");
+  }
+  Conn conn{backend_->write_conn()};
+  // 事务外切换到落盘档位；用守卫保证异常路径也恢复默认档位。
+  conn.raw_.set_durability(true);
+  struct Restore {
+    IConn& raw;
+    ~Restore() {
+      try {
+        raw.set_durability(false);
+      } catch (...) {
+      }
+    }
+  } restore{conn.raw_};
+  conn.raw_.begin_write();
+  try {
+    fn(conn);
+    conn.raw_.commit();
+  } catch (...) {
+    conn.raw_.rollback();
+    throw;
+  }
+}
+
 void Db::write_raw(const std::function<void(Conn&)>& fn) {
   std::unique_lock<std::timed_mutex> lock(write_mutex_, std::defer_lock);
   if (!lock.try_lock_for(wait_timeout_)) {
@@ -137,6 +164,21 @@ std::int64_t Db::schema_version() const {
   std::int64_t version = 0;
   read([&](Conn& conn) { version = conn.raw_.schema_version(); });
   return version;
+}
+
+std::string Db::durability_text() {
+  std::string text;
+  write_raw([&](Conn& conn) {
+    std::string journal = "?";
+    {
+      Stmt stmt(conn, "PRAGMA journal_mode;");
+      if (stmt.step()) {
+        journal = stmt.text(0);
+      }
+    }
+    text = journal + "/synchronous=" + (conn.raw_.durable() ? "FULL" : "NORMAL");
+  });
+  return text;
 }
 
 void exec_sql(Conn& conn, std::string_view sql) { conn.raw_.exec(sql); }

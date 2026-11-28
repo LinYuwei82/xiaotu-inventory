@@ -1064,7 +1064,7 @@ DocumentEngine::Created DocumentEngine::save_and_approve(const DocInput& input,
   }
 
   Created created;
-  db_.write([&](Conn& conn) {
+  db_.write_durable([&](Conn& conn) {
     // 幂等：同一个 request_id 只生成一张单据，重复提交直接返回首次创建的那张。
     if (find_doc_by_request(conn, input.request_id, created.id, created.doc_no,
                             created.version)) {
@@ -1247,7 +1247,7 @@ void DocumentEngine::delete_draft(std::int64_t doc_id, std::int64_t expected_ver
 
 void DocumentEngine::approve(std::int64_t doc_id, bool confirm_credit,
                              std::int64_t expected_version) {
-  db_.write([&](Conn& conn) {
+  db_.write_durable([&](Conn& conn) {
     DocInput input;
     std::string status;
     std::string doc_no;
@@ -1573,7 +1573,7 @@ DocListPage DocumentEngine::list_page(const DocListQuery& query) {
 }
 
 void DocumentEngine::reverse(std::int64_t doc_id, std::int64_t expected_version) {
-  db_.write([&](Conn& conn) {
+  db_.write_durable([&](Conn& conn) {
     std::string doc_type;
     std::string status;
     std::string doc_no;

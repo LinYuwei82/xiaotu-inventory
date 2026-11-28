@@ -417,6 +417,8 @@ int main(int argc, char** argv) {
     }
     xiaotu::Db db(database_path, 4);
     xiaotu::log_info("启动耗时 阶段=数据库打开 elapsed=" + std::to_string(stage_ms()) + "ms");
+    xiaotu::log_info("写事务持久性 " + db.durability_text() +
+                     "（审核/反审核/收付款临时切换 FULL）");
     if (options.backup) {
       const auto snapshot = xiaotu::run_manual_backup(db, data_dir, backup_dir);
       std::cout << "备份完成: " << snapshot.path.string() << " (" << snapshot.bytes

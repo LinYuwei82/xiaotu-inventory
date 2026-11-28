@@ -677,6 +677,7 @@ struct DocumentDefinition {
 - License 与防拷贝不做加密狗：社区版免费、专业版靠功能差异分层，弱校验即可。
 - Windows 自动更新不接 WinSparkle，改为自研 C++ 桥接（`shell/win/updater_win`）：WinHTTP 拉清单、复用 core 层 `parse_manifest` / `evaluate_manifest` 做版本与灰度判定、Ed25519 验签、BCrypt SHA256 校验、ISCC 静默安装并重启，零新增第三方依赖。桥已通过 `AddHostObjectToScript("updater_win")` 暴露给前端，`web/app/update_render.js` 的更新卡片（桥接在 `update_bridge.js`）已同时适配 macOS 与 Windows 桥；正式分发仍以客户从下载页获取安装包为主。
 - 单据支持草稿态：存草稿只写单据与明细、不写库存流水，审核时才进单事务；反审核为整单反向。
+- 持久性取舍：默认 `journal_mode=WAL` + `synchronous=NORMAL`，常规写入（存草稿、主数据、审计）在断电时可能丢失最近几个已提交事务，但不会损坏数据库；审核 / 反审核、收付款创建 / 反审核等关键写入走 `Db::write_durable`，事务前临时切到 `synchronous=FULL`（每次提交 fsync），事务结束后（含异常）恢复 `NORMAL`。启动日志会打印当前档位（`写事务持久性 wal/synchronous=NORMAL`），便于现场排查。
 - 销售订单只做需求确认与转出库来源：确认不动库存、不写流水、不产生往来，只有转出的销售出库单才产生库存与应收。
 - 数量按 4 位定点整数存储（×10000），接口传十进制字符串、前端用字符串计算；`unit.qty_decimals` 决定录入精度（件 0 位、千克 3 位、米 2 位），展示时去掉末尾 0。金额仍为分，只有行金额按「数量 × 单价 ÷ 10000」四舍五入取整。
 - 成本按移动加权平均，暂不支持其他计价方式；成本重算保持**只读核对**（`/api/stock/cost-recalc` 与库存页「成本重算核对」），不静默写回。金额差异可一键生成成本调整单草稿（`POST /api/cost-adjustments/drafts`）后人工审核，数量差异引导去做盘点；调整单反审核若会使结存金额为负则拒绝，需先处理后续出库或调整。

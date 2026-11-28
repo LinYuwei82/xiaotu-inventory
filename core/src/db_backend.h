@@ -36,6 +36,10 @@ class IConn {
   virtual void rollback() noexcept = 0;
   // 已应用的 schema 版本（SQLite：PRAGMA user_version；PG：schema_migration 查询）。
   virtual std::int64_t schema_version() const = 0;
+  // 写事务持久性档位：durable=true 时每次提交强制落盘（SQLite: synchronous=FULL），
+  // 默认档为 WAL + synchronous=NORMAL。PostgreSQL 由 WAL 自身保证，可视为恒为 durable。
+  virtual void set_durability(bool durable) = 0;
+  virtual bool durable() const = 0;
 };
 
 // 后端工厂：负责建连与连接级初始化（PRAGMA / 连接参数）。
