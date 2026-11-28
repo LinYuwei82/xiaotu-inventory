@@ -89,11 +89,17 @@ target_link_libraries(xiaotu_update_engine_smoke PRIVATE xiaotu_core Threads::Th
 
 add_test(NAME update_engine_smoke COMMAND xiaotu_update_engine_smoke)
 
-# P3 前端归一层回归：从 web/app.js 源码提取纯函数断言（无 node 环境自动跳过）。
+# 前端纯逻辑回归：金额/数量定点换算、更新状态归一与 pages.json 路由快照。
+# 无 node 环境时自动跳过并在配置阶段说明。
 find_program(XIAOTU_NODE NAMES node node.exe)
 if(XIAOTU_NODE)
   add_test(NAME update_web_normalize
            COMMAND "${XIAOTU_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/update_web_normalize_test.mjs")
+  add_test(NAME web_core_format
+           COMMAND "${XIAOTU_NODE}" --test
+                   "${CMAKE_CURRENT_SOURCE_DIR}/web_core_format_test.mjs")
+else()
+  message(STATUS "未找到 node，跳过前端纯逻辑测试 update_web_normalize / web_core_format")
 endif()
 
 add_executable(xiaotu_update_service_smoke
