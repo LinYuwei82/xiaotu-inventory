@@ -55,10 +55,25 @@ class ExportLease {
   ExportLimiter* limiter_ = nullptr;
 };
 
-// 进程内唯一的报表导出限流器（上限 2：读连接池为 4，留一半给普通查询）。
+// 进程内唯一的报表导出限流器（默认上限 2：读连接池默认 4，留一半给普通查询；
+// 可用 XIAOTU_EXPORT_CONCURRENCY 覆盖，首次调用时读取）。
 ExportLimiter& report_export_limiter();
 
 // 获取一个导出槽位；超限时抛 AppError("EXPORT_BUSY")，由统一异常处理回 429。
 ExportLease acquire_report_export_slot();
+
+// 统一入口：优先复用请求入口（guard）预占的租约，其次复用传入租约，最后自行占槽。
+// 请求入口预占确保「缓冲型导出的重查询」发生在拿到槽位之后。
+std::shared_ptr<ExportLease> ensure_report_export_lease(
+    std::shared_ptr<ExportLease> lease = nullptr);
+
+// 请求级租约：guard 识别到导出请求后先占槽并挂到当前线程，处理器内的导出出口
+// 通过 take_request_export_lease() 取走；处理器返回时 guard 负责清理未取走的租约。
+// begin_request_export 在超限时返回 false，不抛异常，便于 guard 直接回 429。
+bool begin_request_export();
+void end_request_export();
+void hold_request_export_lease(std::shared_ptr<ExportLease> lease);
+std::shared_ptr<ExportLease> take_request_export_lease();
+void clear_request_export_lease();
 
 }  // namespace xiaotu

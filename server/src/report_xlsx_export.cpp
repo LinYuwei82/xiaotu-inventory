@@ -12,15 +12,6 @@
 
 namespace xiaotu {
 namespace report_common {
-namespace {
-
-// 调用方（报表表格层）已持槽时直接复用；独立调用时自行获取。
-std::shared_ptr<ExportLease> ensure_export_lease(std::shared_ptr<ExportLease> lease) {
-  if (lease) return lease;
-  return std::make_shared<ExportLease>(acquire_report_export_slot());
-}
-
-}  // namespace
 
 bool xlsx_requested(const httplib::Request& req) {
   return req.has_param("format") && req.get_param_value("format") == "xlsx";
@@ -46,7 +37,7 @@ void xlsx_preamble(XlsxStreamWriter& sheet, const std::string& title, const std:
 
 void send_xlsx(httplib::Response& res, const std::string& filename, const std::string& body,
                std::shared_ptr<ExportLease> lease) {
-  const std::shared_ptr<ExportLease> held = ensure_export_lease(std::move(lease));
+  const std::shared_ptr<ExportLease> held = ensure_report_export_lease(std::move(lease));
   (void)held;
   res.set_header("Content-Disposition", "attachment; filename=\"" + filename + "\"");
   res.set_content(body, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -55,7 +46,7 @@ void send_xlsx(httplib::Response& res, const std::string& filename, const std::s
 void send_xlsx_file(httplib::Response& res, const std::string& filename,
                     const std::string& path, std::shared_ptr<ExportLease> lease) {
   // 槽位随 provider 一起持有：文件写完（Response 析构）才归还。
-  auto held = ensure_export_lease(std::move(lease));
+  auto held = ensure_report_export_lease(std::move(lease));
   auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
   if (!file->is_open()) {
     std::remove(path.c_str());

@@ -25,6 +25,7 @@
 #include "xiaotu/masterdata_io.h"
 #include "xiaotu/metrics.h"
 #include "xiaotu/routes.h"
+#include "xiaotu/runtime_tuning.h"
 #include "xiaotu/services.h"
 #include "xiaotu/update.h"
 #include "xiaotu/update_install.h"
@@ -35,25 +36,6 @@ namespace {
 
 // 单机版本机口令开关：键不存在=从未询问，'1'=已启用门禁，'0'=已选择跳过。
 constexpr const char* kLocalPasswordSettingKey = "local_password_enabled";
-
-// 显式线程池规模：读连接池默认 4、导出并发闸门 2，8 个 worker 足以覆盖
-// 会话校验 + 常规读写 + 少量导出；再大只会让慢查询在内存里排队。
-constexpr std::size_t kHttpWorkerCount = 8;
-
-// 导出入口：报表/主子表的 format=csv|xlsx，以及主数据 /export。
-bool is_export_request(const httplib::Request& req) {
-  if (req.method != "GET") {
-    return false;
-  }
-  if (req.path.size() >= 7 && req.path.compare(req.path.size() - 7, 7, "/export") == 0) {
-    return true;
-  }
-  if (!req.has_param("format")) {
-    return false;
-  }
-  const std::string format = req.get_param_value("format");
-  return format == "csv" || format == "xlsx";
-}
 
 // 审计里保留筛选条件，便于回答「导出了哪个期间、哪个仓库」；过长的查询串截断。
 std::string query_text(const httplib::Request& req) {
@@ -104,7 +86,11 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
   server_->set_keep_alive_max_count(1);
   // 显式固定线程池：不依赖 httplib 的硬件并发默认值，避免不同机器上
   // 工作线程数漂移导致导出/慢查询的排队行为不可预期。
-  server_->new_task_queue = [] { return new httplib::ThreadPool(kHttpWorkerCount); };
+  // 规模与读连接池/导出闸门一起由启动参数决定（默认 8，可用 XIAOTU_HTTP_WORKERS 覆盖）。
+  const RuntimeTuning tuning = load_runtime_tuning();
+  server_->new_task_queue = [workers = tuning.http_workers] {
+    return new httplib::ThreadPool(static_cast<std::size_t>(workers));
+  };
 
   // 访问日志只记录方法、路径、状态与请求标识；查询串、Cookie 与请求体不落盘。
   server_->set_logger([](const httplib::Request& req, const httplib::Response& res) {

@@ -1,14 +1,17 @@
 #include "xiaotu/export_gate.h"
 
+#include <memory>
 #include <utility>
 
 #include "xiaotu/error.h"
+#include "xiaotu/runtime_tuning.h"
 
 namespace xiaotu {
 namespace {
 
-// 报表导出的并发上限：读连接池默认 4，导出最多占 2，其余留给会话校验与普通查询。
-constexpr int kReportExportConcurrency = 2;
+// 当前请求预占的导出租约。httplib 每个连接由一个工作线程处理，
+// 处理器返回前不会切线程，因此 thread_local 足以承载请求级状态。
+thread_local std::shared_ptr<ExportLease> g_request_lease;
 
 }  // namespace
 
@@ -72,7 +75,7 @@ void ExportLease::release() {
 }
 
 ExportLimiter& report_export_limiter() {
-  static ExportLimiter limiter(kReportExportConcurrency);
+  static ExportLimiter limiter(runtime_env_int("XIAOTU_EXPORT_CONCURRENCY", 2, 1));
   return limiter;
 }
 
@@ -83,5 +86,33 @@ ExportLease acquire_report_export_slot() {
   }
   return lease;
 }
+
+std::shared_ptr<ExportLease> ensure_report_export_lease(
+    std::shared_ptr<ExportLease> lease) {
+  if (std::shared_ptr<ExportLease> held = take_request_export_lease()) {
+    return held;
+  }
+  if (lease) return lease;
+  return std::make_shared<ExportLease>(acquire_report_export_slot());
+}
+
+bool begin_request_export() {
+  std::shared_ptr<ExportLease> lease = std::make_shared<ExportLease>(report_export_limiter());
+  if (!lease->held()) return false;
+  g_request_lease = std::move(lease);
+  return true;
+}
+
+void end_request_export() { clear_request_export_lease(); }
+
+void hold_request_export_lease(std::shared_ptr<ExportLease> lease) {
+  g_request_lease = std::move(lease);
+}
+
+std::shared_ptr<ExportLease> take_request_export_lease() {
+  return std::exchange(g_request_lease, nullptr);
+}
+
+void clear_request_export_lease() { g_request_lease.reset(); }
 
 }  // namespace xiaotu

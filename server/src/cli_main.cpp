@@ -30,6 +30,7 @@
 #include "xiaotu/permissions.h"
 #include "xiaotu/platform_paths.h"
 #include "xiaotu/restore_wizard.h"
+#include "xiaotu/runtime_tuning.h"
 #include "xiaotu/services.h"
 #include "win_encoding/encoding.h"
 
@@ -415,7 +416,12 @@ int main(int argc, char** argv) {
     if (options.partner_preview && !database_existed) {
       throw xiaotu::AppError("NOT_FOUND", "数据库不存在，无法预览：" + database_path.string());
     }
-    xiaotu::Db db(database_path, 4);
+    // 容量参数在打开数据库前定型：读连接池与写锁等待都只在这里生效，
+    // 导出并发/HTTP 工作线程在 HttpServer 构造时从同一组环境变量读取。
+    const xiaotu::RuntimeTuning tuning = xiaotu::load_runtime_tuning();
+    xiaotu::log_runtime_tuning(tuning);
+    xiaotu::Db db(database_path, tuning.db_read_connections,
+                  std::chrono::milliseconds(tuning.db_write_wait_ms));
     xiaotu::log_info("启动耗时 阶段=数据库打开 elapsed=" + std::to_string(stage_ms()) + "ms");
     xiaotu::log_info("写事务持久性 " + db.durability_text() +
                      "（审核/反审核/收付款临时切换 FULL）");

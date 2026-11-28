@@ -110,7 +110,8 @@ bool send_report_table(const httplib::Request& req, httplib::Response& res,
   const bool want_xlsx = xlsx_requested(req);
   if (!want_csv && !want_xlsx) return false;
   // 整段导出（序列化 + 内容交付）共用同一个并发槽位，超限抛 EXPORT_BUSY。
-  auto lease = std::make_shared<ExportLease>(acquire_report_export_slot());
+  // 请求入口已占槽时直接复用，重查询不会再发生在拿槽位之前。
+  auto lease = ensure_report_export_lease();
   if (want_csv) {
     std::string csv;
     csv_preamble(csv, table.title, table.scope);
@@ -167,7 +168,7 @@ bool send_report_table_stream(
   const bool want_xlsx = xlsx_requested(req);
   if (!want_csv && !want_xlsx) return false;
   // 槽位覆盖「逐行取数 + 写出」整段；CSV 由 provider 持有到响应结束。
-  auto lease = std::make_shared<ExportLease>(acquire_report_export_slot());
+  auto lease = ensure_report_export_lease();
   if (want_csv) {
     // provider 在路由处理器返回后才触发，必须按值捕获，否则引用会悬空。
     send_csv_stream(

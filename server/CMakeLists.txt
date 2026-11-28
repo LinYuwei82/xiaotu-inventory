@@ -52,6 +52,7 @@ add_library(xiaotu_server STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/restore_wizard.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/restore_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/routes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime_tuning.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/session_store.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/setting_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/static_routes.cpp"

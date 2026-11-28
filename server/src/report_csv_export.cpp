@@ -13,15 +13,6 @@
 
 namespace xiaotu {
 namespace report_common {
-namespace {
-
-// 调用方（报表表格层）已持槽时直接复用；独立调用时自行获取。
-std::shared_ptr<ExportLease> ensure_export_lease(std::shared_ptr<ExportLease> lease) {
-  if (lease) return lease;
-  return std::make_shared<ExportLease>(acquire_report_export_slot());
-}
-
-}  // namespace
 
 bool csv_requested(const httplib::Request& req) {
   return req.has_param("format") && req.get_param_value("format") == "csv";
@@ -59,7 +50,7 @@ void csv_preamble(std::string& out, const std::string& title, const std::string&
 void send_csv(httplib::Response& res, const std::string& filename, const std::string& body,
               std::shared_ptr<ExportLease> lease) {
   // 大导出并发闸门：内存版出口在函数内持有槽位，超大导出超限直接回 429。
-  const std::shared_ptr<ExportLease> held = ensure_export_lease(std::move(lease));
+  const std::shared_ptr<ExportLease> held = ensure_report_export_lease(std::move(lease));
   (void)held;
   res.set_header("Content-Disposition", "attachment; filename=\"" + filename + "\"");
   res.set_content("\xEF\xBB\xBF" + body, "text/csv; charset=utf-8");
@@ -94,7 +85,7 @@ void send_csv_stream(httplib::Response& res, const std::string& filename,
                      std::shared_ptr<ExportLease> lease) {
   // 流式导出把槽位随 provider 一起交出去：响应写完、Response 析构时才归还，
   // 避免路由返回后提前放行导致并发实际超限。
-  auto held = ensure_export_lease(std::move(lease));
+  auto held = ensure_report_export_lease(std::move(lease));
   res.set_header("Content-Disposition", "attachment; filename=\"" + filename + "\"");
   res.set_chunked_content_provider(
       "text/csv; charset=utf-8",
