@@ -213,6 +213,9 @@ class UpdateEngine {
   bool verify_pending(const std::filesystem::path& path, std::int64_t expect_size,
                       const std::string& expect_sha, std::string& reason) const;
   void fail_check_locked(std::int64_t now_epoch, const std::string& error);
+  // 统一状态迁移出口：按 update_state 的合法迁移表校验后赋值。
+  // 调用方需持锁；非法迁移抛 AppError("UPDATE_STATE_INVALID")。
+  void set_state_locked(UpdateState next);
 
   Deps deps_;
   EngineConfig cfg_;

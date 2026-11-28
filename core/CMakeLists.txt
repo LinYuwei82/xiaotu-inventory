@@ -113,6 +113,7 @@ add_library(xiaotu_core STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_engine.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_signature.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_state.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/user_service.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/xlsx_reader.cpp"
   ${XIAOTU_GENERATED_CORE_SOURCES}

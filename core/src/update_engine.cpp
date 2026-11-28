@@ -1,6 +1,8 @@
 #include "xiaotu/platform.h"
 #include "xiaotu/update_engine.h"
 
+#include "xiaotu/update_state.h"
+
 #include <algorithm>
 #include <cctype>
 #include <random>
@@ -124,6 +126,36 @@ bool update_state_from_name(std::string_view name, UpdateState& out) {
   else return false;
   return true;
 }
+
+namespace {
+
+UpdatePhase phase_of(UpdateState state) {
+  switch (state) {
+    case UpdateState::kIdle:
+      return UpdatePhase::kIdle;
+    case UpdateState::kChecking:
+      return UpdatePhase::kChecking;
+    case UpdateState::kUpdateAvailable:
+      return UpdatePhase::kUpdateAvailable;
+    case UpdateState::kDownloading:
+      return UpdatePhase::kDownloading;
+    case UpdateState::kDone:
+      return UpdatePhase::kDone;
+    case UpdateState::kFailed:
+      return UpdatePhase::kFailed;
+    case UpdateState::kInstalling:
+      return UpdatePhase::kInstalling;
+  }
+  return UpdatePhase::kIdle;
+}
+
+}  // namespace
+
+void UpdateEngine::set_state_locked(UpdateState next) {
+  ensure_update_phase_transition(phase_of(st_->state), phase_of(next));
+  st_->state = next;
+}
+
 
 UpdateEngine::UpdateEngine(Deps deps, EngineConfig cfg)
     : deps_(deps), cfg_(std::move(cfg)), st_(std::make_shared<Persisted>()) {
@@ -291,7 +323,7 @@ void UpdateEngine::fail_check_locked(std::int64_t now_epoch, const std::string& 
   st_->last_result = "CHECK_FAILED";
   st_->last_error = error;
   // 检查失败不能弄丢已下载好的待安装包：包还在就保持 DONE，否则记 FAILED。
-  st_->state = pending_on_disk_locked() ? UpdateState::kDone : UpdateState::kFailed;
+  set_state_locked(pending_on_disk_locked() ? UpdateState::kDone : UpdateState::kFailed);
   persist_locked();
 }
 
@@ -347,24 +379,24 @@ void UpdateEngine::load() {
   }
   // 崩溃恢复：下载/安装中途被杀，重启后回到可重试的状态。
   if (st_->state == UpdateState::kDownloading) {
-    st_->state = st_->manifest_version.empty() ? UpdateState::kIdle
-                                               : UpdateState::kUpdateAvailable;
+    set_state_locked(st_->manifest_version.empty() ? UpdateState::kIdle
+                                                  : UpdateState::kUpdateAvailable);
     st_->bytes_done = 0;
   }
   if (st_->state == UpdateState::kInstalling) {
-    st_->state = UpdateState::kDone;
+    set_state_locked(UpdateState::kDone);
   }
   // 残留清理：清单版本已被本机覆盖（装完没清）→ 清掉，前端不再误报「待安装」。
   if (!st_->manifest_version.empty() &&
       !is_update_newer(st_->manifest_version, st_->manifest_build, cur_version(), cur_build())) {
     clear_manifest_locked();
-    st_->state = UpdateState::kIdle;
+    set_state_locked(UpdateState::kIdle);
   }
   // 包文件已丢失 → 回到待下载。
   if (st_->state == UpdateState::kDone && !pending_on_disk_locked()) {
     clear_pending_locked();
-    st_->state = st_->manifest_version.empty() ? UpdateState::kIdle
-                                               : UpdateState::kUpdateAvailable;
+    set_state_locked(st_->manifest_version.empty() ? UpdateState::kIdle
+                                                  : UpdateState::kUpdateAvailable);
   }
   // 从未检查过（新装/迁移）：first_check_delay 秒后做首轮检查，
   // 避免新装用户等满一个完整周期；<=0 表示立即可查（win 壳口径）。
@@ -391,7 +423,7 @@ bool UpdateEngine::check(bool manual) {
       return false;
     }
     url = cfg_.manifest_url;
-    st_->state = UpdateState::kChecking;
+    set_state_locked(UpdateState::kChecking);
     st_->last_check_epoch = t;
     st_->last_error.clear();
     persist_locked();
@@ -456,7 +488,7 @@ bool UpdateEngine::check(bool manual) {
   if (had_pending && old_sha != manifest.sha256) {
     remove_quiet(path_from_utf8(st_->pending_path));
     clear_pending_locked();
-    st_->state = UpdateState::kIdle;
+    set_state_locked(UpdateState::kIdle);
   }
 
   const UpdateQuery q = build_query_locked();
@@ -468,20 +500,20 @@ bool UpdateEngine::check(bool manual) {
   if (!dec.update_available) {
     // 无可用更新（含已装覆盖/跳过/不在灰度）：清掉待更新信息，保留 skipped_*。
     clear_manifest_locked();
-    st_->state = UpdateState::kIdle;
+    set_state_locked(UpdateState::kIdle);
     st_->last_error.clear();
     persist_locked();
     return true;
   }
   if (pending_on_disk_locked()) {
     // 清单未变且包还在：直接恢复「已下载待安装」。
-    st_->state = UpdateState::kDone;
+    set_state_locked(UpdateState::kDone);
     st_->bytes_done = st_->pending_size;
     st_->bytes_total = st_->manifest_size;
   } else {
     clear_pending_locked();
     st_->bytes_total = st_->manifest_size;
-    st_->state = UpdateState::kUpdateAvailable;
+    set_state_locked(UpdateState::kUpdateAvailable);
   }
   st_->last_error.clear();
   persist_locked();
@@ -510,7 +542,7 @@ bool UpdateEngine::download_pending() {
     } else {
       dest = std::filesystem::path(basename_from_url(url));
     }
-    st_->state = UpdateState::kDownloading;
+    set_state_locked(UpdateState::kDownloading);
     st_->bytes_done = 0;
     st_->bytes_total = size;
     st_->pending_path.clear();
@@ -549,7 +581,7 @@ bool UpdateEngine::download_pending() {
     std::lock_guard<std::mutex> lock(mutex_);
     st_->bytes_done = 0;
     // 与两壳旧行为一致：取消也记 FAILED 态（last_result=CANCELED），可立即重下。
-    st_->state = UpdateState::kFailed;
+    set_state_locked(UpdateState::kFailed);
     st_->last_result = cancel_flag_.load() ? "CANCELED" : "DOWNLOAD_FAILED";
     if (!cancel_flag_.load()) st_->last_error = terr;
     persist_locked();
@@ -561,7 +593,7 @@ bool UpdateEngine::download_pending() {
   const bool verified = verify_pending(dest, size, sha, reason);
   std::lock_guard<std::mutex> lock(mutex_);
   if (!verified) {
-    st_->state = UpdateState::kFailed;
+    set_state_locked(UpdateState::kFailed);
     st_->last_result = "VERIFY_FAILED";
     st_->last_error = reason;
     clear_pending_locked();
@@ -572,7 +604,7 @@ bool UpdateEngine::download_pending() {
   st_->pending_size = size > 0 ? size : st_->bytes_total;
   st_->bytes_done = st_->pending_size;
   st_->bytes_total = st_->pending_size;
-  st_->state = UpdateState::kDone;
+  set_state_locked(UpdateState::kDone);
   st_->last_result = "DOWNLOADED";
   st_->last_error.clear();
   persist_locked();
@@ -612,7 +644,7 @@ InstallResult UpdateEngine::try_install() {
     std::lock_guard<std::mutex> lock(mutex_);
     clear_pending_locked();
     // 坏包记 FAILED（与旧壳一致）；download_pending 接受 FAILED，可立即重下。
-    st_->state = UpdateState::kFailed;
+    set_state_locked(UpdateState::kFailed);
     st_->last_result = "VERIFY_FAILED";
     st_->last_error = reason;
     persist_locked();
@@ -621,7 +653,7 @@ InstallResult UpdateEngine::try_install() {
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    st_->state = UpdateState::kInstalling;
+    set_state_locked(UpdateState::kInstalling);
     st_->last_error.clear();
     persist_locked();
   }
@@ -637,14 +669,14 @@ InstallResult UpdateEngine::try_install() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!res.started) {
     // 没启动起来：回到 DONE 允许重试，包还在。
-    st_->state = UpdateState::kDone;
+    set_state_locked(UpdateState::kDone);
     st_->last_result = "INSTALL_FAILED";
     st_->last_error = res.error;
     persist_locked();
   } else if (res.code == "MANUAL") {
     // 绿色版：只打开了下载目录，等用户手动覆盖。不进入 INSTALLING，
     // 否则壳不退出时状态会一直卡在「安装中」，连重新检查/重试都被拒绝。
-    st_->state = UpdateState::kDone;
+    set_state_locked(UpdateState::kDone);
     st_->last_result = "MANUAL";
     st_->last_error.clear();
     persist_locked();
@@ -664,7 +696,7 @@ bool UpdateEngine::skip_version(const std::string& version, int days) {
     st_->skip_until_epoch = now() + static_cast<std::int64_t>(days) * 86400;
     pending_file = st_->pending_path;
     clear_manifest_locked();
-    st_->state = UpdateState::kIdle;
+    set_state_locked(UpdateState::kIdle);
     st_->last_result = "SKIPPED";
     st_->last_error.clear();
     persist_locked();

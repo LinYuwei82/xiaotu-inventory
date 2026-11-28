@@ -5,6 +5,9 @@
 #include <nlohmann/json.hpp>
 
 #include "xiaotu/update.h"
+#include "xiaotu/update_state.h"
+
+#include "xiaotu/error.h"
 
 namespace {
 
@@ -525,6 +528,63 @@ int main() {
   check(!xiaotu::parse_manifest(v2_bad_rollout, "windows", win_manifest, error) &&
             error.code == "MANIFEST_ROLLOUT_INVALID",
         "v2 rollout 0 应拒绝");
+
+  // 更新状态机：合法迁移与非法迁移表驱动覆盖，非法迁移必须抛 UPDATE_STATE_INVALID。
+  {
+    using xiaotu::UpdatePhase;
+    struct TransitionCase {
+      UpdatePhase from;
+      UpdatePhase to;
+      bool allowed;
+    };
+    const TransitionCase cases[] = {
+        {UpdatePhase::kIdle, UpdatePhase::kChecking, true},
+        {UpdatePhase::kIdle, UpdatePhase::kUpdateAvailable, true},
+        {UpdatePhase::kChecking, UpdatePhase::kDone, true},
+        {UpdatePhase::kChecking, UpdatePhase::kUpdateAvailable, true},
+        {UpdatePhase::kUpdateAvailable, UpdatePhase::kDownloading, true},
+        {UpdatePhase::kDownloading, UpdatePhase::kDone, true},
+        {UpdatePhase::kDownloading, UpdatePhase::kFailed, true},
+        {UpdatePhase::kDownloading, UpdatePhase::kUpdateAvailable, true},  // 重启恢复
+        {UpdatePhase::kInstalling, UpdatePhase::kDone, true},              // 安装失败恢复
+        {UpdatePhase::kFailed, UpdatePhase::kDownloading, true},
+        {UpdatePhase::kDone, UpdatePhase::kInstalling, true},
+        {UpdatePhase::kDone, UpdatePhase::kDone, true},  // 空操作
+        // 非法：跳步或反向。
+        {UpdatePhase::kIdle, UpdatePhase::kDownloading, false},
+        {UpdatePhase::kIdle, UpdatePhase::kInstalling, false},
+        {UpdatePhase::kChecking, UpdatePhase::kInstalling, false},
+        {UpdatePhase::kInstalling, UpdatePhase::kChecking, false},
+        {UpdatePhase::kInstalling, UpdatePhase::kUpdateAvailable, false},
+        {UpdatePhase::kDownloading, UpdatePhase::kInstalling, false},
+    };
+    for (const TransitionCase& c : cases) {
+      const bool actual = xiaotu::update_phase_transition_allowed(c.from, c.to);
+      const std::string label = std::string("状态迁移判定错误: ") +
+                                xiaotu::update_phase_name(c.from) + " -> " +
+                                xiaotu::update_phase_name(c.to);
+      check(actual == c.allowed, label.c_str());
+      bool threw = false;
+      try {
+        xiaotu::ensure_update_phase_transition(c.from, c.to);
+      } catch (const xiaotu::AppError& error) {
+        threw = error.code() == "UPDATE_STATE_INVALID";
+      }
+      check(threw == !c.allowed, "ensure_update_phase_transition 与迁移表不一致");
+    }
+
+    const UpdatePhase all[] = {
+        UpdatePhase::kIdle,        UpdatePhase::kChecking, UpdatePhase::kUpdateAvailable,
+        UpdatePhase::kDownloading, UpdatePhase::kDone,     UpdatePhase::kFailed,
+        UpdatePhase::kInstalling,
+    };
+    for (const UpdatePhase phase : all) {
+      UpdatePhase parsed = UpdatePhase::kIdle;
+      check(xiaotu::parse_update_phase(xiaotu::update_phase_name(phase), parsed) &&
+                parsed == phase,
+            "状态名称往返失败");
+    }
+  }
 
   if (failures == 0) {
     std::cout << "update_smoke 全部通过" << std::endl;
