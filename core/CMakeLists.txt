@@ -115,6 +115,7 @@ add_library(xiaotu_core STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/money.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_preview.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_merge.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_repository.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_resolve.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/password.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/permissions.cpp"
@@ -125,6 +126,7 @@ add_library(xiaotu_core STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_service_sales.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/report_service_stock.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/settlement_service.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/settlement_repository.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/setting_service.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/stock_service.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/token_hash.cpp"
@@ -133,6 +135,7 @@ add_library(xiaotu_core STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_signature.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_state.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/user_service.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/user_repository.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/xlsx_reader.cpp"
   ${MIGRATIONS_EMBED_HEADER}
   ${XIAOTU_GENERATED_CORE_SOURCES}

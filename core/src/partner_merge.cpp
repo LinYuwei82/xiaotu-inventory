@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <exception>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "partner_internal.h"
 #include "xiaotu/audit.h"
 #include "xiaotu/error.h"
 
@@ -42,33 +44,13 @@ std::string snapshot_json(const PartnerRow& row) {
   return out.str();
 }
 
-bool load_partner(Conn& conn, std::int64_t id, PartnerRow& row) {
-  Stmt stmt(conn,
-            "SELECT id, code, name, is_customer, is_supplier, merged_into, origin, status,"
-            " is_deleted FROM partner WHERE id = ?;");
-  stmt.bind(1, id);
-  if (!stmt.step()) return false;
-  row.id = stmt.i64(0);
-  row.code = stmt.text(1);
-  row.name = stmt.text(2);
-  row.is_customer = stmt.i64(3);
-  row.is_supplier = stmt.i64(4);
-  row.merged_into = stmt.i64(5);
-  row.origin = stmt.text(6);
-  row.status = stmt.i64(7);
-  row.is_deleted = stmt.i64(8);
-  return true;
-}
-
 std::vector<std::string> source_keys_of(Conn& conn, const PartnerRow& row) {
   std::vector<std::string> keys;
   keys.push_back("P:" + std::to_string(row.id));
   if (row.is_customer != 0) keys.push_back("C:" + std::to_string(row.id));
-  Stmt maps(conn,
-            "SELECT legacy_id FROM partner_legacy_map"
-            " WHERE side = 'supplier' AND partner_id = ? ORDER BY legacy_id;");
-  maps.bind(1, row.id);
-  while (maps.step()) keys.push_back("S:" + std::to_string(maps.i64(0)));
+  for (const std::int64_t legacy_id : PartnerRepository::supplier_legacy_ids(conn, row.id)) {
+    keys.push_back("S:" + std::to_string(legacy_id));
+  }
   return keys;
 }
 
@@ -86,17 +68,14 @@ std::string maps_json(Conn& conn, const std::vector<std::int64_t>& ids) {
   std::string out = "[";
   bool first = true;
   for (const std::int64_t id : ids) {
-    Stmt stmt(conn,
-              "SELECT side, legacy_id, partner_id, legacy_code, partner_code"
-              " FROM partner_legacy_map WHERE partner_id = ? ORDER BY side, legacy_id;");
-    stmt.bind(1, id);
-    while (stmt.step()) {
+    for (const LegacyMapRow& map : PartnerRepository::legacy_maps(conn, id)) {
       if (!first) out += ",";
       first = false;
-      out += "{\"side\":\"" + json_escape(stmt.text(0)) + "\",\"legacy_id\":" +
-             std::to_string(stmt.i64(1)) + ",\"partner_id\":" + std::to_string(stmt.i64(2)) +
-             ",\"legacy_code\":\"" + json_escape(stmt.text(3)) + "\",\"partner_code\":\"" +
-             json_escape(stmt.text(4)) + "\"}";
+      out += "{\"side\":\"" + json_escape(map.side) + "\",\"legacy_id\":" +
+             std::to_string(map.legacy_id) + ",\"partner_id\":" +
+             std::to_string(map.partner_id) + ",\"legacy_code\":\"" +
+             json_escape(map.legacy_code) + "\",\"partner_code\":\"" +
+             json_escape(map.partner_code) + "\"}";
     }
   }
   out += "]";
@@ -133,59 +112,6 @@ std::vector<std::int64_t> split_ids(std::string_view text) {
   return ids;
 }
 
-std::int64_t max_id(Conn& conn, const char* table) {
-  Stmt stmt(conn, std::string("SELECT COALESCE(MAX(id), 0) FROM ") + table + ";");
-  return stmt.step() ? stmt.i64(0) : 0;
-}
-
-std::string in_marks(std::size_t count) {
-  std::string marks;
-  for (std::size_t i = 0; i < count; ++i) {
-    if (i != 0) marks += ", ";
-    marks += "?";
-  }
-  return marks;
-}
-
-PartnerMergeLogRow read_log(const Stmt& stmt) {
-  PartnerMergeLogRow row;
-  row.id = stmt.i64(0);
-  row.target_id = stmt.i64(1);
-  row.target_code = stmt.text(2);
-  row.target_name = stmt.text(3);
-  row.target_is_customer = stmt.i64(4);
-  row.target_is_supplier = stmt.i64(5);
-  row.target_snapshot = stmt.text(6);
-  row.source_ids = stmt.text(7);
-  row.sources_snapshot = stmt.text(8);
-  row.moved_maps = stmt.text(9);
-  row.source_keys = stmt.text(10);
-  row.ledger_mark = stmt.i64(11);
-  row.settlement_mark = stmt.i64(12);
-  row.actor = stmt.text(13);
-  row.created_at = stmt.text(14);
-  row.can_undo = stmt.i64(15) != 0;
-  row.undo_reason = stmt.text(16);
-  row.undone_at = stmt.text(17);
-  row.undone_by = stmt.text(18);
-  return row;
-}
-
-constexpr const char* kLogColumns =
-    "id, target_partner_id, target_code, target_name, target_is_customer,"
-    " target_is_supplier, target_snapshot, source_ids, sources_snapshot, moved_maps,"
-    " source_keys, ledger_mark, settlement_mark, actor, created_at, can_undo,"
-    " undo_reason, undone_at, undone_by";
-
-bool load_log(Conn& conn, std::int64_t log_id, PartnerMergeLogRow& row) {
-  Stmt stmt(conn, std::string("SELECT ") + kLogColumns +
-                      " FROM partner_merge_log WHERE id = ?;");
-  stmt.bind(1, log_id);
-  if (!stmt.step()) return false;
-  row = read_log(stmt);
-  return true;
-}
-
 // 日志里的 source_keys 是 JSON 字符串数组，这里只取其中的键文本。
 std::vector<std::string> parse_key_json(std::string_view json) {
   std::vector<std::string> keys;
@@ -219,7 +145,7 @@ std::string blocker_of(Conn& conn, const PartnerMergeLogRow& log) {
     return "该合并已于 " + log.undone_at + " 撤销，不能重复撤销";
   }
   PartnerRow target;
-  if (!load_partner(conn, log.target_id, target) || target.is_deleted != 0) {
+  if (!PartnerRepository::load(conn, log.target_id, target) || target.is_deleted != 0) {
     return "保留档案已不存在，无法完整还原";
   }
   if (target.merged_into != 0) {
@@ -230,7 +156,7 @@ std::string blocker_of(Conn& conn, const PartnerMergeLogRow& log) {
   if (source_ids.empty()) return "合并日志缺少被合并档案，无法撤销";
   for (const std::int64_t id : source_ids) {
     PartnerRow source;
-    if (!load_partner(conn, id, source) || source.is_deleted != 0) {
+    if (!PartnerRepository::load(conn, id, source) || source.is_deleted != 0) {
       return "被合并档案 #" + std::to_string(id) + " 已不存在，无法完整还原";
     }
     if (source.merged_into != log.target_id) {
@@ -241,18 +167,10 @@ std::string blocker_of(Conn& conn, const PartnerMergeLogRow& log) {
   // 合并后新写入源档案名下的业务会与新状态割裂，撤销前必须拦住。
   const std::vector<std::string> keys = parse_key_json(log.source_keys);
   if (!keys.empty()) {
-    const std::string marks = in_marks(keys.size());
-    const auto count_new = [&](const char* table, std::int64_t mark) {
-      Stmt stmt(conn, std::string("SELECT COUNT(*) FROM ") + table +
-                          " WHERE id > ? AND partner_key IN (" + marks + ");");
-      stmt.bind(1, mark);
-      for (std::size_t i = 0; i < keys.size(); ++i) {
-        stmt.bind(static_cast<std::int64_t>(i + 2), keys[i]);
-      }
-      return stmt.step() ? stmt.i64(0) : 0;
-    };
-    const std::int64_t ledger = count_new("ar_ap_entry", log.ledger_mark);
-    const std::int64_t settlements = count_new("settlement", log.settlement_mark);
+    const std::int64_t ledger =
+        PartnerRepository::count_new_since(conn, "ar_ap_entry", log.ledger_mark, keys);
+    const std::int64_t settlements =
+        PartnerRepository::count_new_since(conn, "settlement", log.settlement_mark, keys);
     if (ledger > 0 || settlements > 0) {
       return "合并后已有新业务写入被合并单位（台账 " + std::to_string(ledger) + " 条、收付款 " +
              std::to_string(settlements) + " 条），撤销会割裂新单据";
@@ -269,7 +187,7 @@ PartnerMergeOutcome partner_merge(Db& db, std::int64_t target_id,
   PartnerMergeOutcome outcome;
   db.write([&](Conn& conn) {
     PartnerRow target;
-    if (!load_partner(conn, target_id, target) || target.is_deleted != 0) {
+    if (!PartnerRepository::load(conn, target_id, target) || target.is_deleted != 0) {
       throw AppError("NOT_FOUND", "保留档案不存在");
     }
     if (target.merged_into != 0) {
@@ -292,7 +210,7 @@ PartnerMergeOutcome partner_merge(Db& db, std::int64_t target_id,
     bool combined_supplier = target.is_supplier != 0;
     for (std::size_t i = 0; i < sources.size(); ++i) {
       PartnerRow source;
-      if (!load_partner(conn, sources[i], source) || source.is_deleted != 0) {
+      if (!PartnerRepository::load(conn, sources[i], source) || source.is_deleted != 0) {
         throw AppError("NOT_FOUND", "被合并档案 #" + std::to_string(sources[i]) + " 不存在");
       }
       if (source.merged_into != 0) {
@@ -310,63 +228,42 @@ PartnerMergeOutcome partner_merge(Db& db, std::int64_t target_id,
     std::vector<std::string> all_keys;
     for (const std::int64_t id : sources) {
       PartnerRow source;
-      load_partner(conn, id, source);
+      PartnerRepository::load(conn, id, source);
       for (auto& key : source_keys_of(conn, source)) all_keys.push_back(std::move(key));
     }
     std::sort(all_keys.begin(), all_keys.end());
     all_keys.erase(std::unique(all_keys.begin(), all_keys.end()), all_keys.end());
 
     const std::string moved_maps = maps_json(conn, sources);
-    const std::int64_t ledger_mark = max_id(conn, "ar_ap_entry");
-    const std::int64_t settlement_mark = max_id(conn, "settlement");
+    const std::int64_t ledger_mark = PartnerRepository::max_id(conn, "ar_ap_entry");
+    const std::int64_t settlement_mark = PartnerRepository::max_id(conn, "settlement");
     const std::string at = now_text();
 
-    const bool can_undo = true;
-    const std::int64_t log_id = max_id(conn, "partner_merge_log") + 1;
-    {
-      Stmt insert(conn,
-                  "INSERT INTO partner_merge_log (id, target_partner_id, target_code,"
-                  " target_name, target_is_customer, target_is_supplier, target_snapshot,"
-                  " source_ids, sources_snapshot, moved_maps, source_keys, ledger_mark,"
-                  " settlement_mark, actor, created_at, can_undo, undo_reason, undone_at,"
-                  " undone_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '',"
-                  " '', '');");
-      insert.bind(1, log_id)
-          .bind(2, target_id)
-          .bind(3, target.code)
-          .bind(4, target.name)
-          .bind(5, static_cast<std::int64_t>(target.is_customer != 0))
-          .bind(6, static_cast<std::int64_t>(target.is_supplier != 0))
-          .bind(7, snapshot_json(target))
-          .bind(8, join_ids(sources))
-          .bind(9, sources_snapshot)
-          .bind(10, moved_maps)
-          .bind(11, keys_json(all_keys))
-          .bind(12, ledger_mark)
-          .bind(13, settlement_mark)
-          .bind(14, actor)
-          .bind(15, at)
-          .bind(16, static_cast<std::int64_t>(can_undo ? 1 : 0))
-          .run();
-    }
+    const std::int64_t log_id = PartnerRepository::max_id(conn, "partner_merge_log") + 1;
+    PartnerMergeLogRow log;
+    log.id = log_id;
+    log.target_id = target_id;
+    log.target_code = target.code;
+    log.target_name = target.name;
+    log.target_is_customer = target.is_customer != 0 ? 1 : 0;
+    log.target_is_supplier = target.is_supplier != 0 ? 1 : 0;
+    log.target_snapshot = snapshot_json(target);
+    log.source_ids = join_ids(sources);
+    log.sources_snapshot = sources_snapshot;
+    log.moved_maps = moved_maps;
+    log.source_keys = keys_json(all_keys);
+    log.ledger_mark = ledger_mark;
+    log.settlement_mark = settlement_mark;
+    log.actor = std::string(actor);
+    log.created_at = at;
+    log.can_undo = true;
+    PartnerRepository::insert_log(conn, log);
 
     for (const std::int64_t id : sources) {
-      Stmt update(conn,
-                  "UPDATE partner SET merged_into = ?, updated_at = ?, updated_by = ?"
-                  " WHERE id = ? AND merged_into = 0;");
-      update.bind(1, target_id).bind(2, at).bind(3, actor).bind(4, id).run();
+      PartnerRepository::mark_merged(conn, id, target_id, at, actor);
     }
-    {
-      Stmt update(conn,
-                  "UPDATE partner SET is_customer = ?, is_supplier = ?, updated_at = ?,"
-                  " updated_by = ? WHERE id = ?;");
-      update.bind(1, static_cast<std::int64_t>(combined_customer ? 1 : 0))
-          .bind(2, static_cast<std::int64_t>(combined_supplier ? 1 : 0))
-          .bind(3, at)
-          .bind(4, actor)
-          .bind(5, target_id)
-          .run();
-    }
+    PartnerRepository::set_roles(conn, target_id, combined_customer, combined_supplier, at,
+                                 actor);
 
     const std::string detail =
         "{\"log_id\":" + std::to_string(log_id) + ",\"target_id\":" +
@@ -385,12 +282,12 @@ PartnerMergeOutcome partner_merge(Db& db, std::int64_t target_id,
 std::string partner_merge_undo_blocker(Db& db, std::int64_t log_id) {
   std::string reason;
   db.read([&](Conn& conn) {
-    PartnerMergeLogRow log;
-    if (!load_log(conn, log_id, log)) {
+    const std::optional<PartnerMergeLogRow> log = PartnerRepository::load_log(conn, log_id);
+    if (!log.has_value()) {
       reason = "合并日志不存在";
       return;
     }
-    reason = blocker_of(conn, log);
+    reason = blocker_of(conn, *log);
   });
   return reason;
 }
@@ -398,10 +295,11 @@ std::string partner_merge_undo_blocker(Db& db, std::int64_t log_id) {
 PartnerMergeOutcome partner_merge_undo(Db& db, std::int64_t log_id, std::string_view actor) {
   PartnerMergeOutcome outcome;
   db.write([&](Conn& conn) {
-    PartnerMergeLogRow log;
-    if (!load_log(conn, log_id, log)) {
+    const std::optional<PartnerMergeLogRow> loaded = PartnerRepository::load_log(conn, log_id);
+    if (!loaded.has_value()) {
       throw AppError("NOT_FOUND", "合并日志不存在");
     }
+    const PartnerMergeLogRow& log = *loaded;
     const std::string blocker = blocker_of(conn, log);
     if (!blocker.empty()) {
       throw AppError("MERGE_UNDO_BLOCKED", blocker);
@@ -411,31 +309,14 @@ PartnerMergeOutcome partner_merge_undo(Db& db, std::int64_t log_id, std::string_
     const std::vector<std::int64_t> source_ids = split_ids(log.source_ids);
     for (const std::int64_t id : source_ids) {
       // 只清 merged_into；历史键与 partner_legacy_map 在合并时未改动，天然保持原状。
-      Stmt update(conn,
-                  "UPDATE partner SET merged_into = 0, updated_at = ?, updated_by = ?"
-                  " WHERE id = ? AND merged_into = ?;");
-      update.bind(1, at).bind(2, actor).bind(3, id).bind(4, log.target_id).run();
+      PartnerRepository::clear_merged(conn, id, log.target_id, at, actor);
     }
-    {
-      // 还原保留档案合并前的角色位；合并时只可能把 0 补成 1。
-      Stmt update(conn,
-                  "UPDATE partner SET is_customer = ?, is_supplier = ?, updated_at = ?,"
-                  " updated_by = ? WHERE id = ?;");
-      update.bind(1, log.target_is_customer)
-          .bind(2, log.target_is_supplier)
-          .bind(3, at)
-          .bind(4, actor)
-          .bind(5, log.target_id)
-          .run();
-    }
+    // 还原保留档案合并前的角色位；合并时只可能把 0 补成 1。
+    PartnerRepository::set_roles(conn, log.target_id, log.target_is_customer != 0,
+                                 log.target_is_supplier != 0, at, actor);
     // partner_legacy_map 在合并时原样保留，读取时沿 merged_into 走到目标；
     // 撤销清掉 merged_into 后，映射与历史键即回到合并前状态，无需回写。
-    {
-      Stmt update(conn,
-                  "UPDATE partner_merge_log SET can_undo = 0, undo_reason = ?, undone_at = ?,"
-                  " undone_by = ? WHERE id = ?;");
-      update.bind(1, std::string("已撤销")).bind(2, at).bind(3, actor).bind(4, log_id).run();
-    }
+    PartnerRepository::close_log(conn, log_id, "已撤销", at, actor);
 
     const std::string detail =
         "{\"log_id\":" + std::to_string(log_id) + ",\"target_id\":" +
@@ -454,40 +335,13 @@ PartnerMergeOutcome partner_merge_undo(Db& db, std::int64_t log_id, std::string_
 
 std::vector<PartnerMergeLogRow> partner_merge_logs(Db& db, int limit) {
   std::vector<PartnerMergeLogRow> rows;
-  db.read([&](Conn& conn) {
-    Stmt stmt(conn, std::string("SELECT ") + kLogColumns +
-                        " FROM partner_merge_log ORDER BY id DESC LIMIT ?;");
-    stmt.bind(1, static_cast<std::int64_t>(limit <= 0 ? 50 : limit));
-    while (stmt.step()) rows.push_back(read_log(stmt));
-  });
+  db.read([&](Conn& conn) { rows = PartnerRepository::logs(conn, limit); });
   return rows;
 }
 
 std::vector<PartnerRow> partner_rows(Db& db) {
   std::vector<PartnerRow> rows;
-  db.read([&](Conn& conn) {
-    Stmt stmt(conn,
-              "SELECT id, code, name, is_customer, is_supplier, merged_into, origin, status,"
-              " is_deleted FROM partner WHERE is_deleted = 0 ORDER BY code;");
-    while (stmt.step()) {
-      PartnerRow row;
-      row.id = stmt.i64(0);
-      row.code = stmt.text(1);
-      row.name = stmt.text(2);
-      row.is_customer = stmt.i64(3);
-      row.is_supplier = stmt.i64(4);
-      row.merged_into = stmt.i64(5);
-      row.origin = stmt.text(6);
-      row.status = stmt.i64(7);
-      row.is_deleted = stmt.i64(8);
-      Stmt legacy(conn,
-                  "SELECT legacy_id FROM partner_legacy_map"
-                  " WHERE side = 'supplier' AND partner_id = ? ORDER BY legacy_id;");
-      legacy.bind(1, row.id);
-      while (legacy.step()) row.supplier_ids.push_back(legacy.i64(0));
-      rows.push_back(std::move(row));
-    }
-  });
+  db.read([&](Conn& conn) { rows = PartnerRepository::partners(conn); });
   return rows;
 }
 
