@@ -15,7 +15,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 namespace xiaotu {
 namespace {
@@ -61,7 +61,7 @@ void register_report_stock_balance_routes(httplib::Server& server, Services& ser
                          dimension_label(item_id, "商品") +
                          (hide_zero ? "；隐藏零库存" : "；包含零库存") +
                          "；数量跨单位不可加总，合计只汇总金额";
-                     const ReportTable table{
+                     const ReportView<StockBalanceRow> view{
                          .title = "库存余额表",
                          .scope = scope,
                          .header = {"商品编码", "商品名称", "单位", "仓库编码", "仓库名称",
@@ -71,20 +71,21 @@ void register_report_stock_balance_routes(httplib::Server& server, Services& ser
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""),
                                    TableCell::money_of(balance_amount)},
-                         .file_stem = "stock-balance"};
-                     respond_report_rows<StockBalanceRow>(
-                         req, res, table, rows,
-                         [](const StockBalanceRow& row) {
-                           return TableRow{
-                               TableCell::text_of(row.item_code),
-                               TableCell::text_of(row.item_name),
-                               TableCell::text_of(row.unit),
-                               TableCell::text_of(row.warehouse_code),
-                               TableCell::text_of(row.warehouse_name),
-                               TableCell::text_of(qty_text(row.qty)),
-                               TableCell::money_of(row.amount_cents)};
-                         },
-                         [](const StockBalanceRow& row) { return balance_to_json(row); });
+                         .file_stem = "stock-balance",
+                         .to_table =
+                             [](const StockBalanceRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.item_code),
+                                   TableCell::text_of(row.item_name),
+                                   TableCell::text_of(row.unit),
+                                   TableCell::text_of(row.warehouse_code),
+                                   TableCell::text_of(row.warehouse_name),
+                                   TableCell::text_of(qty_text(row.qty)),
+                                   TableCell::money_of(row.amount_cents)};
+                             },
+                         .to_json = [](const StockBalanceRow& row) { return balance_to_json(row); },
+                     };
+                     respond_declared(req, res, view, rows);
                    });
 
 

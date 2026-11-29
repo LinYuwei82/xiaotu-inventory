@@ -15,7 +15,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 namespace xiaotu {
 namespace {
@@ -110,41 +110,42 @@ void register_report_stock_ledger_routes(httplib::Server& server, Services& serv
                                                       : biz_category_label(filter.biz_category)) +
                          "；成本口径 " + cost_basis_label(settings) + "；共 " +
                          std::to_string(totals.rows) + " 行";
-                     if (csv_requested(req) || xlsx_requested(req)) {
-                       // 导出不分页、不截断：边查边写，内存占用与总行数无关。
-                       ReportFilter export_filter = filter;
-                       export_filter.limit = 0;
-                       export_filter.offset = 0;
-                       const ReportTable table{
-                           .title = "库存流水明细",
-                           .scope = base_scope + "；全部导出",
-                           .header = {"时间", "类型", "业务类型", "单据号", "商品编码",
-                                      "商品名称", "仓库", "数量", "金额（元）"},
-                           .total = {TableCell::text_of("合计"),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(qty_text(totals.qty)),
-                                     TableCell::money_of(totals.amount_cents)},
-                           .file_stem = "stock-ledger"};
-                       send_report_table_stream<LedgerDetailRow>(
-                           req, res, table,
-                           [&services, export_filter](
-                               const std::function<bool(const LedgerDetailRow&)>& emit) {
-                             return services.reports.stream_stock_ledger(export_filter, emit);
-                           },
-                           [](const LedgerDetailRow& row) {
-                             return TableRow{
-                                 TableCell::text_of(row.biz_time),
-                                 TableCell::text_of(ledger_biz_label(row)),
-                                 TableCell::text_of(biz_category_label(row.biz_category)),
-                                 TableCell::text_of(row.doc_no),
-                                 TableCell::text_of(row.item_code),
-                                 TableCell::text_of(row.item_name),
-                                 TableCell::text_of(row.warehouse_name),
-                                 TableCell::text_of(qty_text(row.qty)),
-                                 TableCell::money_of(row.amount_cents)};
-                           });
+                     // 导出不分页、不截断：边查边写，内存占用与总行数无关。
+                     ReportFilter export_filter = filter;
+                     export_filter.limit = 0;
+                     export_filter.offset = 0;
+                     const ReportView<LedgerDetailRow> export_view{
+                         .title = "库存流水明细",
+                         .scope = base_scope + "；全部导出",
+                         .header = {"时间", "类型", "业务类型", "单据号", "商品编码",
+                                    "商品名称", "仓库", "数量", "金额（元）"},
+                         .total = {TableCell::text_of("合计"),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(qty_text(totals.qty)),
+                                   TableCell::money_of(totals.amount_cents)},
+                         .file_stem = "stock-ledger",
+                         .to_table =
+                             [](const LedgerDetailRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.biz_time),
+                                   TableCell::text_of(ledger_biz_label(row)),
+                                   TableCell::text_of(biz_category_label(row.biz_category)),
+                                   TableCell::text_of(row.doc_no),
+                                   TableCell::text_of(row.item_code),
+                                   TableCell::text_of(row.item_name),
+                                   TableCell::text_of(row.warehouse_name),
+                                   TableCell::text_of(qty_text(row.qty)),
+                                   TableCell::money_of(row.amount_cents)};
+                             },
+                     };
+                     if (send_declared_stream<LedgerDetailRow>(
+                             req, res, export_view,
+                             [&services, export_filter](
+                                 const std::function<bool(const LedgerDetailRow&)>& emit) {
+                               return services.reports.stream_stock_ledger(export_filter, emit);
+                             })) {
                        return;
                      }
                      const auto rows = services.reports.stock_ledger(filter);

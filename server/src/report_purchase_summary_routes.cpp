@@ -12,7 +12,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 #include "report_purchase_scope.h"
 
@@ -86,61 +86,15 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
 
                      if (by_item) {
                        const auto rows = services.reports.purchase_summary_by_item(filter);
-                       if (csv_requested(req) || xlsx_requested(req)) {
-                         const ReportTable table{
-                             .title = "采购汇总（按商品）",
-                             .scope = scope,
-                             .header = {"商品编码", "商品名称", "规格", "单位", "入库数量",
-                                        "入库金额（元）", "退货额（元）", "净数量",
-                                        "净金额（元）", "入库均价（元）"},
-                             .total = {TableCell::text_of("合计"),
-                                       TableCell::text_of(""), TableCell::text_of(""),
-                                       TableCell::text_of(""),
-                                       TableCell::text_of(qty_text(totals.in_qty)),
-                                       TableCell::money_of(totals.in_amount_cents),
-                                       TableCell::money_of(totals.return_amount_cents),
-                                       TableCell::text_of(qty_text(totals.qty)),
-                                       TableCell::money_of(totals.amount_cents),
-                                       totals.has_inbound
-                                           ? TableCell::money_of(totals.avg_price_cents)
-                                           : TableCell::text_of("—")},
-                             .file_stem = "purchase-summary-item"};
-                         send_report_table<PurchaseItemSummaryRow>(
-                             req, res, table, rows,
-                             [](const PurchaseItemSummaryRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.spec),
-                                   TableCell::text_of(row.unit),
-                                   TableCell::text_of(qty_text(row.in_qty)),
-                                   TableCell::money_of(row.in_amount_cents),
-                                   TableCell::money_of(row.return_amount_cents),
-                                   TableCell::text_of(qty_text(row.qty)),
-                                   TableCell::money_of(row.amount_cents),
-                                   row.has_inbound
-                                       ? TableCell::money_of(row.avg_price_cents)
-                                       : TableCell::text_of("—")};
-                             });
-                         return;
-                       }
-                       nlohmann::json list = nlohmann::json::array();
-                       for (const auto& row : rows) {
-                         list.push_back(purchase_item_to_json(row));
-                       }
-                       json_ok(res, nlohmann::json{{"rows", list},
-                                                   {"totals", purchase_totals_to_json(totals)}});
-                       return;
-                     }
-
-                     const auto rows = services.reports.purchase_summary_by_supplier(filter);
-                     if (csv_requested(req) || xlsx_requested(req)) {
-                       const ReportTable table{
-                           .title = "采购汇总（按供应商）",
+                       const ReportView<PurchaseItemSummaryRow> view{
+                           .title = "采购汇总（按商品）",
                            .scope = scope,
-                           .header = {"供应商", "入库数量", "入库金额（元）", "退货额（元）",
-                                      "净数量", "净金额（元）", "入库均价（元）"},
+                           .header = {"商品编码", "商品名称", "规格", "单位", "入库数量",
+                                      "入库金额（元）", "退货额（元）", "净数量",
+                                      "净金额（元）", "入库均价（元）"},
                            .total = {TableCell::text_of("合计"),
+                                     TableCell::text_of(""), TableCell::text_of(""),
+                                     TableCell::text_of(""),
                                      TableCell::text_of(qty_text(totals.in_qty)),
                                      TableCell::money_of(totals.in_amount_cents),
                                      TableCell::money_of(totals.return_amount_cents),
@@ -149,29 +103,67 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                                      totals.has_inbound
                                          ? TableCell::money_of(totals.avg_price_cents)
                                          : TableCell::text_of("—")},
-                           .file_stem = "purchase-summary-supplier"};
-                       send_report_table<PurchaseSupplierSummaryRow>(
-                           req, res, table, rows,
-                           [](const PurchaseSupplierSummaryRow& row) {
-                             return TableRow{
-                                 TableCell::text_of(row.supplier),
-                                 TableCell::text_of(qty_text(row.in_qty)),
-                                 TableCell::money_of(row.in_amount_cents),
-                                 TableCell::money_of(row.return_amount_cents),
-                                 TableCell::text_of(qty_text(row.qty)),
-                                 TableCell::money_of(row.amount_cents),
-                                 row.has_inbound
-                                     ? TableCell::money_of(row.avg_price_cents)
-                                     : TableCell::text_of("—")};
-                           });
+                           .file_stem = "purchase-summary-item",
+                           .to_table =
+                               [](const PurchaseItemSummaryRow& row) {
+                                 return TableRow{
+                                     TableCell::text_of(row.item_code),
+                                     TableCell::text_of(row.item_name),
+                                     TableCell::text_of(row.spec),
+                                     TableCell::text_of(row.unit),
+                                     TableCell::text_of(qty_text(row.in_qty)),
+                                     TableCell::money_of(row.in_amount_cents),
+                                     TableCell::money_of(row.return_amount_cents),
+                                     TableCell::text_of(qty_text(row.qty)),
+                                     TableCell::money_of(row.amount_cents),
+                                     row.has_inbound
+                                         ? TableCell::money_of(row.avg_price_cents)
+                                         : TableCell::text_of("—")};
+                               },
+                           .to_json = [](const PurchaseItemSummaryRow& row) {
+                             return purchase_item_to_json(row);
+                           },
+                           .to_totals = [totals]() { return purchase_totals_to_json(totals); },
+                       };
+                       respond_declared(req, res, view, rows);
                        return;
                      }
-                     nlohmann::json list = nlohmann::json::array();
-                     for (const auto& row : rows) {
-                       list.push_back(purchase_supplier_to_json(row));
-                     }
-                     json_ok(res, nlohmann::json{{"rows", list},
-                                                 {"totals", purchase_totals_to_json(totals)}});
+
+                     const auto rows = services.reports.purchase_summary_by_supplier(filter);
+                     const ReportView<PurchaseSupplierSummaryRow> view{
+                         .title = "采购汇总（按供应商）",
+                         .scope = scope,
+                         .header = {"供应商", "入库数量", "入库金额（元）", "退货额（元）",
+                                    "净数量", "净金额（元）", "入库均价（元）"},
+                         .total = {TableCell::text_of("合计"),
+                                   TableCell::text_of(qty_text(totals.in_qty)),
+                                   TableCell::money_of(totals.in_amount_cents),
+                                   TableCell::money_of(totals.return_amount_cents),
+                                   TableCell::text_of(qty_text(totals.qty)),
+                                   TableCell::money_of(totals.amount_cents),
+                                   totals.has_inbound
+                                       ? TableCell::money_of(totals.avg_price_cents)
+                                       : TableCell::text_of("—")},
+                         .file_stem = "purchase-summary-supplier",
+                         .to_table =
+                             [](const PurchaseSupplierSummaryRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.supplier),
+                                   TableCell::text_of(qty_text(row.in_qty)),
+                                   TableCell::money_of(row.in_amount_cents),
+                                   TableCell::money_of(row.return_amount_cents),
+                                   TableCell::text_of(qty_text(row.qty)),
+                                   TableCell::money_of(row.amount_cents),
+                                   row.has_inbound
+                                       ? TableCell::money_of(row.avg_price_cents)
+                                       : TableCell::text_of("—")};
+                             },
+                         .to_json = [](const PurchaseSupplierSummaryRow& row) {
+                           return purchase_supplier_to_json(row);
+                         },
+                         .to_totals = [totals]() { return purchase_totals_to_json(totals); },
+                     };
+                     respond_declared(req, res, view, rows);
                    });
 }
 
