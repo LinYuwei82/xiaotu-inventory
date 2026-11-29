@@ -22,21 +22,39 @@ namespace {
 
 using namespace report_common;
 
-nlohmann::json sales_summary_to_json(const SalesSummaryRow& row, std::int64_t total_net,
-                                     bool by_salesperson) {
-  nlohmann::json json{{"group_id", row.group_id},
-                      {"name", row.name},
-                      {"orders", row.orders},
-                      {"qty", qty_text(row.qty)},
-                      {"sales_cents", row.sales_cents},
-                      {"return_cents", row.return_cents},
-                      {"net_cents", row.net_cents},
-                      {"cost_cents", row.cost_cents},
-                      {"profit_cents", row.profit_cents},
-                      {"margin", margin_text(row.net_cents, row.profit_cents)},
-                      {"ratio", margin_text(total_net, row.net_cents)}};
-  if (by_salesperson) json["customers"] = row.customers;
-  return json;
+// 列声明的唯一来源：按维度追加「客户数」，导出表头与 JSON 键同时生成。
+std::vector<ReportColumn<SalesSummaryRow>> sales_summary_columns(bool by_salesperson,
+                                                                 std::int64_t total_net) {
+  std::vector<ReportColumn<SalesSummaryRow>> columns{
+      json_column<SalesSummaryRow>("group_id", &SalesSummaryRow::group_id),
+      text_column<SalesSummaryRow>(by_salesperson ? "业务员" : "客户", "name",
+                                   &SalesSummaryRow::name),
+      integer_column<SalesSummaryRow>("单数", "orders", &SalesSummaryRow::orders),
+  };
+  if (by_salesperson) {
+    columns.push_back(integer_column<SalesSummaryRow>("客户数", "customers",
+                                                      &SalesSummaryRow::customers));
+  }
+  columns.push_back(text_column<SalesSummaryRow>(
+      "销售数量", "qty",
+      [](const SalesSummaryRow& row) { return qty_text(row.qty); }));
+  columns.push_back(money_column<SalesSummaryRow>("销售额（元）", "sales_cents",
+                                                  &SalesSummaryRow::sales_cents));
+  columns.push_back(money_column<SalesSummaryRow>("退货额（元）", "return_cents",
+                                                  &SalesSummaryRow::return_cents));
+  columns.push_back(money_column<SalesSummaryRow>("净销售额（元）", "net_cents",
+                                                  &SalesSummaryRow::net_cents));
+  columns.push_back(money_column<SalesSummaryRow>("成本（元）", "cost_cents",
+                                                  &SalesSummaryRow::cost_cents));
+  columns.push_back(money_column<SalesSummaryRow>("毛利（元）", "profit_cents",
+                                                  &SalesSummaryRow::profit_cents));
+  columns.push_back(text_column<SalesSummaryRow>(
+      "毛利率", "margin",
+      [](const SalesSummaryRow& row) { return margin_text(row.net_cents, row.profit_cents); }));
+  columns.push_back(text_column<SalesSummaryRow>(
+      "销售额占比", "ratio",
+      [total_net](const SalesSummaryRow& row) { return margin_text(total_net, row.net_cents); }));
+  return columns;
 }
 
 }  // namespace
@@ -72,16 +90,6 @@ void register_report_sales_summary_routes(httplib::Server& server, Services& ser
                      const std::string subtitle =
                          period_label(filter) + "；只计已审核的销售出库与销售退货；" +
                          "退货按负数冲减；毛利按出库时的移动加权成本";
-                     const std::vector<std::string> header =
-                         by_salesperson
-                             ? std::vector<std::string>{
-                                   "业务员", "单数", "客户数", "销售数量", "销售额（元）",
-                                   "退货额（元）", "净销售额（元）", "成本（元）",
-                                   "毛利（元）", "毛利率", "销售额占比"}
-                             : std::vector<std::string>{
-                                   "客户", "单数", "销售数量", "销售额（元）",
-                                   "退货额（元）", "净销售额（元）", "成本（元）",
-                                   "毛利（元）", "毛利率", "销售额占比"};
                      const TableRow total =
                          by_salesperson
                              ? TableRow{TableCell::text_of("合计"),
@@ -110,33 +118,9 @@ void register_report_sales_summary_routes(httplib::Server& server, Services& ser
                      const ReportView<SalesSummaryRow> view{
                          .title = title,
                          .scope = subtitle,
-                         .header = header,
+                         .columns = sales_summary_columns(by_salesperson, total_net),
                          .total = total,
                          .file_stem = by_salesperson ? "sales-salesperson" : "sales-customer",
-                         .to_table =
-                             [by_salesperson, total_net](const SalesSummaryRow& row) {
-                               TableRow cells{
-                                   TableCell::text_of(row.name),
-                                   TableCell::integer_of(row.orders)};
-                               if (by_salesperson) {
-                                 cells.push_back(TableCell::integer_of(row.customers));
-                               }
-                               cells.push_back(TableCell::text_of(qty_text(row.qty)));
-                               cells.push_back(TableCell::money_of(row.sales_cents));
-                               cells.push_back(TableCell::money_of(row.return_cents));
-                               cells.push_back(TableCell::money_of(row.net_cents));
-                               cells.push_back(TableCell::money_of(row.cost_cents));
-                               cells.push_back(TableCell::money_of(row.profit_cents));
-                               cells.push_back(TableCell::text_of(
-                                   margin_text(row.net_cents, row.profit_cents)));
-                               cells.push_back(TableCell::text_of(
-                                   margin_text(total_net, row.net_cents)));
-                               return cells;
-                             },
-                         .to_json =
-                             [by_salesperson, total_net](const SalesSummaryRow& row) {
-                               return sales_summary_to_json(row, total_net, by_salesperson);
-                             },
                          .to_totals =
                              [total_orders, total_qty, total_sales, total_return, total_net,
                               total_cost, total_profit]() {

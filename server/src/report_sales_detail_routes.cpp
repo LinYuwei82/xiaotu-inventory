@@ -57,9 +57,37 @@ void register_report_sales_detail_routes(httplib::Server& server, Services& serv
                      const ReportView<SalesDetailRow> export_view{
                          .title = title,
                          .scope = scope + "；全部导出",
-                         .header = {"日期", "单号", "客户", "业务员", "商品编码",
-                                    "商品名称", "规格", "单位", "数量", "单价（元）",
-                                    "金额（元）", "成本（元）", "毛利（元）"},
+                         .columns =
+                             {
+                                 text_column<SalesDetailRow>("日期", "", &SalesDetailRow::date),
+                                 text_column<SalesDetailRow>("单号", "", &SalesDetailRow::doc_no),
+                                 text_column<SalesDetailRow>("客户", "",
+                                                             &SalesDetailRow::customer),
+                                 text_column<SalesDetailRow>("业务员", "",
+                                                             &SalesDetailRow::salesperson),
+                                 text_column<SalesDetailRow>("商品编码", "",
+                                                             &SalesDetailRow::item_code),
+                                 text_column<SalesDetailRow>("商品名称", "",
+                                                             &SalesDetailRow::item_name),
+                                 text_column<SalesDetailRow>("规格", "", &SalesDetailRow::spec),
+                                 text_column<SalesDetailRow>("单位", "", &SalesDetailRow::unit),
+                                 text_column<SalesDetailRow>(
+                                     "数量", "",
+                                     [](const SalesDetailRow& row) {
+                                       return qty_text(row.qty);
+                                     }),
+                                 money_column<SalesDetailRow>("单价（元）", "",
+                                                              &SalesDetailRow::price_cents),
+                                 money_column<SalesDetailRow>("金额（元）", "",
+                                                              &SalesDetailRow::amount_cents),
+                                 money_column<SalesDetailRow>("成本（元）", "",
+                                                              &SalesDetailRow::cost_cents),
+                                 money_column<SalesDetailRow>(
+                                     "毛利（元）", "",
+                                     [](const SalesDetailRow& row) {
+                                       return row.amount_cents - row.cost_cents;
+                                     }),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""), TableCell::text_of(""),
@@ -71,23 +99,6 @@ void register_report_sales_detail_routes(httplib::Server& server, Services& serv
                                    TableCell::money_of(totals.cost_cents),
                                    TableCell::money_of(totals.profit_cents)},
                          .file_stem = "sales-detail",
-                         .to_table =
-                             [](const SalesDetailRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.date),
-                                   TableCell::text_of(row.doc_no),
-                                   TableCell::text_of(row.customer),
-                                   TableCell::text_of(row.salesperson),
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.spec),
-                                   TableCell::text_of(row.unit),
-                                   TableCell::text_of(qty_text(row.qty)),
-                                   TableCell::money_of(row.price_cents),
-                                   TableCell::money_of(row.amount_cents),
-                                   TableCell::money_of(row.cost_cents),
-                                   TableCell::money_of(row.amount_cents - row.cost_cents)};
-                             },
                      };
                      if (send_declared_stream<SalesDetailRow>(
                              req, res, export_view,

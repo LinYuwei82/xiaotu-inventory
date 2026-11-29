@@ -17,25 +17,8 @@
 #include "report_view.h"
 
 namespace xiaotu {
-namespace {
 
 using namespace report_common;
-
-nlohmann::json aging_to_json(const AgingRow& row) {
-  return nlohmann::json{
-      {"partner_key", row.partner_key},
-      {"partner_name", row.partner_name},
-      {"direction", row.direction},
-      {"total_cents", row.total_cents},
-      {"not_due_cents", row.not_due_cents},
-      {"d1_30_cents", row.d1_30_cents},
-      {"d31_60_cents", row.d31_60_cents},
-      {"d61_90_cents", row.d61_90_cents},
-      {"d90_plus_cents", row.d90_plus_cents},
-  };
-}
-
-}  // namespace
 
 const ReportRouteSpec kReportAgingRoute{"/api/reports/ar-ap-aging", "finance.read"};
 
@@ -73,9 +56,50 @@ void register_report_aging_routes(httplib::Server& server, Services& services) {
                                   "；仅统计 v7 迁移后审核的单据"
                                   "；按截止日时点还原：业务日期晚于截止日不计入，"
                                   "核销按核销日期还原",
-                         .header = {"往来单位", "方向", "合计（元）", "未到期（元）",
-                                    "1-30 天（元）", "31-60 天（元）", "61-90 天（元）",
-                                    "90 天以上（元）"},
+                         .columns =
+                             {
+                                 json_column<AgingRow>("partner_key", &AgingRow::partner_key),
+                                 // 导出显示名称（缺名回退编号），JSON 保留原始名称。
+                                 ReportColumn<AgingRow>{
+                                     .header = "往来单位",
+                                     .cell =
+                                         [](const AgingRow& row) {
+                                           return TableCell::text_of(
+                                               row.partner_name.empty() ? row.partner_key
+                                                                        : row.partner_name);
+                                         },
+                                     .json_key = "partner_name",
+                                     .json =
+                                         [](const AgingRow& row) {
+                                           return nlohmann::json(row.partner_name);
+                                         },
+                                 },
+                                 ReportColumn<AgingRow>{
+                                     .header = "方向",
+                                     .cell =
+                                         [](const AgingRow& row) {
+                                           return TableCell::text_of(
+                                               row.direction == -1 ? "应付" : "应收");
+                                         },
+                                     .json_key = "direction",
+                                     .json =
+                                         [](const AgingRow& row) {
+                                           return nlohmann::json(row.direction);
+                                         },
+                                 },
+                                 money_column<AgingRow>("合计（元）", "total_cents",
+                                                        &AgingRow::total_cents),
+                                 money_column<AgingRow>("未到期（元）", "not_due_cents",
+                                                        &AgingRow::not_due_cents),
+                                 money_column<AgingRow>("1-30 天（元）", "d1_30_cents",
+                                                        &AgingRow::d1_30_cents),
+                                 money_column<AgingRow>("31-60 天（元）", "d31_60_cents",
+                                                        &AgingRow::d31_60_cents),
+                                 money_column<AgingRow>("61-90 天（元）", "d61_90_cents",
+                                                        &AgingRow::d61_90_cents),
+                                 money_column<AgingRow>("90 天以上（元）", "d90_plus_cents",
+                                                        &AgingRow::d90_plus_cents),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(""),
                                    TableCell::money_of(aging_total),
@@ -85,21 +109,6 @@ void register_report_aging_routes(httplib::Server& server, Services& services) {
                                    TableCell::money_of(aging_d61_90),
                                    TableCell::money_of(aging_d90_plus)},
                          .file_stem = "ar-ap-aging",
-                         .to_table =
-                             [](const AgingRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.partner_name.empty()
-                                                          ? row.partner_key
-                                                          : row.partner_name),
-                                   TableCell::text_of(row.direction == -1 ? "应付" : "应收"),
-                                   TableCell::money_of(row.total_cents),
-                                   TableCell::money_of(row.not_due_cents),
-                                   TableCell::money_of(row.d1_30_cents),
-                                   TableCell::money_of(row.d31_60_cents),
-                                   TableCell::money_of(row.d61_90_cents),
-                                   TableCell::money_of(row.d90_plus_cents)};
-                             },
-                         .to_json = [](const AgingRow& row) { return aging_to_json(row); },
                      };
                      respond_declared(req, res, view, rows);
                    });

@@ -118,8 +118,36 @@ void register_report_stock_ledger_routes(httplib::Server& server, Services& serv
                      const ReportView<LedgerDetailRow> export_view{
                          .title = "库存流水明细",
                          .scope = base_scope + "；全部导出",
-                         .header = {"时间", "类型", "业务类型", "单据号", "商品编码",
-                                    "商品名称", "仓库", "数量", "金额（元）"},
+                         .columns =
+                             {
+                                 text_column<LedgerDetailRow>("时间", "",
+                                                              &LedgerDetailRow::biz_time),
+                                 text_column<LedgerDetailRow>(
+                                     "类型", "",
+                                     [](const LedgerDetailRow& row) {
+                                       return ledger_biz_label(row);
+                                     }),
+                                 text_column<LedgerDetailRow>(
+                                     "业务类型", "",
+                                     [](const LedgerDetailRow& row) {
+                                       return biz_category_label(row.biz_category);
+                                     }),
+                                 text_column<LedgerDetailRow>("单据号", "",
+                                                              &LedgerDetailRow::doc_no),
+                                 text_column<LedgerDetailRow>("商品编码", "",
+                                                              &LedgerDetailRow::item_code),
+                                 text_column<LedgerDetailRow>("商品名称", "",
+                                                              &LedgerDetailRow::item_name),
+                                 text_column<LedgerDetailRow>("仓库", "",
+                                                              &LedgerDetailRow::warehouse_name),
+                                 text_column<LedgerDetailRow>(
+                                     "数量", "",
+                                     [](const LedgerDetailRow& row) {
+                                       return qty_text(row.qty);
+                                     }),
+                                 money_column<LedgerDetailRow>("金额（元）", "",
+                                                               &LedgerDetailRow::amount_cents),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""), TableCell::text_of(""),
@@ -127,19 +155,6 @@ void register_report_stock_ledger_routes(httplib::Server& server, Services& serv
                                    TableCell::text_of(qty_text(totals.qty)),
                                    TableCell::money_of(totals.amount_cents)},
                          .file_stem = "stock-ledger",
-                         .to_table =
-                             [](const LedgerDetailRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.biz_time),
-                                   TableCell::text_of(ledger_biz_label(row)),
-                                   TableCell::text_of(biz_category_label(row.biz_category)),
-                                   TableCell::text_of(row.doc_no),
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.warehouse_name),
-                                   TableCell::text_of(qty_text(row.qty)),
-                                   TableCell::money_of(row.amount_cents)};
-                             },
                      };
                      if (send_declared_stream<LedgerDetailRow>(
                              req, res, export_view,

@@ -23,16 +23,6 @@ namespace {
 
 using namespace report_common;
 
-nlohmann::json other_flow_to_json(const OtherFlowSummaryRow& row) {
-  return nlohmann::json{
-      {"category", row.category},
-      {"in_qty", qty_text(row.in_qty)},
-      {"in_amount_cents", row.in_amount_cents},
-      {"out_qty", qty_text(row.out_qty)},
-      {"out_amount_cents", row.out_amount_cents},
-  };
-}
-
 std::string other_flow_scope(const ReportFilter& filter) {
   return period_label(filter) + "；" +
          dimension_label(filter.warehouse_id, "仓库") + "；业务类型 " +
@@ -59,21 +49,39 @@ void register_report_other_flow_routes(httplib::Server& server, Services& servic
                      const ReportView<OtherFlowSummaryRow> view{
                          .title = "其他出入库汇总",
                          .scope = scope,
-                         .header = {"业务类型", "入库数量", "入库金额（元）", "出库数量",
-                                    "出库金额（元）"},
-                         .file_stem = "other-flow-summary",
-                         .to_table =
-                             [](const OtherFlowSummaryRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(biz_category_label(row.category)),
-                                   TableCell::text_of(qty_text(row.in_qty)),
-                                   TableCell::money_of(row.in_amount_cents),
-                                   TableCell::text_of(qty_text(row.out_qty)),
-                                   TableCell::money_of(row.out_amount_cents)};
+                         .columns =
+                             {
+                                 ReportColumn<OtherFlowSummaryRow>{
+                                     .header = "业务类型",
+                                     .cell =
+                                         [](const OtherFlowSummaryRow& row) {
+                                           return TableCell::text_of(
+                                               biz_category_label(row.category));
+                                         },
+                                     .json_key = "category",
+                                     .json =
+                                         [](const OtherFlowSummaryRow& row) {
+                                           return nlohmann::json(row.category);
+                                         },
+                                 },
+                                 text_column<OtherFlowSummaryRow>(
+                                     "入库数量", "in_qty",
+                                     [](const OtherFlowSummaryRow& row) {
+                                       return qty_text(row.in_qty);
+                                     }),
+                                 money_column<OtherFlowSummaryRow>(
+                                     "入库金额（元）", "in_amount_cents",
+                                     &OtherFlowSummaryRow::in_amount_cents),
+                                 text_column<OtherFlowSummaryRow>(
+                                     "出库数量", "out_qty",
+                                     [](const OtherFlowSummaryRow& row) {
+                                       return qty_text(row.out_qty);
+                                     }),
+                                 money_column<OtherFlowSummaryRow>(
+                                     "出库金额（元）", "out_amount_cents",
+                                     &OtherFlowSummaryRow::out_amount_cents),
                              },
-                         .to_json = [](const OtherFlowSummaryRow& row) {
-                           return other_flow_to_json(row);
-                         },
+                         .file_stem = "other-flow-summary",
                      };
                      respond_declared(req, res, view, rows);
                    });

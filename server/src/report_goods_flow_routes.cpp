@@ -18,29 +18,8 @@
 #include "report_view.h"
 
 namespace xiaotu {
-namespace {
 
 using namespace report_common;
-
-nlohmann::json flow_to_json(const GoodsFlowRow& row) {
-  return nlohmann::json{
-      {"item_id", row.item_id},
-      {"item_code", row.item_code},
-      {"item_name", row.item_name},
-      {"unit", row.unit},
-      {"warehouse_code", row.warehouse_code},
-      {"warehouse_name", row.warehouse_name},
-      {"opening_qty", qty_text(row.opening_qty)},
-      {"in_qty", qty_text(row.in_qty)},
-      {"out_qty", qty_text(row.out_qty)},
-      {"closing_qty", qty_text(row.closing_qty)},
-      {"in_amount_cents", row.in_amount_cents},
-      {"out_amount_cents", row.out_amount_cents},
-      {"adjust_amount_cents", row.adjust_amount_cents},
-  };
-}
-
-}  // namespace
 
 const ReportRouteSpec kReportGoodsFlowRoute{"/api/reports/goods-flow", "stock.read"};
 
@@ -64,9 +43,41 @@ void register_report_goods_flow_routes(httplib::Server& server, Services& servic
                                   dimension_label(filter.warehouse_id, "仓库") +
                                   "；数量跨单位不可加总，合计只汇总金额；"
                                   "数量为 0、只动金额的流水单列「其他调整」",
-                         .header = {"商品编码", "商品名称", "单位", "仓库编码", "仓库名称",
-                                    "期初数量", "收入数量", "发出数量", "期末数量",
-                                    "收入金额（元）", "发出金额（元）", "其他调整（元）"},
+                         .columns =
+                             {
+                                 json_column<GoodsFlowRow>("item_id", &GoodsFlowRow::item_id),
+                                 text_column<GoodsFlowRow>("商品编码", "item_code",
+                                                           &GoodsFlowRow::item_code),
+                                 text_column<GoodsFlowRow>("商品名称", "item_name",
+                                                           &GoodsFlowRow::item_name),
+                                 text_column<GoodsFlowRow>("单位", "unit", &GoodsFlowRow::unit),
+                                 text_column<GoodsFlowRow>("仓库编码", "warehouse_code",
+                                                           &GoodsFlowRow::warehouse_code),
+                                 text_column<GoodsFlowRow>("仓库名称", "warehouse_name",
+                                                           &GoodsFlowRow::warehouse_name),
+                                 text_column<GoodsFlowRow>(
+                                     "期初数量", "opening_qty",
+                                     [](const GoodsFlowRow& row) {
+                                       return qty_text(row.opening_qty);
+                                     }),
+                                 text_column<GoodsFlowRow>(
+                                     "收入数量", "in_qty",
+                                     [](const GoodsFlowRow& row) { return qty_text(row.in_qty); }),
+                                 text_column<GoodsFlowRow>(
+                                     "发出数量", "out_qty",
+                                     [](const GoodsFlowRow& row) { return qty_text(row.out_qty); }),
+                                 text_column<GoodsFlowRow>(
+                                     "期末数量", "closing_qty",
+                                     [](const GoodsFlowRow& row) {
+                                       return qty_text(row.closing_qty);
+                                     }),
+                                 money_column<GoodsFlowRow>("收入金额（元）", "in_amount_cents",
+                                                            &GoodsFlowRow::in_amount_cents),
+                                 money_column<GoodsFlowRow>("发出金额（元）", "out_amount_cents",
+                                                            &GoodsFlowRow::out_amount_cents),
+                                 money_column<GoodsFlowRow>("其他调整（元）", "adjust_amount_cents",
+                                                            &GoodsFlowRow::adjust_amount_cents),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""), TableCell::text_of(""),
@@ -76,23 +87,6 @@ void register_report_goods_flow_routes(httplib::Server& server, Services& servic
                                    TableCell::money_of(flow_out_amount),
                                    TableCell::money_of(flow_adjust_amount)},
                          .file_stem = "goods-flow",
-                         .to_table =
-                             [](const GoodsFlowRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.unit),
-                                   TableCell::text_of(row.warehouse_code),
-                                   TableCell::text_of(row.warehouse_name),
-                                   TableCell::text_of(qty_text(row.opening_qty)),
-                                   TableCell::text_of(qty_text(row.in_qty)),
-                                   TableCell::text_of(qty_text(row.out_qty)),
-                                   TableCell::text_of(qty_text(row.closing_qty)),
-                                   TableCell::money_of(row.in_amount_cents),
-                                   TableCell::money_of(row.out_amount_cents),
-                                   TableCell::money_of(row.adjust_amount_cents)};
-                             },
-                         .to_json = [](const GoodsFlowRow& row) { return flow_to_json(row); },
                      };
                      respond_declared(req, res, view, rows);
                    });

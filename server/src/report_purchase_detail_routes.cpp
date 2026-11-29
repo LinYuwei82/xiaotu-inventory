@@ -66,9 +66,36 @@ void register_report_purchase_detail_routes(httplib::Server& server, Services& s
                      const ReportView<PurchaseDetailRow> export_view{
                          .title = "采购明细",
                          .scope = base_scope + "；全部导出",
-                         .header = {"日期", "单号", "类型", "供应商", "商品编码",
-                                    "商品名称", "规格", "单位", "仓库", "数量",
-                                    "单价（元）", "金额（元）"},
+                         .columns =
+                             {
+                                 text_column<PurchaseDetailRow>("日期", "",
+                                                                &PurchaseDetailRow::date),
+                                 text_column<PurchaseDetailRow>("单号", "",
+                                                                &PurchaseDetailRow::doc_no),
+                                 text_column<PurchaseDetailRow>("类型", "",
+                                                                &PurchaseDetailRow::kind),
+                                 text_column<PurchaseDetailRow>("供应商", "",
+                                                                &PurchaseDetailRow::supplier),
+                                 text_column<PurchaseDetailRow>("商品编码", "",
+                                                                &PurchaseDetailRow::item_code),
+                                 text_column<PurchaseDetailRow>("商品名称", "",
+                                                                &PurchaseDetailRow::item_name),
+                                 text_column<PurchaseDetailRow>("规格", "",
+                                                                &PurchaseDetailRow::spec),
+                                 text_column<PurchaseDetailRow>("单位", "",
+                                                                &PurchaseDetailRow::unit),
+                                 text_column<PurchaseDetailRow>("仓库", "",
+                                                                &PurchaseDetailRow::warehouse_name),
+                                 text_column<PurchaseDetailRow>(
+                                     "数量", "",
+                                     [](const PurchaseDetailRow& row) {
+                                       return qty_text(row.qty);
+                                     }),
+                                 money_column<PurchaseDetailRow>("单价（元）", "",
+                                                                &PurchaseDetailRow::price_cents),
+                                 money_column<PurchaseDetailRow>("金额（元）", "",
+                                                                &PurchaseDetailRow::amount_cents),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""), TableCell::text_of(""),
@@ -78,22 +105,6 @@ void register_report_purchase_detail_routes(httplib::Server& server, Services& s
                                    TableCell::text_of(""),
                                    TableCell::money_of(totals.amount_cents)},
                          .file_stem = "purchase-detail",
-                         .to_table =
-                             [](const PurchaseDetailRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.date),
-                                   TableCell::text_of(row.doc_no),
-                                   TableCell::text_of(row.kind),
-                                   TableCell::text_of(row.supplier),
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.spec),
-                                   TableCell::text_of(row.unit),
-                                   TableCell::text_of(row.warehouse_name),
-                                   TableCell::text_of(qty_text(row.qty)),
-                                   TableCell::money_of(row.price_cents),
-                                   TableCell::money_of(row.amount_cents)};
-                             },
                      };
                      if (send_declared_stream<PurchaseDetailRow>(
                              req, res, export_view,

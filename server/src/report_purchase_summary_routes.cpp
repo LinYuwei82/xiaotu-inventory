@@ -22,36 +22,21 @@ namespace {
 
 using namespace report_common;
 
-nlohmann::json purchase_supplier_to_json(const PurchaseSupplierSummaryRow& row) {
-  return nlohmann::json{
-      {"partner_id", row.partner_id},
-      {"supplier", row.supplier},
-      {"in_qty", qty_text(row.in_qty)},
-      {"in_amount_cents", row.in_amount_cents},
-      {"return_amount_cents", row.return_amount_cents},
-      {"qty", qty_text(row.qty)},
-      {"amount_cents", row.amount_cents},
-      {"has_inbound", row.has_inbound},
-      {"avg_price_cents", row.has_inbound ? nlohmann::json(row.avg_price_cents)
-                                          : nlohmann::json(nullptr)},
-  };
-}
-
-nlohmann::json purchase_item_to_json(const PurchaseItemSummaryRow& row) {
-  return nlohmann::json{
-      {"item_id", row.item_id},
-      {"item_code", row.item_code},
-      {"item_name", row.item_name},
-      {"spec", row.spec},
-      {"unit", row.unit},
-      {"in_qty", qty_text(row.in_qty)},
-      {"in_amount_cents", row.in_amount_cents},
-      {"return_amount_cents", row.return_amount_cents},
-      {"qty", qty_text(row.qty)},
-      {"amount_cents", row.amount_cents},
-      {"has_inbound", row.has_inbound},
-      {"avg_price_cents", row.has_inbound ? nlohmann::json(row.avg_price_cents)
-                                          : nlohmann::json(nullptr)},
+// 入库均价：有入库才显示金额，否则导出「—」、JSON 为 null。
+template <typename Row>
+ReportColumn<Row> inbound_avg_price_column(std::int64_t Row::*price, bool Row::*has_inbound) {
+  return ReportColumn<Row>{
+      .header = "入库均价（元）",
+      .cell =
+          [price, has_inbound](const Row& row) {
+            return row.*has_inbound ? TableCell::money_of(row.*price)
+                                    : TableCell::text_of("—");
+          },
+      .json_key = "avg_price_cents",
+      .json =
+          [price, has_inbound](const Row& row) -> nlohmann::json {
+            return row.*has_inbound ? nlohmann::json(row.*price) : nlohmann::json(nullptr);
+          },
   };
 }
 
@@ -90,9 +75,45 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                        const ReportView<PurchaseItemSummaryRow> view{
                            .title = "采购汇总（按商品）",
                            .scope = scope,
-                           .header = {"商品编码", "商品名称", "规格", "单位", "入库数量",
-                                      "入库金额（元）", "退货额（元）", "净数量",
-                                      "净金额（元）", "入库均价（元）"},
+                           .columns =
+                               {
+                                   json_column<PurchaseItemSummaryRow>(
+                                       "item_id", &PurchaseItemSummaryRow::item_id),
+                                   text_column<PurchaseItemSummaryRow>(
+                                       "商品编码", "item_code",
+                                       &PurchaseItemSummaryRow::item_code),
+                                   text_column<PurchaseItemSummaryRow>(
+                                       "商品名称", "item_name",
+                                       &PurchaseItemSummaryRow::item_name),
+                                   text_column<PurchaseItemSummaryRow>(
+                                       "规格", "spec", &PurchaseItemSummaryRow::spec),
+                                   text_column<PurchaseItemSummaryRow>(
+                                       "单位", "unit", &PurchaseItemSummaryRow::unit),
+                                   text_column<PurchaseItemSummaryRow>(
+                                       "入库数量", "in_qty",
+                                       [](const PurchaseItemSummaryRow& row) {
+                                         return qty_text(row.in_qty);
+                                       }),
+                                   money_column<PurchaseItemSummaryRow>(
+                                       "入库金额（元）", "in_amount_cents",
+                                       &PurchaseItemSummaryRow::in_amount_cents),
+                                   money_column<PurchaseItemSummaryRow>(
+                                       "退货额（元）", "return_amount_cents",
+                                       &PurchaseItemSummaryRow::return_amount_cents),
+                                   text_column<PurchaseItemSummaryRow>(
+                                       "净数量", "qty",
+                                       [](const PurchaseItemSummaryRow& row) {
+                                         return qty_text(row.qty);
+                                       }),
+                                   money_column<PurchaseItemSummaryRow>(
+                                       "净金额（元）", "amount_cents",
+                                       &PurchaseItemSummaryRow::amount_cents),
+                                   json_column<PurchaseItemSummaryRow>(
+                                       "has_inbound", &PurchaseItemSummaryRow::has_inbound),
+                                   inbound_avg_price_column<PurchaseItemSummaryRow>(
+                                       &PurchaseItemSummaryRow::avg_price_cents,
+                                       &PurchaseItemSummaryRow::has_inbound),
+                               },
                            .total = {TableCell::text_of("合计"),
                                      TableCell::text_of(""), TableCell::text_of(""),
                                      TableCell::text_of(""),
@@ -105,25 +126,6 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                                          ? TableCell::money_of(totals.avg_price_cents)
                                          : TableCell::text_of("—")},
                            .file_stem = "purchase-summary-item",
-                           .to_table =
-                               [](const PurchaseItemSummaryRow& row) {
-                                 return TableRow{
-                                     TableCell::text_of(row.item_code),
-                                     TableCell::text_of(row.item_name),
-                                     TableCell::text_of(row.spec),
-                                     TableCell::text_of(row.unit),
-                                     TableCell::text_of(qty_text(row.in_qty)),
-                                     TableCell::money_of(row.in_amount_cents),
-                                     TableCell::money_of(row.return_amount_cents),
-                                     TableCell::text_of(qty_text(row.qty)),
-                                     TableCell::money_of(row.amount_cents),
-                                     row.has_inbound
-                                         ? TableCell::money_of(row.avg_price_cents)
-                                         : TableCell::text_of("—")};
-                               },
-                           .to_json = [](const PurchaseItemSummaryRow& row) {
-                             return purchase_item_to_json(row);
-                           },
                            .to_totals = [totals]() { return purchase_totals_to_json(totals); },
                        };
                        respond_declared(req, res, view, rows);
@@ -134,8 +136,38 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                      const ReportView<PurchaseSupplierSummaryRow> view{
                          .title = "采购汇总（按供应商）",
                          .scope = scope,
-                         .header = {"供应商", "入库数量", "入库金额（元）", "退货额（元）",
-                                    "净数量", "净金额（元）", "入库均价（元）"},
+                         .columns =
+                             {
+                                 json_column<PurchaseSupplierSummaryRow>(
+                                     "partner_id", &PurchaseSupplierSummaryRow::partner_id),
+                                 text_column<PurchaseSupplierSummaryRow>(
+                                     "供应商", "supplier", &PurchaseSupplierSummaryRow::supplier),
+                                 text_column<PurchaseSupplierSummaryRow>(
+                                     "入库数量", "in_qty",
+                                     [](const PurchaseSupplierSummaryRow& row) {
+                                       return qty_text(row.in_qty);
+                                     }),
+                                 money_column<PurchaseSupplierSummaryRow>(
+                                     "入库金额（元）", "in_amount_cents",
+                                     &PurchaseSupplierSummaryRow::in_amount_cents),
+                                 money_column<PurchaseSupplierSummaryRow>(
+                                     "退货额（元）", "return_amount_cents",
+                                     &PurchaseSupplierSummaryRow::return_amount_cents),
+                                 text_column<PurchaseSupplierSummaryRow>(
+                                     "净数量", "qty",
+                                     [](const PurchaseSupplierSummaryRow& row) {
+                                       return qty_text(row.qty);
+                                     }),
+                                 money_column<PurchaseSupplierSummaryRow>(
+                                     "净金额（元）", "amount_cents",
+                                     &PurchaseSupplierSummaryRow::amount_cents),
+                                 json_column<PurchaseSupplierSummaryRow>(
+                                     "has_inbound",
+                                     &PurchaseSupplierSummaryRow::has_inbound),
+                                 inbound_avg_price_column<PurchaseSupplierSummaryRow>(
+                                     &PurchaseSupplierSummaryRow::avg_price_cents,
+                                     &PurchaseSupplierSummaryRow::has_inbound),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(qty_text(totals.in_qty)),
                                    TableCell::money_of(totals.in_amount_cents),
@@ -146,22 +178,6 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
                                        ? TableCell::money_of(totals.avg_price_cents)
                                        : TableCell::text_of("—")},
                          .file_stem = "purchase-summary-supplier",
-                         .to_table =
-                             [](const PurchaseSupplierSummaryRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.supplier),
-                                   TableCell::text_of(qty_text(row.in_qty)),
-                                   TableCell::money_of(row.in_amount_cents),
-                                   TableCell::money_of(row.return_amount_cents),
-                                   TableCell::text_of(qty_text(row.qty)),
-                                   TableCell::money_of(row.amount_cents),
-                                   row.has_inbound
-                                       ? TableCell::money_of(row.avg_price_cents)
-                                       : TableCell::text_of("—")};
-                             },
-                         .to_json = [](const PurchaseSupplierSummaryRow& row) {
-                           return purchase_supplier_to_json(row);
-                         },
                          .to_totals = [totals]() { return purchase_totals_to_json(totals); },
                      };
                      respond_declared(req, res, view, rows);

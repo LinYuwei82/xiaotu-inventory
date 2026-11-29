@@ -18,29 +18,8 @@
 #include "report_view.h"
 
 namespace xiaotu {
-namespace {
 
 using namespace report_common;
-
-nlohmann::json summary_to_json(const InventorySummaryRow& row) {
-  return nlohmann::json{
-      {"item_id", row.item_id},
-      {"item_code", row.item_code},
-      {"item_name", row.item_name},
-      {"unit", row.unit},
-      {"opening_qty", qty_text(row.opening_qty)},
-      {"in_qty", qty_text(row.in_qty)},
-      {"out_qty", qty_text(row.out_qty)},
-      {"closing_qty", qty_text(row.closing_qty)},
-      {"opening_amount_cents", row.opening_amount_cents},
-      {"in_amount_cents", row.in_amount_cents},
-      {"out_amount_cents", row.out_amount_cents},
-      {"adjust_amount_cents", row.adjust_amount_cents},
-      {"closing_amount_cents", row.closing_amount_cents},
-  };
-}
-
-}  // namespace
 
 const ReportRouteSpec kReportInventorySummaryRoute{"/api/reports/inventory-summary", "stock.read"};
 
@@ -69,10 +48,52 @@ void register_report_inventory_summary_routes(httplib::Server& server, Services&
                                   dimension_label(filter.warehouse_id, "仓库") +
                                   "；按商品跨仓库汇总；数量跨单位不可加总，合计只汇总金额；"
                                   "数量为 0、只动金额的流水单列「其他调整」",
-                         .header = {"商品编码", "商品名称", "单位", "期初数量",
-                                    "期初金额（元）", "入库数量", "入库金额（元）",
-                                    "出库数量", "出库金额（元）", "其他调整（元）",
-                                    "期末数量", "期末金额（元）"},
+                         .columns =
+                             {
+                                 json_column<InventorySummaryRow>("item_id",
+                                                                  &InventorySummaryRow::item_id),
+                                 text_column<InventorySummaryRow>("商品编码", "item_code",
+                                                                  &InventorySummaryRow::item_code),
+                                 text_column<InventorySummaryRow>("商品名称", "item_name",
+                                                                  &InventorySummaryRow::item_name),
+                                 text_column<InventorySummaryRow>("单位", "unit",
+                                                                  &InventorySummaryRow::unit),
+                                 text_column<InventorySummaryRow>(
+                                     "期初数量", "opening_qty",
+                                     [](const InventorySummaryRow& row) {
+                                       return qty_text(row.opening_qty);
+                                     }),
+                                 money_column<InventorySummaryRow>(
+                                     "期初金额（元）", "opening_amount_cents",
+                                     &InventorySummaryRow::opening_amount_cents),
+                                 text_column<InventorySummaryRow>(
+                                     "入库数量", "in_qty",
+                                     [](const InventorySummaryRow& row) {
+                                       return qty_text(row.in_qty);
+                                     }),
+                                 money_column<InventorySummaryRow>(
+                                     "入库金额（元）", "in_amount_cents",
+                                     &InventorySummaryRow::in_amount_cents),
+                                 text_column<InventorySummaryRow>(
+                                     "出库数量", "out_qty",
+                                     [](const InventorySummaryRow& row) {
+                                       return qty_text(row.out_qty);
+                                     }),
+                                 money_column<InventorySummaryRow>(
+                                     "出库金额（元）", "out_amount_cents",
+                                     &InventorySummaryRow::out_amount_cents),
+                                 money_column<InventorySummaryRow>(
+                                     "其他调整（元）", "adjust_amount_cents",
+                                     &InventorySummaryRow::adjust_amount_cents),
+                                 text_column<InventorySummaryRow>(
+                                     "期末数量", "closing_qty",
+                                     [](const InventorySummaryRow& row) {
+                                       return qty_text(row.closing_qty);
+                                     }),
+                                 money_column<InventorySummaryRow>(
+                                     "期末金额（元）", "closing_amount_cents",
+                                     &InventorySummaryRow::closing_amount_cents),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""),
@@ -83,23 +104,6 @@ void register_report_inventory_summary_routes(httplib::Server& server, Services&
                                    TableCell::money_of(sum_adjust), TableCell::text_of(""),
                                    TableCell::money_of(sum_closing)},
                          .file_stem = "inventory-summary",
-                         .to_table =
-                             [](const InventorySummaryRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.unit),
-                                   TableCell::text_of(qty_text(row.opening_qty)),
-                                   TableCell::money_of(row.opening_amount_cents),
-                                   TableCell::text_of(qty_text(row.in_qty)),
-                                   TableCell::money_of(row.in_amount_cents),
-                                   TableCell::text_of(qty_text(row.out_qty)),
-                                   TableCell::money_of(row.out_amount_cents),
-                                   TableCell::money_of(row.adjust_amount_cents),
-                                   TableCell::text_of(qty_text(row.closing_qty)),
-                                   TableCell::money_of(row.closing_amount_cents)};
-                             },
-                         .to_json = [](const InventorySummaryRow& row) { return summary_to_json(row); },
                      };
                      respond_declared(req, res, view, rows);
                    });

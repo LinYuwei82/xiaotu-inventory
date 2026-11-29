@@ -35,34 +35,41 @@ void register_report_fund_balances_routes(httplib::Server& server, Services& ser
                      const ReportView<FundBalanceRow> view{
                          .title = "账户余额一览",
                          .scope = scope,
-                         .header = {"账户编码", "账户名称", "类型", "期初（元）",
-                                    "累计收入（元）", "累计支出（元）", "余额（元）"},
+                         .columns =
+                             {
+                                 json_column<FundBalanceRow>("id", &FundBalanceRow::id),
+                                 text_column<FundBalanceRow>("账户编码", "code",
+                                                             &FundBalanceRow::code),
+                                 text_column<FundBalanceRow>("账户名称", "name",
+                                                             &FundBalanceRow::name),
+                                 // 导出显示类型中文名，JSON 额外给出原始值与中文名。
+                                 ReportColumn<FundBalanceRow>{
+                                     .header = "类型",
+                                     .cell =
+                                         [](const FundBalanceRow& row) {
+                                           return TableCell::text_of(method_label(row.kind));
+                                         },
+                                     .json_key = "kind",
+                                     .json =
+                                         [](const FundBalanceRow& row) {
+                                           return nlohmann::json(row.kind);
+                                         },
+                                 },
+                                 json_column<FundBalanceRow>(
+                                     "kind_text",
+                                     [](const FundBalanceRow& row) {
+                                       return method_label(row.kind);
+                                     }),
+                                 money_column<FundBalanceRow>("期初（元）", "opening_cents",
+                                                              &FundBalanceRow::opening_cents),
+                                 money_column<FundBalanceRow>("累计收入（元）", "inflow_cents",
+                                                              &FundBalanceRow::inflow_cents),
+                                 money_column<FundBalanceRow>("累计支出（元）", "outflow_cents",
+                                                              &FundBalanceRow::outflow_cents),
+                                 money_column<FundBalanceRow>("余额（元）", "balance_cents",
+                                                              &FundBalanceRow::balance_cents),
+                             },
                          .file_stem = "fund-balances",
-                         .to_table =
-                             [](const FundBalanceRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.code),
-                                   TableCell::text_of(row.name),
-                                   TableCell::text_of(method_label(row.kind)),
-                                   TableCell::money_of(row.opening_cents),
-                                   TableCell::money_of(row.inflow_cents),
-                                   TableCell::money_of(row.outflow_cents),
-                                   TableCell::money_of(row.balance_cents)};
-                             },
-                         .to_json =
-                             [](const FundBalanceRow& row) {
-                               return nlohmann::json{
-                                   {"id", row.id},
-                                   {"code", row.code},
-                                   {"name", row.name},
-                                   {"kind", row.kind},
-                                   {"kind_text", method_label(row.kind)},
-                                   {"opening_cents", row.opening_cents},
-                                   {"inflow_cents", row.inflow_cents},
-                                   {"outflow_cents", row.outflow_cents},
-                                   {"balance_cents", row.balance_cents},
-                               };
-                             },
                      };
                      respond_declared(req, res, view, rows);
                    });

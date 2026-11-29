@@ -17,24 +17,8 @@
 #include "report_view.h"
 
 namespace xiaotu {
-namespace {
 
 using namespace report_common;
-
-nlohmann::json profit_to_json(const SalesProfitRow& row) {
-  return nlohmann::json{
-      {"item_id", row.item_id},
-      {"item_code", row.item_code},
-      {"item_name", row.item_name},
-      {"unit", row.unit},
-      {"qty", qty_text(row.qty)},
-      {"revenue_cents", row.revenue_cents},
-      {"cost_cents", row.cost_cents},
-      {"profit_cents", row.profit_cents},
-  };
-}
-
-}  // namespace
 
 const ReportRouteSpec kReportSalesProfitRoute{"/api/reports/sales-profit", "finance.read"};
 
@@ -64,9 +48,46 @@ void register_report_sales_profit_routes(httplib::Server& server, Services& serv
                                   "；收入取单据金额，成本取审核写入的库存流水，"
                                   "已反审核单据不计入；成本口径 " +
                                   cost_basis_label(settings),
-                         .header = {"商品编码", "商品名称", "单位", "销售数量",
-                                    "销售收入（元）", "销售成本（元）", "毛利（元）",
-                                    "毛利率"},
+                         .columns =
+                             {
+                                 json_column<SalesProfitRow>("item_id", &SalesProfitRow::item_id),
+                                 text_column<SalesProfitRow>("商品编码", "item_code",
+                                                             &SalesProfitRow::item_code),
+                                 text_column<SalesProfitRow>("商品名称", "item_name",
+                                                             &SalesProfitRow::item_name),
+                                 text_column<SalesProfitRow>("单位", "unit",
+                                                             &SalesProfitRow::unit),
+                                 text_column<SalesProfitRow>(
+                                     "销售数量", "qty",
+                                     [](const SalesProfitRow& row) {
+                                       return qty_text(row.qty);
+                                     }),
+                                 money_column<SalesProfitRow>("销售收入（元）", "revenue_cents",
+                                                              &SalesProfitRow::revenue_cents),
+                                 money_column<SalesProfitRow>("销售成本（元）", "cost_cents",
+                                                              &SalesProfitRow::cost_cents),
+                                 money_column<SalesProfitRow>("毛利（元）", "profit_cents",
+                                                              &SalesProfitRow::profit_cents),
+                                 // 毛利率只出现在导出，JSON 不带此字段。
+                                 ReportColumn<SalesProfitRow>{
+                                     .header = "毛利率",
+                                     .cell =
+                                         [](const SalesProfitRow& row) {
+                                           return TableCell::text_of(margin_text(
+                                               row.revenue_cents, row.profit_cents));
+                                         },
+                                 },
+                                 // 每行标注当前成本口径与切换日，避免拿切换前后的毛利直接比较。
+                                 json_column<SalesProfitRow>(
+                                     "cost_basis",
+                                     [cost_basis = settings.cost_basis](const SalesProfitRow&) {
+                                       return cost_basis;
+                                     }),
+                                 json_column<SalesProfitRow>(
+                                     "cost_basis_changed_at",
+                                     [changed_at = settings.cost_basis_changed_at](
+                                         const SalesProfitRow&) { return changed_at; }),
+                             },
                          .total = {TableCell::text_of("合计"),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""),
@@ -76,27 +97,6 @@ void register_report_sales_profit_routes(httplib::Server& server, Services& serv
                                    TableCell::text_of(
                                        margin_text(profit_revenue, profit_total))},
                          .file_stem = "sales-profit",
-                         .to_table =
-                             [](const SalesProfitRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.unit),
-                                   TableCell::text_of(qty_text(row.qty)),
-                                   TableCell::money_of(row.revenue_cents),
-                                   TableCell::money_of(row.cost_cents),
-                                   TableCell::money_of(row.profit_cents),
-                                   TableCell::text_of(
-                                       margin_text(row.revenue_cents, row.profit_cents))};
-                             },
-                         .to_json =
-                             [&settings](const SalesProfitRow& row) {
-                               auto item = profit_to_json(row);
-                               // 每行标注当前成本口径与切换日，避免拿切换前后的毛利直接比较。
-                               item["cost_basis"] = settings.cost_basis;
-                               item["cost_basis_changed_at"] = settings.cost_basis_changed_at;
-                               return item;
-                             },
                      };
                      respond_declared(req, res, view, rows);
                    });

@@ -19,24 +19,8 @@
 #include "report_view.h"
 
 namespace xiaotu {
-namespace {
 
 using namespace report_common;
-
-nlohmann::json balance_to_json(const StockBalanceRow& row) {
-  return nlohmann::json{
-      {"item_id", row.item_id},
-      {"item_code", row.item_code},
-      {"item_name", row.item_name},
-      {"unit", row.unit},
-      {"warehouse_code", row.warehouse_code},
-      {"warehouse_name", row.warehouse_name},
-      {"qty", qty_text(row.qty)},
-      {"amount_cents", row.amount_cents},
-  };
-}
-
-}  // namespace
 
 const ReportRouteSpec kReportStockBalanceRoute{"/api/reports/stock-balance", "stock.read"};
 
@@ -61,26 +45,34 @@ void register_report_stock_balance_routes(httplib::Server& server, Services& ser
                      const ReportView<StockBalanceRow> view{
                          .title = "库存余额表",
                          .scope = scope,
-                         .header = {"商品编码", "商品名称", "单位", "仓库编码", "仓库名称",
-                                    "数量", "金额（元）"},
+                         .columns =
+                             {
+                                 json_column<StockBalanceRow>("item_id",
+                                                              &StockBalanceRow::item_id),
+                                 text_column<StockBalanceRow>("商品编码", "item_code",
+                                                              &StockBalanceRow::item_code),
+                                 text_column<StockBalanceRow>("商品名称", "item_name",
+                                                              &StockBalanceRow::item_name),
+                                 text_column<StockBalanceRow>("单位", "unit",
+                                                              &StockBalanceRow::unit),
+                                 text_column<StockBalanceRow>("仓库编码", "warehouse_code",
+                                                              &StockBalanceRow::warehouse_code),
+                                 text_column<StockBalanceRow>("仓库名称", "warehouse_name",
+                                                              &StockBalanceRow::warehouse_name),
+                                 text_column<StockBalanceRow>(
+                                     "数量", "qty",
+                                     [](const StockBalanceRow& row) {
+                                       return qty_text(row.qty);
+                                     }),
+                                 money_column<StockBalanceRow>("金额（元）", "amount_cents",
+                                                               &StockBalanceRow::amount_cents),
+                             },
                          .total = {TableCell::text_of(balance_total_label),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::text_of(""),
                                    TableCell::money_of(balance_amount)},
                          .file_stem = "stock-balance",
-                         .to_table =
-                             [](const StockBalanceRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.item_code),
-                                   TableCell::text_of(row.item_name),
-                                   TableCell::text_of(row.unit),
-                                   TableCell::text_of(row.warehouse_code),
-                                   TableCell::text_of(row.warehouse_name),
-                                   TableCell::text_of(qty_text(row.qty)),
-                                   TableCell::money_of(row.amount_cents)};
-                             },
-                         .to_json = [](const StockBalanceRow& row) { return balance_to_json(row); },
                      };
                      respond_declared(req, res, view, rows);
                    });

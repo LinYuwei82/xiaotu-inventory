@@ -124,8 +124,28 @@ void register_report_statement_routes(httplib::Server& server, Services& service
                                   (direction == -1 ? "应付" : "应收") + "；期间 " + period +
                                   "；仅统计 v7 迁移后审核的单据，已反审核单据不计入；"
                                   "撤销收付款按撤销当天入账，标注原单并单列净额",
-                         .header = {"日期", "类型", "单号", "摘要", "增加（元）", "减少（元）",
-                                    "余额（元）"},
+                         .columns =
+                             {
+                                 text_column<StatementLine>("日期", "", &StatementLine::date),
+                                 text_column<StatementLine>(
+                                     "类型", "",
+                                     [&result](const StatementLine& line) {
+                                       return statement_kind_label(result, line);
+                                     }),
+                                 text_column<StatementLine>("单号", "",
+                                                            &StatementLine::doc_no),
+                                 text_column<StatementLine>(
+                                     "摘要", "",
+                                     [&result](const StatementLine& line) {
+                                       return statement_summary(result, line);
+                                     }),
+                                 money_column<StatementLine>("增加（元）", "",
+                                                             &StatementLine::increase_cents),
+                                 money_column<StatementLine>("减少（元）", "",
+                                                             &StatementLine::decrease_cents),
+                                 money_column<StatementLine>("余额（元）", "",
+                                                             &StatementLine::balance_cents),
+                             },
                          .total = {TableCell::text_of("本期合计"), TableCell::text_of(""),
                                    TableCell::text_of(""), TableCell::text_of(""),
                                    TableCell::money_of(result.increase_cents),
@@ -152,20 +172,8 @@ void register_report_statement_routes(httplib::Server& server, Services& service
                                              TableCell::text_of(""),
                                              TableCell::money_of(result.settle_net_cents),
                                              TableCell::text_of("")}},
-                         .to_table =
-                             [&result](const StatementLine& line) {
-                               return TableRow{
-                                   TableCell::text_of(line.date),
-                                   TableCell::text_of(statement_kind_label(result, line)),
-                                   TableCell::text_of(line.doc_no),
-                                   TableCell::text_of(statement_summary(result, line)),
-                                   TableCell::money_of(line.increase_cents),
-                                   TableCell::money_of(line.decrease_cents),
-                                   TableCell::money_of(line.balance_cents)};
-                             },
                      };
-                     if (send_report_table<StatementLine>(req, res, table_of(view), result.lines,
-                                                          view.to_table)) {
+                     if (send_declared_table(req, res, view, result.lines)) {
                        return;
                      }
                      nlohmann::json body = statement_to_json(result);

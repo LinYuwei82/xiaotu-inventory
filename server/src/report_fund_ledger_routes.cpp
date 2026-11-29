@@ -47,30 +47,54 @@ void register_report_fund_ledger_routes(httplib::Server& server, Services& servi
                      const ReportView<FundLedgerRow> view{
                          .title = "资金流水",
                          .scope = "",
-                         .header = {"日期", "单号", "类型", "往来单位", "结算方式", "经办人",
-                                    "摘要", "收入（元）", "支出（元）", "余额（元）"},
+                         .columns =
+                             {
+                                 text_column<FundLedgerRow>("日期", "",
+                                                            &FundLedgerRow::settled_on),
+                                 text_column<FundLedgerRow>("单号", "",
+                                                            &FundLedgerRow::settle_no),
+                                 text_column<FundLedgerRow>(
+                                     "类型", "",
+                                     [&direction_text](const FundLedgerRow& row) {
+                                       return direction_text(row);
+                                     }),
+                                 text_column<FundLedgerRow>("往来单位", "",
+                                                            &FundLedgerRow::partner_name),
+                                 text_column<FundLedgerRow>(
+                                     "结算方式", "",
+                                     [](const FundLedgerRow& row) {
+                                       return method_label(row.method);
+                                     }),
+                                 text_column<FundLedgerRow>("经办人", "",
+                                                            &FundLedgerRow::operator_name),
+                                 text_column<FundLedgerRow>("摘要", "", &FundLedgerRow::note),
+                                 // 期初行不显示收入/支出，保留空单元格。
+                                 ReportColumn<FundLedgerRow>{
+                                     .header = "收入（元）",
+                                     .cell =
+                                         [](const FundLedgerRow& row) {
+                                           return row.opening
+                                                      ? TableCell::text_of("")
+                                                      : TableCell::money_of(row.income_cents);
+                                         },
+                                 },
+                                 ReportColumn<FundLedgerRow>{
+                                     .header = "支出（元）",
+                                     .cell =
+                                         [](const FundLedgerRow& row) {
+                                           return row.opening
+                                                      ? TableCell::text_of("")
+                                                      : TableCell::money_of(row.expense_cents);
+                                         },
+                                 },
+                                 money_column<FundLedgerRow>("余额（元）", "",
+                                                            &FundLedgerRow::balance_cents),
+                             },
                          .file_stem = "fund-ledger",
                          // 沿用旧格式：不写「报表/筛选条件」抬头，只输出表头与数据行。
                          .bare = true,
-                         .to_table =
-                             [&direction_text](const FundLedgerRow& row) {
-                               return TableRow{
-                                   TableCell::text_of(row.settled_on),
-                                   TableCell::text_of(row.settle_no),
-                                   TableCell::text_of(direction_text(row)),
-                                   TableCell::text_of(row.partner_name),
-                                   TableCell::text_of(method_label(row.method)),
-                                   TableCell::text_of(row.operator_name),
-                                   TableCell::text_of(row.note),
-                                   row.opening ? TableCell::text_of("")
-                                               : TableCell::money_of(row.income_cents),
-                                   row.opening ? TableCell::text_of("")
-                                               : TableCell::money_of(row.expense_cents),
-                                   TableCell::money_of(row.balance_cents)};
-                             },
                      };
-                     if (send_report_table<FundLedgerRow>(req, res, table_of(view), rows,
-                                                          view.to_table)) {
+                     if (send_declared_table(req, res, view, rows)) {
                        return;
                      }
 
