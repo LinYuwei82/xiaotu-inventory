@@ -14,6 +14,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -46,9 +47,8 @@ void register_report_sales_summary_routes(httplib::Server& server, Services& ser
   register_report_route(server, kReportSalesSummaryRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const ReportFilter filter = parse_filter(req);
-                     const bool by_salesperson =
-                         req.has_param("dimension") &&
-                         req.get_param_value("dimension") == "salesperson";
+                     const ReportParams params(req);
+                     const bool by_salesperson = params.text("dimension") == "salesperson";
                      const auto rows = services.reports.sales_summary(
                          filter, by_salesperson ? "salesperson" : "customer");
                      std::int64_t total_orders = 0;

@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -26,15 +27,14 @@ void register_report_fund_ledger_routes(httplib::Server& server, Services& servi
   register_report_route(server, kReportFundLedgerRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      // account_id：数字为指定账户，0 为历史「未指定账户」，all 为全部账户。
+                     const ReportParams params(req);
                      std::int64_t account_id = 0;
-                     if (req.has_param("account_id")) {
-                       const std::string value = req.get_param_value("account_id");
+                     if (params.has("account_id")) {
+                       const std::string value = params.text("account_id");
                        account_id = value == "all" ? -1 : parse_id(value);
                      }
-                     const std::string from =
-                         req.has_param("from") ? req.get_param_value("from") : "";
-                     const std::string to =
-                         req.has_param("to") ? req.get_param_value("to") : "";
+                     const std::string from = params.text("from");
+                     const std::string to = params.text("to");
                      const auto rows = services.settlements.ledger(account_id, from, to);
                      const auto direction_text = [](const FundLedgerRow& row) -> std::string {
                        if (row.opening) return "期初";

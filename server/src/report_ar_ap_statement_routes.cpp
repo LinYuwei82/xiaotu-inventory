@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -88,15 +89,14 @@ const ReportRouteSpec kReportStatementRoute{"/api/reports/statement", "finance.r
 void register_report_statement_routes(httplib::Server& server, Services& services) {
   register_report_route(server, kReportStatementRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
-                     const std::string partner_key =
-                         req.has_param("partner_key") ? req.get_param_value("partner_key") : "";
+                     const ReportParams params(req);
+                     const std::string partner_key = params.text("partner_key");
                      if (partner_key.empty()) {
                        throw AppError("INVALID_INPUT", "请指定往来单位");
                      }
                      // 方向：显式参数优先；未传时按伙伴角色（P:）或台账方向推断，C:/T: 应收、S: 应付。
                      int direction = 1;
-                     const std::string direction_param =
-                         req.has_param("direction") ? req.get_param_value("direction") : "";
+                     const std::string direction_param = params.text("direction");
                      if (!direction_param.empty()) {
                        direction = direction_param == "-1" || direction_param == "AP" ? -1 : 1;
                      } else {
@@ -104,9 +104,8 @@ void register_report_statement_routes(httplib::Server& server, Services& service
                          direction = partner_key_direction(conn, partner_key);
                        });
                      }
-                     const std::string from =
-                         req.has_param("from") ? req.get_param_value("from") : "";
-                     const std::string to = req.has_param("to") ? req.get_param_value("to") : "";
+                     const std::string from = params.text("from");
+                     const std::string to = params.text("to");
                      const StatementResult result =
                          services.reports.partner_statement(partner_key, direction, from, to);
                      res.set_header(kArApScopeHeader, kArApScope);

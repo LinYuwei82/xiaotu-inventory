@@ -15,6 +15,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -49,8 +50,9 @@ void register_report_other_flow_routes(httplib::Server& server, Services& servic
   register_report_route(server, kReportOtherFlowRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      ReportFilter filter = parse_filter(req);
-                     if (req.has_param("biz_category")) {
-                       filter.biz_category = req.get_param_value("biz_category");
+                     const ReportParams params(req);
+                     if (params.has("biz_category")) {
+                       filter.biz_category = params.text("biz_category");
                      }
                      const auto rows = services.reports.other_flow_summary(filter);
                      const std::string scope = other_flow_scope(filter);

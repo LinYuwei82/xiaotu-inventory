@@ -49,15 +49,21 @@ ReportTable table_of(const ReportView<Row>& view) {
   };
 }
 
+template <typename Row, typename Mapper>
+nlohmann::json rows_json(const std::vector<Row>& rows, Mapper mapper) {
+  nlohmann::json list = nlohmann::json::array();
+  for (const Row& row : rows) {
+    list.push_back(mapper(row));
+  }
+  return list;
+}
+
 // 一次性取全量行的报表：导出命中时写 CSV/XLSX，否则写 JSON。
 template <typename Row>
 void respond_declared(const httplib::Request& req, httplib::Response& res,
                       const ReportView<Row>& view, const std::vector<Row>& rows) {
   if (send_report_table<Row>(req, res, table_of(view), rows, view.to_table)) return;
-  nlohmann::json list = nlohmann::json::array();
-  for (const Row& row : rows) {
-    list.push_back(view.to_json(row));
-  }
+  nlohmann::json list = rows_json(rows, view.to_json);
   if (view.to_totals) {
     json_ok(res, nlohmann::json{{"rows", std::move(list)}, {"totals", view.to_totals()}});
   } else {

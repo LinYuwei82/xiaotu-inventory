@@ -15,6 +15,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -42,14 +43,10 @@ const ReportRouteSpec kReportStockBalanceRoute{"/api/reports/stock-balance", "st
 void register_report_stock_balance_routes(httplib::Server& server, Services& services) {
   register_report_route(server, kReportStockBalanceRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
-                     const std::int64_t warehouse_id =
-                         req.has_param("warehouse_id")
-                             ? parse_id(req.get_param_value("warehouse_id"))
-                             : 0;
-                     const std::int64_t item_id =
-                         req.has_param("item_id") ? parse_id(req.get_param_value("item_id")) : 0;
-                     const bool hide_zero = req.has_param("hide_zero") &&
-                                            req.get_param_value("hide_zero") != "0";
+                     const ReportParams params(req);
+                     const std::int64_t warehouse_id = params.id("warehouse_id");
+                     const std::int64_t item_id = params.id("item_id");
+                     const bool hide_zero = params.flag("hide_zero");
                      const auto rows = services.stock.balances(warehouse_id, item_id, hide_zero);
                      // 数量跨单位不可加总，合计行只汇总金额并标注行数。
                      std::int64_t balance_amount = 0;

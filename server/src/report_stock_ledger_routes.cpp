@@ -15,6 +15,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -92,12 +93,12 @@ void register_report_stock_ledger_routes(httplib::Server& server, Services& serv
   register_report_route(server, kReportStockLedgerRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      ReportFilter filter = parse_filter(req);
-                     const std::string flow =
-                         req.has_param("flow") ? req.get_param_value("flow") : "";
+                     const ReportParams params(req);
+                     const std::string flow = params.text("flow");
                      if (flow == "in") filter.qty_direction = 1;
                      if (flow == "out") filter.qty_direction = -1;
-                     if (req.has_param("biz_category")) {
-                       filter.biz_category = req.get_param_value("biz_category");
+                     if (params.has("biz_category")) {
+                       filter.biz_category = params.text("biz_category");
                      }
                      const auto totals = services.reports.stock_ledger_totals(filter);
                      const auto settings = services.settings.load();

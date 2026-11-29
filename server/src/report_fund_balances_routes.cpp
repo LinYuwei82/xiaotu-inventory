@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -25,8 +26,8 @@ void register_report_fund_balances_routes(httplib::Server& server, Services& ser
   // 账户余额一览：期初 + 累计收入 − 累计支出。
   register_report_route(server, kReportFundBalancesRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
-                     const std::string as_of =
-                         req.has_param("as_of") ? req.get_param_value("as_of") : "";
+                     const ReportParams params(req);
+                     const std::string as_of = params.text("as_of");
                      const auto rows = services.settlements.account_balances(as_of);
                      const std::string scope =
                          "截至 " + (as_of.empty() ? std::string("今天") : as_of) +

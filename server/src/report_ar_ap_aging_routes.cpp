@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 namespace xiaotu {
@@ -41,14 +42,13 @@ const ReportRouteSpec kReportAgingRoute{"/api/reports/ar-ap-aging", "finance.rea
 void register_report_aging_routes(httplib::Server& server, Services& services) {
   register_report_route(server, kReportAgingRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
+                     const ReportParams params(req);
                      int direction = 0;
-                     if (req.has_param("direction")) {
-                       const std::string value = req.get_param_value("direction");
+                     if (params.has("direction")) {
+                       const std::string value = params.text("direction");
                        direction = value == "-1" || value == "AP" ? -1 : 1;
                      }
-                     const std::string as_of = req.has_param("as_of")
-                                                   ? req.get_param_value("as_of")
-                                                   : today_text();
+                     const std::string as_of = params.text("as_of", today_text());
                      const auto rows = services.reports.ar_ap_aging(direction, as_of);
                      // 合计行按当前截止日的全量分组求和。
                      std::int64_t aging_total = 0;

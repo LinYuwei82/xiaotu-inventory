@@ -12,6 +12,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
 #include "report_view.h"
 
 #include "report_purchase_scope.h"
@@ -76,8 +77,8 @@ void register_report_purchase_summary_routes(httplib::Server& server, Services& 
   register_report_route(server, kReportPurchaseSummaryRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const ReportFilter filter = parse_filter(req);
-                     const std::string by =
-                         req.has_param("by") ? req.get_param_value("by") : std::string("supplier");
+                     const ReportParams params(req);
+                     const std::string by = params.text("by", "supplier");
                      const bool by_item = by == "item";
                      const auto totals = services.reports.purchase_summary_totals(filter);
                      const std::string scope = purchase_scope(filter) + "；维度 " +

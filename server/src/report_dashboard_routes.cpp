@@ -14,6 +14,8 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_params.h"
+#include "report_view.h"
 
 namespace xiaotu {
 
@@ -23,17 +25,16 @@ void register_report_dashboard_routes(httplib::Server& server, Services& service
   register_report_route(server, kReportDashboardRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      EditionPolicy::instance().require("report.dashboard");
-                     const std::string today = req.has_param("today")
-                                                   ? req.get_param_value("today")
-                                                   : today_text();
+                     const report_common::ReportParams params(req);
+                     const std::string today = params.text("today", today_text());
                      const auto result = services.reports.dashboard(today);
-                     nlohmann::json debtors = nlohmann::json::array();
-                     for (const auto& debtor : result.top_debtors) {
-                       debtors.push_back(nlohmann::json{{"partner_id", debtor.partner_id},
-                                                        {"name", debtor.name},
-                                                        {"outstanding_cents",
-                                                         debtor.outstanding_cents}});
-                     }
+                     const nlohmann::json debtors = report_common::rows_json(
+                         result.top_debtors, [](const auto& debtor) {
+                           return nlohmann::json{{"partner_id", debtor.partner_id},
+                                                 {"name", debtor.name},
+                                                 {"outstanding_cents",
+                                                  debtor.outstanding_cents}};
+                         });
                      json_ok(res, nlohmann::json{
                                      {"as_of", result.today},
                                      {"month_start", result.month_start},
