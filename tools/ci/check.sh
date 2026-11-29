@@ -68,6 +68,17 @@ print_ccache_stats() {
 
 print_toolchain
 
+# 前端纯逻辑测试必须真跑：缺 node 时直接失败，避免 CI/本地静默跳过。
+echo "==> 前端纯逻辑测试（node）"
+if ! command -v node >/dev/null 2>&1; then
+  echo "未找到 node，update_web_normalize / web_core_format 无法运行。" >&2
+  echo "请安装 Node.js 并确保 node 在 PATH 中。" >&2
+  exit 1
+fi
+echo "    node: $(node --version)（$(command -v node)）"
+node "$ROOT/tests/update_web_normalize_test.mjs"
+node --test "$ROOT/tests/web_core_format_test.mjs"
+
 # 构建号：发布/出包路径必须显式给号。CI 未注入时按 UTC 时间生成一个，
 # 既保证每次构建都有明确构建号，也避免本地验证被迫手编。
 BUILD_NUMBER="${XIAOTU_BUILD:-$(date -u +%Y%m%d%H%M)}"

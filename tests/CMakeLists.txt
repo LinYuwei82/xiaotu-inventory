@@ -111,7 +111,9 @@ target_link_libraries(xiaotu_update_engine_smoke PRIVATE xiaotu_core Threads::Th
 add_test(NAME update_engine_smoke COMMAND xiaotu_update_engine_smoke)
 
 # 前端纯逻辑回归：金额/数量定点换算、更新状态归一与 pages.json 路由快照。
-# 无 node 环境时自动跳过并在配置阶段说明。
+# 缺 node 时默认配置失败，避免 CI/本地静默跳过；确需在无 node 的环境只做编译验证，
+# 显式传 -DXIAOTU_SKIP_WEB_TESTS=ON，配置阶段会打印醒目警告。
+option(XIAOTU_SKIP_WEB_TESTS "跳过前端纯逻辑测试（需显式声明）" OFF)
 find_program(XIAOTU_NODE NAMES node node.exe)
 if(XIAOTU_NODE)
   add_test(NAME update_web_normalize
@@ -119,8 +121,14 @@ if(XIAOTU_NODE)
   add_test(NAME web_core_format
            COMMAND "${XIAOTU_NODE}" --test
                    "${CMAKE_CURRENT_SOURCE_DIR}/web_core_format_test.mjs")
+elseif(XIAOTU_SKIP_WEB_TESTS)
+  message(WARNING
+    "已显式跳过前端纯逻辑测试 update_web_normalize / web_core_format：未找到 node。"
+    "该跳过只应用于无 node 的编译验证环境。")
 else()
-  message(STATUS "未找到 node，跳过前端纯逻辑测试 update_web_normalize / web_core_format")
+  message(FATAL_ERROR
+    "未找到 node，前端纯逻辑测试 update_web_normalize / web_core_format 无法运行。\n"
+    "请安装 Node.js 并确保 node 在 PATH 中；确需跳过请显式传 -DXIAOTU_SKIP_WEB_TESTS=ON。")
 endif()
 
 add_executable(xiaotu_update_service_smoke

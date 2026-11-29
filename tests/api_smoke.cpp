@@ -210,6 +210,24 @@ void run_server_mode(const std::filesystem::path& dir) {
         check(caps.value("api_version", 0) == health_body.value("api_version", 0),
               "能力文件与 health 的 API 版本应一致");
       }
+      // 静态资源缓存协商：必须带强 ETag；命中 If-None-Match 时只回 304，不重传整包。
+      const std::string etag = caps_js->get_header_value("ETag");
+      check(!etag.empty(), "静态资源应返回 ETag");
+      check(caps_js->get_header_value("Cache-Control") == "no-cache",
+            "静态资源应声明 Cache-Control: no-cache");
+      if (!etag.empty()) {
+        httplib::Client conditional("127.0.0.1", port);
+        conditional.set_default_headers({{"If-None-Match", etag}});
+        const auto cached = conditional.Get("/gen/edition_caps.js");
+        check(cached && cached->status == 304, "命中 If-None-Match 应返回 304");
+        check(cached && cached->body.empty(), "304 响应不应携带正文");
+
+        httplib::Client stale("127.0.0.1", port);
+        stale.set_default_headers({{"If-None-Match", "\"stale\""}});
+        const auto reloaded = stale.Get("/gen/edition_caps.js");
+        check(reloaded && reloaded->status == 200 && !reloaded->body.empty(),
+              "ETag 不匹配时应返回 200 与完整正文");
+      }
     }
   }
   {
