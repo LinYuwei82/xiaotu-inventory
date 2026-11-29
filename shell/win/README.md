@@ -36,6 +36,12 @@ cmake --build shell\win\build
 
 SDK 与构建目录都在 `.cache\`、`build\` 下，已被本目录的 `.gitignore` 排除。
 
+`fetch-webview2.ps1` 对内置版本（当前 `1.0.4314.35`）下载后做 SHA256 校验；换版本时
+用 `-Sha256 <hex>` 显式固定校验值，否则脚本只告警不校验。若 OpenSSL 3.x 不在 CMake
+默认搜索路径（例如自编译装在 `D:\openssl`），configure 时加
+`-DOPENSSL_ROOT_DIR=<安装根目录>`；构建会把 `bin\libcrypto-*.dll`、`bin\libssl-*.dll`
+拷到壳旁边。
+
 ## 运行
 
 ```powershell
@@ -46,6 +52,10 @@ Copy-Item build\windows\shell\win\xiaotu-shell.exe dist\xiaotu-inventory-1.0.3-w
 
 - 数据目录：服务端默认位置 `%LOCALAPPDATA%\com.simem.xiaotu`
 - WebView2 用户数据：`%LOCALAPPDATA%\com.simem.xiaotu\webview2`
+- 启动日志：`%LOCALAPPDATA%\com.simem.xiaotu\shell-boot.log`。每次启动先写一行头
+  （本地时间 / `version` / `build` / `pid`），随后追加 `<毫秒>ms <阶段>`；文件超过
+  256 KB 时轮转为 `shell-boot.log.1`（只留上一份）。服务端退出码、启动超时、
+  `launch_server` 失败都会落一行，排错时先看这里。
 - 若同目录没有 `xiaotu-server.exe`、服务端迟迟没给出访问地址、或未安装 WebView2
   Runtime，壳会弹出明确的错误提示（含服务端最后的输出），不会白屏
 
@@ -102,7 +112,7 @@ $env:XIAOTU_SHELL_STARTUP_TIMEOUT = '60'; .\xiaotu-shell.exe
 
 ## 自动更新桥（`updater_win`）
 
-`updater_win.cpp` / `updater_win.h` 是 `core/update_engine` 的平台端口（重构方案见 [docs/更新模块拆分重构方案.md](../../docs/更新模块拆分重构方案.md) §5）：状态机、清单判定与进度聚合都在引擎侧，壳只提供 WinHTTP / BCrypt / ShellExecute 与旧文件迁移，**零新增第三方依赖**：
+`updater_win.cpp` / `updater_win.h` 是 `core/update_engine` 的平台端口（重构方案见 [docs/更新模块拆分重构方案.md](../../docs/更新模块拆分重构方案.md) §5）：状态机、清单判定与进度聚合都在引擎侧，壳只提供 WinHTTP / BCrypt / ShellExecute 与旧文件迁移，**零新增第三方依赖**。版本比较（`version` 优先、同版本比 `build`）、通道/灰度/强制更新判定只在 `core/update` 纯函数里实现；`updater_win.cpp` 只做平台 IO 与引擎状态/返回码映射，不重复判定，避免两端语义漂移。
 
 | 环节 | 实现 |
 | --- | --- |

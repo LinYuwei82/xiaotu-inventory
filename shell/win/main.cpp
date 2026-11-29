@@ -1290,11 +1290,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       return 0;
     }
 
-    case kMsgServerExited:
+    case kMsgServerExited: {
+      // 无论是否已导航都记退出码：已导航后服务端崩溃同样需要排错线索。
+      DWORD code = 0;
+      if (g_app.child) GetExitCodeProcess(g_app.child, &code);
+      std::wstring stage = L"server已退出 退出码=" + std::to_wstring(code);
+      boot_log(stage.c_str());
       if (!g_app.navigated) {
         KillTimer(hwnd, kTimerStartup);
-        DWORD code = 0;
-        if (g_app.child) GetExitCodeProcess(g_app.child, &code);
         std::wstring text = L"服务端未能启动（退出码 " + std::to_wstring(code) +
                             L"），没有给出访问地址。\n\n"
                             L"常见原因：数据目录不可写、数据库被其他实例占用、"
@@ -1303,10 +1306,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         DestroyWindow(hwnd);
       }
       return 0;
+    }
 
     case WM_TIMER:
       if (wparam == kTimerStartup && !g_app.navigated) {
         KillTimer(hwnd, kTimerStartup);
+        boot_log(L"启动超时");
         show_error(L"等待服务端启动超时（" + std::to_wstring(g_startup_timeout_ms / 1000) +
                    L" 秒）。\n\n可用 --startup-timeout <秒> 或环境变量 "
                    L"XIAOTU_SHELL_STARTUP_TIMEOUT 调整等待上限。\n\n最后输出：\n" +
@@ -1457,6 +1462,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
   std::wstring error;
   if (!launch_server(&error)) {
+    boot_log(L"server启动失败");
     show_error(error);
     DestroyWindow(g_app.hwnd);
     CoUninitialize();

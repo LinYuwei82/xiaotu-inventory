@@ -12,14 +12,27 @@
 
 .EXAMPLE
   .\shell\win\fetch-webview2.ps1 -Version 1.0.4314.35 -Force
+
+.EXAMPLE
+  .\shell\win\fetch-webview2.ps1 -Sha256 <hex>    # 非内置版本时自行固定校验值
 #>
 [CmdletBinding()]
 param(
   [string]$Version = '1.0.4314.35',
+  # 为空时：版本等于内置版本则用内置 SHA256，否则跳过校验并告警。
+  [string]$Sha256,
   [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 内置版本与 nupkg 的 SHA256（2026-11-29 从 api.nuget.org 下载后实测）。
+# 换版本时把这两行一起更新，默认校验才会生效。
+$PinnedVersion = '1.0.4314.35'
+$PinnedSha256 = '90778DEB1B77E36292828B4B5833C9255C27533F40E0DDD55891AE718944EDC4'
+if (-not $PSBoundParameters.ContainsKey('Sha256')) {
+  $Sha256 = if ($Version -eq $PinnedVersion) { $PinnedSha256 } else { '' }
+}
 
 $cacheRoot = Join-Path $PSScriptRoot '.cache'
 $dest = Join-Path $cacheRoot 'webview2'
@@ -60,6 +73,18 @@ try {
 }
 
 if (-not (Test-Path -LiteralPath $nupkg)) { throw "下载后未找到 $nupkg" }
+
+# 依赖可复现：固定版本还不够，必须校验包内容没被代理/镜像替换。
+if ($Sha256) {
+  $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $nupkg).Hash
+  if ($actual -ne $Sha256.ToUpperInvariant()) {
+    Remove-Item -LiteralPath $nupkg -Force -ErrorAction SilentlyContinue
+    throw "WebView2 SDK $Version 的 SHA256 不匹配：期望 $($Sha256.ToUpperInvariant())，实际 $actual。已删除下载文件，请核对 -Version / -Sha256 或网络是否被替换。"
+  }
+  Write-Host "SHA256 校验通过：$actual"
+} else {
+  Write-Warning "未校验 WebView2 SDK $Version 的 SHA256（非内置版本）；建议用 -Sha256 固定校验值。"
+}
 
 if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $extract | Out-Null
