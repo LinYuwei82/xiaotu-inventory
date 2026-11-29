@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_view.h"
 
 namespace xiaotu {
 namespace {
@@ -109,98 +110,63 @@ void register_report_statement_routes(httplib::Server& server, Services& service
                      const StatementResult result =
                          services.reports.partner_statement(partner_key, direction, from, to);
                      res.set_header(kArApScopeHeader, kArApScope);
-                     if (csv_requested(req)) {
-                       const std::string period = from.empty() && to.empty()
-                                                      ? "全部期间"
-                                                      : (from.empty() ? std::string("起始不限") : from) +
-                                                            " 至 " +
-                                                            (to.empty() ? std::string("截止不限") : to);
-                       const std::string partner =
-                           (result.partner_name.empty() ? std::string("未命名")
-                                                        : result.partner_name) +
-                           "（" + result.partner_key + "）";
-                       std::string csv;
-                       csv_preamble(csv, "对账单",
-                                    std::string("往来单位 ") + partner + "；方向 " +
-                                        (direction == -1 ? "应付" : "应收") + "；期间 " + period +
-                                        "；仅统计 v7 迁移后审核的单据，已反审核单据不计入；"
-                                        "撤销收付款按撤销当天入账，标注原单并单列净额");
-                       csv_row(csv, {"日期", "类型", "单号", "摘要", "增加（元）", "减少（元）",
-                                     "余额（元）"});
-                       csv_row(csv, {"期初余额", "", "", "", "", "",
-                                     yuan(result.opening_cents)});
-                       for (const auto& line : result.lines) {
-                         csv_row(csv, {line.date, statement_kind_label(result, line),
-                                       line.doc_no, statement_summary(result, line),
-                                       yuan(line.increase_cents), yuan(line.decrease_cents),
-                                       yuan(line.balance_cents)});
-                       }
-                       csv_row(csv, {"本期合计", "", "", "", yuan(result.increase_cents),
-                                     yuan(result.decrease_cents), yuan(result.closing_cents)});
-                       csv_row(csv, {"其中：撤销收付款", "",
-                                     std::to_string(result.reverse_count) + " 笔", "",
-                                     yuan(result.reverse_cents), "", ""});
-                       csv_row(csv, {"期间核销净额", "", "",
-                                     (direction == -1 ? "付款" : "收款") + std::string(" − 撤销回冲"),
-                                     "", yuan(result.settle_net_cents), ""});
-                       send_csv(res,
-                                std::string("statement-") + (direction == -1 ? "ap" : "ar") + "-" +
-                                    date_stamp() + ".csv",
-                                csv);
-                       return;
-                     }
-                     if (xlsx_requested(req)) {
-                       const std::string period = from.empty() && to.empty()
-                                                      ? "全部期间"
-                                                      : (from.empty() ? std::string("起始不限") : from) +
-                                                            " 至 " +
-                                                            (to.empty() ? std::string("截止不限") : to);
-                       const std::string partner =
-                           (result.partner_name.empty() ? std::string("未命名")
-                                                        : result.partner_name) +
-                           "（" + result.partner_key + "）";
-                       XlsxSheet sheet("对账单");
-                       xlsx_preamble(sheet, "对账单",
-                                     std::string("往来单位 ") + partner + "；方向 " +
-                                         (direction == -1 ? "应付" : "应收") + "；期间 " + period +
-                                         "；仅统计 v7 迁移后审核的单据，已反审核单据不计入；"
-                                         "撤销收付款按撤销当天入账，标注原单并单列净额");
-                       sheet.add_header_row({"日期", "类型", "单号", "摘要", "增加（元）",
-                                             "减少（元）", "余额（元）"});
-                       sheet.add_row({XlsxCell::text("期初余额"), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::money(result.opening_cents)});
-                       for (const auto& line : result.lines) {
-                         sheet.add_row({XlsxCell::text(line.date),
-                                        XlsxCell::text(statement_kind_label(result, line)),
-                                        XlsxCell::text(line.doc_no),
-                                        XlsxCell::text(statement_summary(result, line)),
-                                        XlsxCell::money(line.increase_cents),
-                                        XlsxCell::money(line.decrease_cents),
-                                        XlsxCell::money(line.balance_cents)});
-                       }
-                       sheet.add_row({XlsxCell::text("本期合计"), XlsxCell::text(""),
-                                      XlsxCell::text(""), XlsxCell::text(""),
-                                      XlsxCell::money(result.increase_cents),
-                                      XlsxCell::money(result.decrease_cents),
-                                      XlsxCell::money(result.closing_cents)});
-                       sheet.add_row({XlsxCell::text("其中：撤销收付款"), XlsxCell::text(""),
-                                      XlsxCell::text(std::to_string(result.reverse_count) + " 笔"),
-                                      XlsxCell::text(""),
-                                      XlsxCell::money(result.reverse_cents),
-                                      XlsxCell::text(""), XlsxCell::text("")});
-                       sheet.add_row({XlsxCell::text("期间核销净额"), XlsxCell::text(""),
-                                      XlsxCell::text(""),
-                                      XlsxCell::text((direction == -1 ? "付款" : "收款") +
-                                                     std::string(" − 撤销回冲")),
-                                      XlsxCell::text(""),
-                                      XlsxCell::money(result.settle_net_cents),
-                                      XlsxCell::text("")});
-                       send_xlsx(res,
-                                 std::string("statement-") + (direction == -1 ? "ap" : "ar") + "-" +
-                                     date_stamp() + ".xlsx",
-                                 sheet.build());
+                     const std::string period =
+                         from.empty() && to.empty()
+                             ? "全部期间"
+                             : (from.empty() ? std::string("起始不限") : from) + " 至 " +
+                                   (to.empty() ? std::string("截止不限") : to);
+                     const std::string partner =
+                         (result.partner_name.empty() ? std::string("未命名")
+                                                      : result.partner_name) +
+                         "（" + result.partner_key + "）";
+                     const ReportView<StatementLine> view{
+                         .title = "对账单",
+                         .scope = std::string("往来单位 ") + partner + "；方向 " +
+                                  (direction == -1 ? "应付" : "应收") + "；期间 " + period +
+                                  "；仅统计 v7 迁移后审核的单据，已反审核单据不计入；"
+                                  "撤销收付款按撤销当天入账，标注原单并单列净额",
+                         .header = {"日期", "类型", "单号", "摘要", "增加（元）", "减少（元）",
+                                    "余额（元）"},
+                         .total = {TableCell::text_of("本期合计"), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::money_of(result.increase_cents),
+                                   TableCell::money_of(result.decrease_cents),
+                                   TableCell::money_of(result.closing_cents)},
+                         .file_stem = direction == -1 ? "statement-ap" : "statement-ar",
+                         .prefix = {TableRow{TableCell::text_of("期初余额"),
+                                             TableCell::text_of(""), TableCell::text_of(""),
+                                             TableCell::text_of(""), TableCell::text_of(""),
+                                             TableCell::text_of(""),
+                                             TableCell::money_of(result.opening_cents)}},
+                         .footer = {TableRow{TableCell::text_of("其中：撤销收付款"),
+                                             TableCell::text_of(""),
+                                             TableCell::text_of(std::to_string(
+                                                                    result.reverse_count) +
+                                                                " 笔"),
+                                             TableCell::text_of(""),
+                                             TableCell::money_of(result.reverse_cents),
+                                             TableCell::text_of(""), TableCell::text_of("")},
+                                    TableRow{TableCell::text_of("期间核销净额"),
+                                             TableCell::text_of(""), TableCell::text_of(""),
+                                             TableCell::text_of((direction == -1 ? "付款" : "收款") +
+                                                                std::string(" − 撤销回冲")),
+                                             TableCell::text_of(""),
+                                             TableCell::money_of(result.settle_net_cents),
+                                             TableCell::text_of("")}},
+                         .to_table =
+                             [&result](const StatementLine& line) {
+                               return TableRow{
+                                   TableCell::text_of(line.date),
+                                   TableCell::text_of(statement_kind_label(result, line)),
+                                   TableCell::text_of(line.doc_no),
+                                   TableCell::text_of(statement_summary(result, line)),
+                                   TableCell::money_of(line.increase_cents),
+                                   TableCell::money_of(line.decrease_cents),
+                                   TableCell::money_of(line.balance_cents)};
+                             },
+                     };
+                     if (send_report_table<StatementLine>(req, res, table_of(view), result.lines,
+                                                          view.to_table)) {
                        return;
                      }
                      nlohmann::json body = statement_to_json(result);

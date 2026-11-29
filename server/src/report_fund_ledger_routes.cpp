@@ -13,6 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
+#include "report_view.h"
 
 namespace xiaotu {
 
@@ -34,8 +35,6 @@ void register_report_fund_ledger_routes(httplib::Server& server, Services& servi
                          req.has_param("from") ? req.get_param_value("from") : "";
                      const std::string to =
                          req.has_param("to") ? req.get_param_value("to") : "";
-                     const std::string format =
-                         req.has_param("format") ? req.get_param_value("format") : "json";
                      const auto rows = services.settlements.ledger(account_id, from, to);
                      const auto direction_text = [](const FundLedgerRow& row) -> std::string {
                        if (row.opening) return "期初";
@@ -45,42 +44,33 @@ void register_report_fund_ledger_routes(httplib::Server& server, Services& servi
                        return reversed ? "撤销付款" : "付款";
                      };
 
-                     if (format == "csv") {
-                       std::string csv = "\xEF\xBB\xBF";
-                       csv_row(csv, {"日期", "单号", "类型", "往来单位", "结算方式", "经办人",
-                                     "摘要", "收入（元）", "支出（元）", "余额（元）"});
-                       for (const auto& row : rows) {
-                         csv_row(csv, {row.settled_on, row.settle_no, direction_text(row),
-                                       row.partner_name, method_label(row.method),
-                                       row.operator_name, row.note,
-                                       row.opening ? std::string{}
-                                                   : yuan(row.income_cents),
-                                       row.opening ? std::string{}
-                                                   : yuan(row.expense_cents),
-                                       yuan(row.balance_cents)});
-                       }
-                       send_csv(res, "fund-ledger-" + date_stamp() + ".csv", csv);
-                       return;
-                     }
-
-                     if (format == "xlsx") {
-                       XlsxSheet sheet("资金流水");
-                       sheet.add_header_row({"日期", "单号", "类型", "往来单位", "结算方式", "经办人",
-                                             "摘要", "收入（元）", "支出（元）", "余额（元）"});
-                       for (const auto& row : rows) {
-                         sheet.add_row(
-                             {XlsxCell::text(row.settled_on),
-                              XlsxCell::text(row.settle_no),
-                              XlsxCell::text(direction_text(row)),
-                              XlsxCell::text(row.partner_name),
-                              XlsxCell::text(method_label(row.method)),
-                              XlsxCell::text(row.operator_name),
-                              XlsxCell::text(row.note),
-                              row.opening ? XlsxCell::text("") : XlsxCell::money(row.income_cents),
-                              row.opening ? XlsxCell::text("") : XlsxCell::money(row.expense_cents),
-                              XlsxCell::money(row.balance_cents)});
-                       }
-                       send_xlsx(res, "fund-ledger-" + date_stamp() + ".xlsx", sheet.build());
+                     const ReportView<FundLedgerRow> view{
+                         .title = "资金流水",
+                         .scope = "",
+                         .header = {"日期", "单号", "类型", "往来单位", "结算方式", "经办人",
+                                    "摘要", "收入（元）", "支出（元）", "余额（元）"},
+                         .file_stem = "fund-ledger",
+                         // 沿用旧格式：不写「报表/筛选条件」抬头，只输出表头与数据行。
+                         .bare = true,
+                         .to_table =
+                             [&direction_text](const FundLedgerRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.settled_on),
+                                   TableCell::text_of(row.settle_no),
+                                   TableCell::text_of(direction_text(row)),
+                                   TableCell::text_of(row.partner_name),
+                                   TableCell::text_of(method_label(row.method)),
+                                   TableCell::text_of(row.operator_name),
+                                   TableCell::text_of(row.note),
+                                   row.opening ? TableCell::text_of("")
+                                               : TableCell::money_of(row.income_cents),
+                                   row.opening ? TableCell::text_of("")
+                                               : TableCell::money_of(row.expense_cents),
+                                   TableCell::money_of(row.balance_cents)};
+                             },
+                     };
+                     if (send_report_table<FundLedgerRow>(req, res, table_of(view), rows,
+                                                          view.to_table)) {
                        return;
                      }
 

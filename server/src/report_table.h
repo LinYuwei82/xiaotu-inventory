@@ -81,6 +81,11 @@ struct ReportTable {
   std::vector<std::string> header;
   TableRow total;
   std::string file_stem;
+  // prefix 在表头之后、数据之前（如期初余额）；footer 在合计之后（如撤销/核销附注）。
+  std::vector<TableRow> prefix;
+  std::vector<TableRow> footer;
+  // bare：不输出「报表/筛选条件/导出时间/金额说明」抬头，供自定义格式导出复用。
+  bool bare = false;
 };
 
 inline std::vector<std::string> csv_cells(const TableRow& row) {
@@ -114,26 +119,42 @@ bool send_report_table(const httplib::Request& req, httplib::Response& res,
   auto lease = ensure_report_export_lease();
   if (want_csv) {
     std::string csv;
-    csv_preamble(csv, table.title, table.scope);
+    if (!table.bare) {
+      csv_preamble(csv, table.title, table.scope);
+    }
     csv_row(csv, table.header);
+    for (const TableRow& row : table.prefix) {
+      csv_row(csv, csv_cells(row));
+    }
     for (const Row& row : rows) {
       csv_row(csv, csv_cells(map_row(row)));
     }
     if (!table.total.empty()) {
       csv_row(csv, csv_cells(table.total));
     }
+    for (const TableRow& row : table.footer) {
+      csv_row(csv, csv_cells(row));
+    }
     send_csv(res, table.file_stem + "-" + date_stamp() + ".csv", csv, lease);
     return true;
   }
   if (want_xlsx) {
     XlsxSheet sheet(table.title);
-    xlsx_preamble(sheet, table.title, table.scope);
+    if (!table.bare) {
+      xlsx_preamble(sheet, table.title, table.scope);
+    }
     sheet.add_header_row(table.header);
+    for (const TableRow& row : table.prefix) {
+      sheet.add_row(xlsx_cells(row));
+    }
     for (const Row& row : rows) {
       sheet.add_row(xlsx_cells(map_row(row)));
     }
     if (!table.total.empty()) {
       sheet.add_row(xlsx_cells(table.total));
+    }
+    for (const TableRow& row : table.footer) {
+      sheet.add_row(xlsx_cells(row));
     }
     send_xlsx(res, table.file_stem + "-" + date_stamp() + ".xlsx", sheet.build(), lease);
     return true;
@@ -174,29 +195,48 @@ bool send_report_table_stream(
     send_csv_stream(
         res, table.file_stem + "-" + date_stamp() + ".csv",
         [table, produce, map_row](httplib::DataSink& sink, CsvStream& out) {
-          std::string preamble;
-          csv_preamble(preamble, table.title, table.scope);
-          if (!out.raw(sink, preamble)) return false;
+          if (!table.bare) {
+            std::string preamble;
+            csv_preamble(preamble, table.title, table.scope);
+            if (!out.raw(sink, preamble)) return false;
+          }
           if (!out.row(sink, table.header)) return false;
+          for (const TableRow& row : table.prefix) {
+            if (!out.row(sink, csv_cells(row))) return false;
+          }
           const bool streamed = produce([&](const Row& row) {
             return out.row(sink, csv_cells(map_row(row)));
           });
           if (!streamed) return false;
-          return table.total.empty() || out.row(sink, csv_cells(table.total));
+          if (!table.total.empty() && !out.row(sink, csv_cells(table.total))) return false;
+          for (const TableRow& row : table.footer) {
+            if (!out.row(sink, csv_cells(row))) return false;
+          }
+          return true;
         },
         lease);
     return true;
   }
   if (want_xlsx) {
     XlsxStreamWriter sheet(table.title);
-    xlsx_preamble(sheet, table.title, table.scope);
+    if (!table.bare) {
+      xlsx_preamble(sheet, table.title, table.scope);
+    }
     sheet.add_header_row(table.header);
+    for (const TableRow& row : table.prefix) {
+      sheet.add_row(xlsx_cells(row));
+    }
     const bool streamed = produce([&](const Row& row) {
       sheet.add_row(xlsx_cells(map_row(row)));
       return sheet.ok();
     });
     if (streamed && !table.total.empty()) {
       sheet.add_row(xlsx_cells(table.total));
+    }
+    if (streamed) {
+      for (const TableRow& row : table.footer) {
+        sheet.add_row(xlsx_cells(row));
+      }
     }
     const std::string path = sheet.finish();
     if (path.empty()) {

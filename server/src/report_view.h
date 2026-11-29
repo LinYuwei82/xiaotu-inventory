@@ -24,6 +24,11 @@ struct ReportView {
   std::vector<std::string> header;
   TableRow total;
   std::string file_stem;
+  // 表头之后、数据之前的特殊行（如期初余额），以及合计之后的附注行。
+  std::vector<TableRow> prefix;
+  std::vector<TableRow> footer;
+  // bare 为 true 时导出不写抬头，用于沿用自定义格式的旧报表。
+  bool bare = false;
   std::function<TableRow(const Row&)> to_table;
   std::function<nlohmann::json(const Row&)> to_json;
   // JSON 响应体为 {"rows": [...], "totals": {...}} 时提供；为空则直接返回行数组。
@@ -38,6 +43,9 @@ ReportTable table_of(const ReportView<Row>& view) {
       .header = view.header,
       .total = view.total,
       .file_stem = view.file_stem,
+      .prefix = view.prefix,
+      .footer = view.footer,
+      .bare = view.bare,
   };
 }
 
