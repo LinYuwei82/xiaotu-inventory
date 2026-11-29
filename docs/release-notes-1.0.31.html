@@ -1,0 +1,54 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}h1{border-bottom:2px solid #eee;padding-bottom:8px}h2{margin-top:1.5em;color:#111}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}th{background:#f6f8fa}code{background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:.9em}pre{background:#f6f8fa;padding:12px 16px;border-radius:6px;overflow-x:auto}pre code{background:none;padding:0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:0 16px;color:#666}</style></head><body><h2>小兔进销存 1.0.31</h2>
+<h3>本次更新（维护性发布）</h3>
+<ul>
+<li>本次为<strong>维护性发布</strong>：业务功能与 1.0.30 保持一致，未包含功能性改动。</li>
+<li>重新构建并同步发布 Windows 与 macOS 安装包，构建号更新为 <code>27</code>。</li>
+<li>用于刷新分发产物与在线更新清单，并复核两平台打包、签名与更新链路。</li>
+</ul>
+<h3>构建与分发</h3>
+<ul>
+<li>Windows 与 macOS 同步更新到 1.0.31，构建号 <code>27</code>；功能、界面与数据口径与 1.0.30 相同。</li>
+</ul>
+<h3>下载</h3>
+<table>
+<thead>
+<tr>
+<th>平台</th>
+<th>文件</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.31-win64-setup.exe</code></td>
+<td>Inno Setup 安装包</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.31-win64-portable.zip</code></td>
+<td>绿色版</td>
+</tr>
+<tr>
+<td>macOS</td>
+<td><code>xiaotu-1.0.31-macos-arm64.dmg</code></td>
+<td>Apple Silicon，已签名并公证</td>
+</tr>
+</tbody>
+</table>
+<h3>校验</h3>
+<pre><code class="language-bash"># SHA256 见线上清单 platforms.windows.artifacts.setup.sha256 / portable.sha256
+# https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json
+</code></pre>
+<h3>升级说明</h3>
+<ul>
+<li>1.0.30 及更早的 Windows 用户，可在应用内「检查更新」→「安装更新」完成升级；升级前请先备份。</li>
+<li>macOS 用户可在应用内「检查更新」获取 1.0.31；也可直接下载上方 dmg 覆盖安装。</li>
+<li>Windows 安装包尚未启用 Authenticode 签名，首次运行仍可能出现 SmartScreen 提示，选择「更多信息 → 仍要运行」即可。</li>
+</ul>
+<h3>系统要求</h3>
+<ul>
+<li>macOS 13 及以上（Apple Silicon）</li>
+<li>Windows 10/11 64 位；桌面窗口需要 WebView2 Runtime（安装包可自动安装）</li>
+</ul>
+</body></html>
