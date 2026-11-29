@@ -5,7 +5,10 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = "C:\src\xiaotu-inventory",
+    # 默认取脚本所在目录的上两级（tools\win → 仓库根）；换机器/换目录不用改脚本，
+    # 需要指向别处的仓库时仍可用 -Repo 显式覆盖。
+    # 注意：PowerShell 5.1 在 param 默认值里读不到 $PSScriptRoot，实际赋值在脚本正文开头。
+    [string]$Repo = "",
     [string]$Installer = "",
     [string]$ExpectedVersion = "0.9.0",
     [string]$DataDir = (Join-Path $env:LOCALAPPDATA "com.simem.xiaotu"),
@@ -23,6 +26,12 @@ $script:Results = New-Object System.Collections.ArrayList
 $script:HasFail = $false
 $script:TempDirs = New-Object System.Collections.ArrayList
 $script:Csrf = ""
+
+# 自动化默认：脚本在 <repo>\tools\win\ 下，上两级即仓库根。
+# 放在正文而不是 param 默认值里：PowerShell 5.1 绑参阶段 $PSScriptRoot 还是空串。
+if (-not $Repo) {
+    $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+}
 
 function Write-Result([string]$Name, [string]$Status, [string]$Detail) {
     $line = "[{0}] {1} - {2}" -f $Status, $Name, $Detail
