@@ -12,7 +12,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 #include "report_purchase_scope.h"
 
@@ -59,47 +59,48 @@ void register_report_purchase_detail_routes(httplib::Server& server, Services& s
                      const auto totals = services.reports.purchase_detail_totals(filter);
                      const std::string base_scope =
                          purchase_scope(filter) + "；共 " + std::to_string(totals.rows) + " 行";
-                     if (csv_requested(req) || xlsx_requested(req)) {
-                       // 导出不分页、不截断：边查边写，内存占用与总行数无关。
-                       ReportFilter export_filter = filter;
-                       export_filter.limit = 0;
-                       export_filter.offset = 0;
-                       const ReportTable table{
-                           .title = "采购明细",
-                           .scope = base_scope + "；全部导出",
-                           .header = {"日期", "单号", "类型", "供应商", "商品编码",
-                                      "商品名称", "规格", "单位", "仓库", "数量",
-                                      "单价（元）", "金额（元）"},
-                           .total = {TableCell::text_of("合计"),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(qty_text(totals.qty)),
-                                     TableCell::text_of(""),
-                                     TableCell::money_of(totals.amount_cents)},
-                           .file_stem = "purchase-detail"};
-                       send_report_table_stream<PurchaseDetailRow>(
-                           req, res, table,
-                           [&services, export_filter](
-                               const std::function<bool(const PurchaseDetailRow&)>& emit) {
-                             return services.reports.stream_purchase_detail(export_filter, emit);
-                           },
-                           [](const PurchaseDetailRow& row) {
-                             return TableRow{
-                                 TableCell::text_of(row.date),
-                                 TableCell::text_of(row.doc_no),
-                                 TableCell::text_of(row.kind),
-                                 TableCell::text_of(row.supplier),
-                                 TableCell::text_of(row.item_code),
-                                 TableCell::text_of(row.item_name),
-                                 TableCell::text_of(row.spec),
-                                 TableCell::text_of(row.unit),
-                                 TableCell::text_of(row.warehouse_name),
-                                 TableCell::text_of(qty_text(row.qty)),
-                                 TableCell::money_of(row.price_cents),
-                                 TableCell::money_of(row.amount_cents)};
-                           });
+                     // 导出不分页、不截断：边查边写，内存占用与总行数无关。
+                     ReportFilter export_filter = filter;
+                     export_filter.limit = 0;
+                     export_filter.offset = 0;
+                     const ReportView<PurchaseDetailRow> export_view{
+                         .title = "采购明细",
+                         .scope = base_scope + "；全部导出",
+                         .header = {"日期", "单号", "类型", "供应商", "商品编码",
+                                    "商品名称", "规格", "单位", "仓库", "数量",
+                                    "单价（元）", "金额（元）"},
+                         .total = {TableCell::text_of("合计"),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(qty_text(totals.qty)),
+                                   TableCell::text_of(""),
+                                   TableCell::money_of(totals.amount_cents)},
+                         .file_stem = "purchase-detail",
+                         .to_table =
+                             [](const PurchaseDetailRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.date),
+                                   TableCell::text_of(row.doc_no),
+                                   TableCell::text_of(row.kind),
+                                   TableCell::text_of(row.supplier),
+                                   TableCell::text_of(row.item_code),
+                                   TableCell::text_of(row.item_name),
+                                   TableCell::text_of(row.spec),
+                                   TableCell::text_of(row.unit),
+                                   TableCell::text_of(row.warehouse_name),
+                                   TableCell::text_of(qty_text(row.qty)),
+                                   TableCell::money_of(row.price_cents),
+                                   TableCell::money_of(row.amount_cents)};
+                             },
+                     };
+                     if (send_declared_stream<PurchaseDetailRow>(
+                             req, res, export_view,
+                             [&services, export_filter](
+                                 const std::function<bool(const PurchaseDetailRow&)>& emit) {
+                               return services.reports.stream_purchase_detail(export_filter, emit);
+                             })) {
                        return;
                      }
                      const auto rows = services.reports.purchase_detail(filter);

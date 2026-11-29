@@ -13,7 +13,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 namespace xiaotu {
 namespace {
@@ -66,47 +66,42 @@ void register_report_aging_routes(httplib::Server& server, Services& services) {
                        aging_d90_plus += row.d90_plus_cents;
                      }
                      res.set_header(kArApScopeHeader, kArApScope);
-                     if (csv_requested(req) || xlsx_requested(req)) {
-                       const ReportTable table{
-                           .title = "应收应付余额与账龄",
-                           .scope = std::string("方向 ") +
-                                    (direction == -1 ? "应付" : "应收") + "；截止日 " + as_of +
-                                    "；仅统计 v7 迁移后审核的单据"
-                                    "；按截止日时点还原：业务日期晚于截止日不计入，"
-                                    "核销按核销日期还原",
-                           .header = {"往来单位", "方向", "合计（元）", "未到期（元）",
-                                      "1-30 天（元）", "31-60 天（元）", "61-90 天（元）",
-                                      "90 天以上（元）"},
-                           .total = {TableCell::text_of("合计"),
-                                     TableCell::text_of(""),
-                                     TableCell::money_of(aging_total),
-                                     TableCell::money_of(aging_not_due),
-                                     TableCell::money_of(aging_d1_30),
-                                     TableCell::money_of(aging_d31_60),
-                                     TableCell::money_of(aging_d61_90),
-                                     TableCell::money_of(aging_d90_plus)},
-                           .file_stem = "ar-ap-aging"};
-                       send_report_table<AgingRow>(
-                           req, res, table, rows, [direction](const AgingRow& row) {
-                             return TableRow{
-                                 TableCell::text_of(row.partner_name.empty()
-                                                        ? row.partner_key
-                                                        : row.partner_name),
-                                 TableCell::text_of(row.direction == -1 ? "应付" : "应收"),
-                                 TableCell::money_of(row.total_cents),
-                                 TableCell::money_of(row.not_due_cents),
-                                 TableCell::money_of(row.d1_30_cents),
-                                 TableCell::money_of(row.d31_60_cents),
-                                 TableCell::money_of(row.d61_90_cents),
-                                 TableCell::money_of(row.d90_plus_cents)};
-                           });
-                       return;
-                     }
-                     nlohmann::json list = nlohmann::json::array();
-                     for (const auto& row : rows) {
-                       list.push_back(aging_to_json(row));
-                     }
-                     json_ok(res, list);
+                     const ReportView<AgingRow> view{
+                         .title = "应收应付余额与账龄",
+                         .scope = std::string("方向 ") +
+                                  (direction == -1 ? "应付" : "应收") + "；截止日 " + as_of +
+                                  "；仅统计 v7 迁移后审核的单据"
+                                  "；按截止日时点还原：业务日期晚于截止日不计入，"
+                                  "核销按核销日期还原",
+                         .header = {"往来单位", "方向", "合计（元）", "未到期（元）",
+                                    "1-30 天（元）", "31-60 天（元）", "61-90 天（元）",
+                                    "90 天以上（元）"},
+                         .total = {TableCell::text_of("合计"),
+                                   TableCell::text_of(""),
+                                   TableCell::money_of(aging_total),
+                                   TableCell::money_of(aging_not_due),
+                                   TableCell::money_of(aging_d1_30),
+                                   TableCell::money_of(aging_d31_60),
+                                   TableCell::money_of(aging_d61_90),
+                                   TableCell::money_of(aging_d90_plus)},
+                         .file_stem = "ar-ap-aging",
+                         .to_table =
+                             [](const AgingRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.partner_name.empty()
+                                                          ? row.partner_key
+                                                          : row.partner_name),
+                                   TableCell::text_of(row.direction == -1 ? "应付" : "应收"),
+                                   TableCell::money_of(row.total_cents),
+                                   TableCell::money_of(row.not_due_cents),
+                                   TableCell::money_of(row.d1_30_cents),
+                                   TableCell::money_of(row.d31_60_cents),
+                                   TableCell::money_of(row.d61_90_cents),
+                                   TableCell::money_of(row.d90_plus_cents)};
+                             },
+                         .to_json = [](const AgingRow& row) { return aging_to_json(row); },
+                     };
+                     respond_declared(req, res, view, rows);
                    });
 }
 

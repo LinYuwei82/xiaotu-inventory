@@ -14,7 +14,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 namespace xiaotu {
 namespace {
@@ -50,50 +50,51 @@ void register_report_sales_detail_routes(httplib::Server& server, Services& serv
                      const std::string scope =
                          period_label(filter) + "；只计已审核的销售出库与销售退货；共 " +
                          std::to_string(totals.rows) + " 行";
-                     if (csv_requested(req) || xlsx_requested(req)) {
-                       // 导出不分页、不截断：边查边写，内存占用与总行数无关。
-                       ReportFilter export_filter = filter;
-                       export_filter.limit = 0;
-                       export_filter.offset = 0;
-                       const ReportTable table{
-                           .title = title,
-                           .scope = scope + "；全部导出",
-                           .header = {"日期", "单号", "客户", "业务员", "商品编码",
-                                      "商品名称", "规格", "单位", "数量", "单价（元）",
-                                      "金额（元）", "成本（元）", "毛利（元）"},
-                           .total = {TableCell::text_of("合计"),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""), TableCell::text_of(""),
-                                     TableCell::text_of(""),
-                                     TableCell::text_of(qty_text(totals.qty)),
-                                     TableCell::text_of(""),
-                                     TableCell::money_of(totals.amount_cents),
-                                     TableCell::money_of(totals.cost_cents),
-                                     TableCell::money_of(totals.profit_cents)},
-                           .file_stem = "sales-detail"};
-                       send_report_table_stream<SalesDetailRow>(
-                           req, res, table,
-                           [&services, export_filter](
-                               const std::function<bool(const SalesDetailRow&)>& emit) {
-                             return services.reports.stream_sales_detail(export_filter, emit);
-                           },
-                           [](const SalesDetailRow& row) {
-                             return TableRow{
-                                 TableCell::text_of(row.date),
-                                 TableCell::text_of(row.doc_no),
-                                 TableCell::text_of(row.customer),
-                                 TableCell::text_of(row.salesperson),
-                                 TableCell::text_of(row.item_code),
-                                 TableCell::text_of(row.item_name),
-                                 TableCell::text_of(row.spec),
-                                 TableCell::text_of(row.unit),
-                                 TableCell::text_of(qty_text(row.qty)),
-                                 TableCell::money_of(row.price_cents),
-                                 TableCell::money_of(row.amount_cents),
-                                 TableCell::money_of(row.cost_cents),
-                                 TableCell::money_of(row.amount_cents - row.cost_cents)};
-                           });
+                     // 导出不分页、不截断：边查边写，内存占用与总行数无关。
+                     ReportFilter export_filter = filter;
+                     export_filter.limit = 0;
+                     export_filter.offset = 0;
+                     const ReportView<SalesDetailRow> export_view{
+                         .title = title,
+                         .scope = scope + "；全部导出",
+                         .header = {"日期", "单号", "客户", "业务员", "商品编码",
+                                    "商品名称", "规格", "单位", "数量", "单价（元）",
+                                    "金额（元）", "成本（元）", "毛利（元）"},
+                         .total = {TableCell::text_of("合计"),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""), TableCell::text_of(""),
+                                   TableCell::text_of(""),
+                                   TableCell::text_of(qty_text(totals.qty)),
+                                   TableCell::text_of(""),
+                                   TableCell::money_of(totals.amount_cents),
+                                   TableCell::money_of(totals.cost_cents),
+                                   TableCell::money_of(totals.profit_cents)},
+                         .file_stem = "sales-detail",
+                         .to_table =
+                             [](const SalesDetailRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.date),
+                                   TableCell::text_of(row.doc_no),
+                                   TableCell::text_of(row.customer),
+                                   TableCell::text_of(row.salesperson),
+                                   TableCell::text_of(row.item_code),
+                                   TableCell::text_of(row.item_name),
+                                   TableCell::text_of(row.spec),
+                                   TableCell::text_of(row.unit),
+                                   TableCell::text_of(qty_text(row.qty)),
+                                   TableCell::money_of(row.price_cents),
+                                   TableCell::money_of(row.amount_cents),
+                                   TableCell::money_of(row.cost_cents),
+                                   TableCell::money_of(row.amount_cents - row.cost_cents)};
+                             },
+                     };
+                     if (send_declared_stream<SalesDetailRow>(
+                             req, res, export_view,
+                             [&services, export_filter](
+                                 const std::function<bool(const SalesDetailRow&)>& emit) {
+                               return services.reports.stream_sales_detail(export_filter, emit);
+                             })) {
                        return;
                      }
                      const auto rows = services.reports.sales_detail(filter, "customer");

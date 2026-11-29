@@ -14,7 +14,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 namespace xiaotu {
 namespace {
@@ -72,85 +72,86 @@ void register_report_sales_summary_routes(httplib::Server& server, Services& ser
                      const std::string subtitle =
                          period_label(filter) + "；只计已审核的销售出库与销售退货；" +
                          "退货按负数冲减；毛利按出库时的移动加权成本";
-                     if (csv_requested(req) || xlsx_requested(req)) {
-                       const std::vector<std::string> header =
-                           by_salesperson
-                               ? std::vector<std::string>{
-                                     "业务员", "单数", "客户数", "销售数量", "销售额（元）",
-                                     "退货额（元）", "净销售额（元）", "成本（元）",
-                                     "毛利（元）", "毛利率", "销售额占比"}
-                               : std::vector<std::string>{
-                                     "客户", "单数", "销售数量", "销售额（元）",
-                                     "退货额（元）", "净销售额（元）", "成本（元）",
-                                     "毛利（元）", "毛利率", "销售额占比"};
-                       const TableRow total =
-                           by_salesperson
-                               ? TableRow{TableCell::text_of("合计"),
-                                          TableCell::integer_of(total_orders),
-                                          TableCell::text_of(""),
-                                          TableCell::text_of(qty_text(total_qty)),
-                                          TableCell::money_of(total_sales),
-                                          TableCell::money_of(total_return),
-                                          TableCell::money_of(total_net),
-                                          TableCell::money_of(total_cost),
-                                          TableCell::money_of(total_profit),
-                                          TableCell::text_of(
-                                              margin_text(total_net, total_profit)),
-                                          TableCell::text_of("100.00%")}
-                               : TableRow{TableCell::text_of("合计"),
-                                          TableCell::integer_of(total_orders),
-                                          TableCell::text_of(qty_text(total_qty)),
-                                          TableCell::money_of(total_sales),
-                                          TableCell::money_of(total_return),
-                                          TableCell::money_of(total_net),
-                                          TableCell::money_of(total_cost),
-                                          TableCell::money_of(total_profit),
-                                          TableCell::text_of(
-                                              margin_text(total_net, total_profit)),
-                                          TableCell::text_of("100.00%")};
-                       const ReportTable table{
-                           .title = title,
-                           .scope = subtitle,
-                           .header = header,
-                           .total = total,
-                           .file_stem = by_salesperson ? "sales-salesperson"
-                                                       : "sales-customer"};
-                       send_report_table<SalesSummaryRow>(
-                           req, res, table, rows,
-                           [by_salesperson, total_net](const SalesSummaryRow& row) {
-                             TableRow cells{
-                                 TableCell::text_of(row.name),
-                                 TableCell::integer_of(row.orders)};
-                             if (by_salesperson) {
-                               cells.push_back(TableCell::integer_of(row.customers));
-                             }
-                             cells.push_back(TableCell::text_of(qty_text(row.qty)));
-                             cells.push_back(TableCell::money_of(row.sales_cents));
-                             cells.push_back(TableCell::money_of(row.return_cents));
-                             cells.push_back(TableCell::money_of(row.net_cents));
-                             cells.push_back(TableCell::money_of(row.cost_cents));
-                             cells.push_back(TableCell::money_of(row.profit_cents));
-                             cells.push_back(TableCell::text_of(
-                                 margin_text(row.net_cents, row.profit_cents)));
-                             cells.push_back(
-                                 TableCell::text_of(margin_text(total_net, row.net_cents)));
-                             return cells;
-                           });
-                       return;
-                     }
-                     nlohmann::json list = nlohmann::json::array();
-                     for (const auto& row : rows) {
-                       list.push_back(sales_summary_to_json(row, total_net, by_salesperson));
-                     }
-                     nlohmann::json totals{{"orders", total_orders},
-                                           {"qty", qty_text(total_qty)},
-                                           {"sales_cents", total_sales},
-                                           {"return_cents", total_return},
-                                           {"net_cents", total_net},
-                                           {"cost_cents", total_cost},
-                                           {"profit_cents", total_profit},
-                                           {"margin", margin_text(total_net, total_profit)}};
-                     json_ok(res, nlohmann::json{{"rows", list}, {"totals", totals}});
+                     const std::vector<std::string> header =
+                         by_salesperson
+                             ? std::vector<std::string>{
+                                   "业务员", "单数", "客户数", "销售数量", "销售额（元）",
+                                   "退货额（元）", "净销售额（元）", "成本（元）",
+                                   "毛利（元）", "毛利率", "销售额占比"}
+                             : std::vector<std::string>{
+                                   "客户", "单数", "销售数量", "销售额（元）",
+                                   "退货额（元）", "净销售额（元）", "成本（元）",
+                                   "毛利（元）", "毛利率", "销售额占比"};
+                     const TableRow total =
+                         by_salesperson
+                             ? TableRow{TableCell::text_of("合计"),
+                                        TableCell::integer_of(total_orders),
+                                        TableCell::text_of(""),
+                                        TableCell::text_of(qty_text(total_qty)),
+                                        TableCell::money_of(total_sales),
+                                        TableCell::money_of(total_return),
+                                        TableCell::money_of(total_net),
+                                        TableCell::money_of(total_cost),
+                                        TableCell::money_of(total_profit),
+                                        TableCell::text_of(
+                                            margin_text(total_net, total_profit)),
+                                        TableCell::text_of("100.00%")}
+                             : TableRow{TableCell::text_of("合计"),
+                                        TableCell::integer_of(total_orders),
+                                        TableCell::text_of(qty_text(total_qty)),
+                                        TableCell::money_of(total_sales),
+                                        TableCell::money_of(total_return),
+                                        TableCell::money_of(total_net),
+                                        TableCell::money_of(total_cost),
+                                        TableCell::money_of(total_profit),
+                                        TableCell::text_of(
+                                            margin_text(total_net, total_profit)),
+                                        TableCell::text_of("100.00%")};
+                     const ReportView<SalesSummaryRow> view{
+                         .title = title,
+                         .scope = subtitle,
+                         .header = header,
+                         .total = total,
+                         .file_stem = by_salesperson ? "sales-salesperson" : "sales-customer",
+                         .to_table =
+                             [by_salesperson, total_net](const SalesSummaryRow& row) {
+                               TableRow cells{
+                                   TableCell::text_of(row.name),
+                                   TableCell::integer_of(row.orders)};
+                               if (by_salesperson) {
+                                 cells.push_back(TableCell::integer_of(row.customers));
+                               }
+                               cells.push_back(TableCell::text_of(qty_text(row.qty)));
+                               cells.push_back(TableCell::money_of(row.sales_cents));
+                               cells.push_back(TableCell::money_of(row.return_cents));
+                               cells.push_back(TableCell::money_of(row.net_cents));
+                               cells.push_back(TableCell::money_of(row.cost_cents));
+                               cells.push_back(TableCell::money_of(row.profit_cents));
+                               cells.push_back(TableCell::text_of(
+                                   margin_text(row.net_cents, row.profit_cents)));
+                               cells.push_back(TableCell::text_of(
+                                   margin_text(total_net, row.net_cents)));
+                               return cells;
+                             },
+                         .to_json =
+                             [by_salesperson, total_net](const SalesSummaryRow& row) {
+                               return sales_summary_to_json(row, total_net, by_salesperson);
+                             },
+                         .to_totals =
+                             [total_orders, total_qty, total_sales, total_return, total_net,
+                              total_cost, total_profit]() {
+                               return nlohmann::json{
+                                   {"orders", total_orders},
+                                   {"qty", qty_text(total_qty)},
+                                   {"sales_cents", total_sales},
+                                   {"return_cents", total_return},
+                                   {"net_cents", total_net},
+                                   {"cost_cents", total_cost},
+                                   {"profit_cents", total_profit},
+                                   {"margin", margin_text(total_net, total_profit)}};
+                             },
+                     };
+                     respond_declared(req, res, view, rows);
                    });
 }
 

@@ -15,7 +15,7 @@
 #include "xiaotu/services.h"
 
 #include "report_common.h"
-#include "report_table.h"
+#include "report_view.h"
 
 namespace xiaotu {
 namespace {
@@ -58,7 +58,7 @@ void register_report_goods_flow_routes(httplib::Server& server, Services& servic
                        flow_out_amount += row.out_amount_cents;
                        flow_adjust_amount += row.adjust_amount_cents;
                      }
-                     const ReportTable table{
+                     const ReportView<GoodsFlowRow> view{
                          .title = "收发明细",
                          .scope = period_label(filter) + "；" +
                                   dimension_label(filter.warehouse_id, "仓库") +
@@ -75,25 +75,26 @@ void register_report_goods_flow_routes(httplib::Server& server, Services& servic
                                    TableCell::money_of(flow_in_amount),
                                    TableCell::money_of(flow_out_amount),
                                    TableCell::money_of(flow_adjust_amount)},
-                         .file_stem = "goods-flow"};
-                     respond_report_rows<GoodsFlowRow>(
-                         req, res, table, rows,
-                         [](const GoodsFlowRow& row) {
-                           return TableRow{
-                               TableCell::text_of(row.item_code),
-                               TableCell::text_of(row.item_name),
-                               TableCell::text_of(row.unit),
-                               TableCell::text_of(row.warehouse_code),
-                               TableCell::text_of(row.warehouse_name),
-                               TableCell::text_of(qty_text(row.opening_qty)),
-                               TableCell::text_of(qty_text(row.in_qty)),
-                               TableCell::text_of(qty_text(row.out_qty)),
-                               TableCell::text_of(qty_text(row.closing_qty)),
-                               TableCell::money_of(row.in_amount_cents),
-                               TableCell::money_of(row.out_amount_cents),
-                               TableCell::money_of(row.adjust_amount_cents)};
-                         },
-                         [](const GoodsFlowRow& row) { return flow_to_json(row); });
+                         .file_stem = "goods-flow",
+                         .to_table =
+                             [](const GoodsFlowRow& row) {
+                               return TableRow{
+                                   TableCell::text_of(row.item_code),
+                                   TableCell::text_of(row.item_name),
+                                   TableCell::text_of(row.unit),
+                                   TableCell::text_of(row.warehouse_code),
+                                   TableCell::text_of(row.warehouse_name),
+                                   TableCell::text_of(qty_text(row.opening_qty)),
+                                   TableCell::text_of(qty_text(row.in_qty)),
+                                   TableCell::text_of(qty_text(row.out_qty)),
+                                   TableCell::text_of(qty_text(row.closing_qty)),
+                                   TableCell::money_of(row.in_amount_cents),
+                                   TableCell::money_of(row.out_amount_cents),
+                                   TableCell::money_of(row.adjust_amount_cents)};
+                             },
+                         .to_json = [](const GoodsFlowRow& row) { return flow_to_json(row); },
+                     };
+                     respond_declared(req, res, view, rows);
                    });
 
 
