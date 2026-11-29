@@ -81,6 +81,23 @@
         "XIAOTU_BUILD_WIN_SHELL": "OFF",
         "XIAOTU_DEV_WEB": "ON"
       }
+    },
+    {
+      "name": "windows-app",
+      "displayName": "Windows 桌面版（Ninja，服务端 + WebView2 壳，产物与 windows-release 同为 build/windows）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "XIAOTU_BUILD_SHELL": "OFF",
+        "XIAOTU_BUILD_WIN_SHELL": "ON",
+        "XIAOTU_DEV_WEB": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -89,7 +106,8 @@
     { "name": "community", "configurePreset": "macos-community" },
     { "name": "linux-ci", "configurePreset": "linux-ci" },
     { "name": "windows-release", "configurePreset": "windows-release" },
-    { "name": "windows-dev", "configurePreset": "windows-dev" }
+    { "name": "windows-dev", "configurePreset": "windows-dev" },
+    { "name": "windows-app", "configurePreset": "windows-app" }
   ],
   "testPresets": [
     {
@@ -110,6 +128,11 @@
     {
       "name": "windows-release",
       "configurePreset": "windows-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-app",
+      "configurePreset": "windows-app",
       "output": { "outputOnFailure": true }
     }
   ]

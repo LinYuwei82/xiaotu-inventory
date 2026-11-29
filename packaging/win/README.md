@@ -5,7 +5,7 @@
 本目录放 Windows 侧的分发产物构建脚本，不参与顶层 CMake 构建：
 
 - `xiaotu-inventory.iss`：Inno Setup 6 安装包脚本（安装、快捷方式、卸载、数据目录、WebView2 检测与可选自动安装）。
-- `make-zip.ps1`：从现有 `windows-release` 产物（`build\windows\server\xiaotu-server.exe`）生成绿色 zip。
+- `make-zip.ps1`：从现有 Windows 构建产物（默认 `build\windows\server\xiaotu-server.exe`）生成绿色 zip。
 
 两者都读取同一批产物：服务端 exe 为必需，桌面壳按同一套顺序解析：显式指定 → `build\windows\shell\win\xiaotu-shell.exe` → `build\windows\shell\win\Release\xiaotu-shell.exe` → 旧的 `shell\win\build\xiaotu-shell.exe` → `shell\win\build\Release\xiaotu-shell.exe`。**都找不到时脚本报错退出/编译失败**，不会静默产出无壳包；确实需要无壳包时显式加 `-NoShell` / `/DXIAOTU_NO_SHELL=1`。
 
@@ -14,17 +14,16 @@
 ## 前置
 
 ```powershell
-# 服务端（必需）
+# 桌面版（默认，一次 configure 同时产出服务端与壳）
+.\shell\win\fetch-webview2.ps1
+.\tools\win\build.ps1 -Preset windows-app
+
+# 或只构建服务端（浏览器访问）
 cmake --preset windows-release
 cmake --build --preset windows-release
-
-# 桌面壳（可选，需要时再构建；见 shell/win/README.md）
-.\shell\win\fetch-webview2.ps1
-cmake -S shell\win -B shell\win\build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build shell\win\build
 ```
 
-两条 `cmake --build` 都需在 Developer PowerShell（`cl.exe` 在 PATH）里执行。
+`cmake --build` 需在 Developer PowerShell（`cl.exe` 在 PATH）里执行；`tools\win\build.ps1` 会自动加载 MSVC，可在普通 PowerShell / SSH 会话直接运行。
 
 ## 发布流程（本地 Windows 构建 + Mac 发布）
 
@@ -51,14 +50,10 @@ cmake --build shell\win\build
 $BUILD = <tag 序号>
 $env:XIAOTU_BUILD = $BUILD
 
-# 服务端（必须带 XIAOTU_RELEASE_BUILD，强制显式构建号）
-cmake --preset windows-release -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=$BUILD
-cmake --build --preset windows-release
-
-# 桌面壳（同一个 BUILD）
+# 桌面版（服务端 + 壳，同一个 BUILD；必须带 XIAOTU_RELEASE_BUILD）
 .\shell\win\fetch-webview2.ps1
-cmake -S shell\win -B shell\win\build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build shell\win\build
+cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=$BUILD
+cmake --build --preset windows-app
 
 # 绿色包 → dist\xiaotu-inventory-<版本>-win64.zip
 .\packaging\win\make-zip.ps1
@@ -71,7 +66,7 @@ $version = (Get-Content VERSION.txt -Raw).Trim()
 **打包后先自检壳内清单地址**，这是 1.0.0 包「永远检查不到更新」的根因：
 
 ```powershell
-[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('shell\win\build\xiaotu-shell.exe')) `
+[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('build\windows\shell\win\xiaotu-shell.exe')) `
   -like '*xiaotu/updates/stable/manifest.json*'
 ```
 
@@ -185,7 +180,7 @@ $env:XIAOTU_CERT_PASSWORD = '换成口令'   # 只放当前会话，不进仓库
 
 # 1. 签包内 exe（壳按实际路径改）
 .\packaging\win\sign.ps1 -PfxPath D:\certs\xiaotu.pfx `
-  -Files build\windows\server\xiaotu-server.exe,shell\win\build\xiaotu-shell.exe
+  -Files build\windows\server\xiaotu-server.exe,build\windows\shell\win\xiaotu-shell.exe
 
 # 2. 打包；ISCC 用同一份证书签安装包与卸载器
 $version = (Get-Content VERSION.txt -Raw).Trim()
@@ -247,7 +242,7 @@ CI（`.github/workflows/windows-build.yml`）检测到 secret 时先用 `sign.ps
 5. 用指纹签名（SimplySign 会要求确认/2FA）：
    ```powershell
    .\packaging\win\sign.ps1 -Thumbprint <指纹> `
-     -Files build\windows\server\xiaotu-server.exe,shell\win\build\xiaotu-shell.exe
+     -Files build\windows\server\xiaotu-server.exe,build\windows\shell\win\xiaotu-shell.exe
    ```
 
 **CI 限制**：SimplySign 依赖桌面虚拟卡与登录会话，GitHub 托管 runner 用不了。可选：

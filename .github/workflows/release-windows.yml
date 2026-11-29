@@ -135,21 +135,17 @@ jobs:
             --build "$BUILD" --platform windows \
             --manifest-url "https://dl.xiaotu.online/xiaotu/updates/$CHANNEL/manifest.json"
 
-      - name: 构建服务端
+      # 单一入口：一次 configure 同时产出服务端与桌面壳，构建号/编译选项天然一致。
+      - name: 构建服务端与桌面壳
         run: |
-          cmake --preset windows-release -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.BUILD }}
-          cmake --build --preset windows-release
-
-      - name: 构建壳
-        run: |
-          cmake -S shell/win -B shell/win/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.BUILD }}
-          cmake --build shell/win/build
+          cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.BUILD }}
+          cmake --build --preset windows-app
 
       # 壳内嵌的清单地址必须与本次发布一致；guard 在后面会再验一次
       - name: 校验壳内清单地址
         shell: pwsh
         run: |
-          $exe = 'shell\win\build\xiaotu-shell.exe'
+          $exe = 'build\windows\shell\win\xiaotu-shell.exe'
           if (-not (Test-Path $exe)) { throw "未找到 $exe" }
           $bytes = [IO.File]::ReadAllBytes($exe)
           $text = [Text.Encoding]::ASCII.GetString($bytes)

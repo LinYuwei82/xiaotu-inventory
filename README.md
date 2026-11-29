@@ -113,7 +113,7 @@ macOS 产物是 `.app` bundle（图标、Info.plist、前端资源都在 bundle 
 
 构建目标有三个业务目标：`xiaotu_core`（纯业务）、`xiaotu_server`（HTTP 服务与内嵌静态资源）、`xiaotu-inventory`（macOS WKWebView 壳），另有命令行入口 `xiaotu-server` 与 `tests/CMakeLists.txt` 里的一组 ctest 目标（`core_smoke`、`config_smoke`、`session_smoke`、`platform_paths_smoke`、`xlsx_smoke`、`masterdata_smoke`、`opening_smoke`、`report_smoke`、`api_smoke`、`system_shutdown_smoke`、`backup_smoke`、`print_paper_smoke`、`update_*_smoke` 等）。
 Preset 对应关系：`macos-release` / `macos-dev`（构建名 `release` / `dev`）用于 macOS 全量构建；
-`windows-release` / `windows-dev` 用于 Windows，`linux-ci` 用于 Linux 与 CI（构建目录 `build/ci-linux`）；三个非 macOS preset 均已设置 `XIAOTU_BUILD_SHELL=OFF`。
+`windows-release` / `windows-dev` 用于 Windows，`windows-app` 用于 Windows 桌面版（服务端 + WebView2 壳，产物同 `build/windows`），`linux-ci` 用于 Linux 与 CI（构建目录 `build/ci-linux`）；三个非 macOS preset 均已设置 `XIAOTU_BUILD_SHELL=OFF`。
 依赖全部内嵌在 `third_party/`（SQLite amalgamation、cpp-httplib、nlohmann/json、phc-winner-argon2 参考实现，均为 CC0 / Apache-2.0 / MIT 许可），构建不依赖网络；安装 vcpkg 后自动优先使用 vcpkg 版本。
 
 单机版壳默认构建。只做服务端 / 业务逻辑开发时，可在任意平台关闭：
@@ -171,7 +171,7 @@ $env:XIAOTU_PASSWORD = '你的口令'
 
 #### Windows 桌面壳（可选）
 
-`shell/win` 是 Win32 + WebView2 工程，可用 `-DXIAOTU_BUILD_WIN_SHELL=ON` 接入顶层 CMake（默认 OFF、仅 Windows 生效）；CI 目前仍按独立工程编译壳，并用 Inno Setup 编出**未签名安装包**上传 artifact。签名是参数化空位：配置了证书 secret 才调用 signtool，没有就跳过并在产物说明里标注「未签名」。
+`shell/win` 是 Win32 + WebView2 工程。桌面版统一用 `windows-app` 预设：一次 configure 同时产出服务端与壳（产物都在 `build\windows`），构建号与编译选项天然一致；CI 与 `tools\package\package_windows.ps1` 都走这条单一入口，再用 Inno Setup 编出**未签名安装包**上传 artifact。签名是参数化空位：配置了证书 secret 才调用 signtool，没有就跳过并在产物说明里标注「未签名」。
 
 前置条件：
 
@@ -181,11 +181,12 @@ $env:XIAOTU_PASSWORD = '你的口令'
 
 ```powershell
 .\shell\win\fetch-webview2.ps1
-cmake -S shell\win -B shell\win\build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build shell\win\build
+.\tools\win\build.ps1 -Preset windows-app          # 等价于下面两条
+# cmake --preset windows-app
+# cmake --build --preset windows-app
 ```
 
-产物为 `shell\win\build\xiaotu-shell.exe`，需与 `xiaotu-server.exe` 同目录运行。细节见 `shell/win/README.md`。
+产物为 `build\windows\server\xiaotu-server.exe` 与 `build\windows\shell\win\xiaotu-shell.exe`，两者需同目录运行。`shell/win` 仍可独立 configure（`cmake -S shell\win -B shell\win\build ...`），但正式出包只用 `windows-app`。细节见 `shell/win/README.md`。
 
 前端开发态用 `windows-dev`：
 
@@ -779,7 +780,7 @@ tools/codegen/.venv/bin/python tools/codegen/generate.py --check
 
 #### GitHub 镜像的构建与发布
 
-- `windows-build.yml`：`push` 到 `main`、推送 `v*` tag 或指向 `main` 的 PR（限定相关路径）时触发。先跑 guard / 布局自检，再在 `windows-latest` 上 `cmake --preset windows-release` → `cmake --build --preset windows-release` → `ctest --test-dir build/windows`，然后独立构建 `shell/win` 壳并用 Inno Setup 打出**未签名安装包**上传 artifact（有证书 secret 时才调用 signtool，并在 `SIGNING.txt` 如实标注）。同一工作流还有 `macos-latest` 任务：`macos-release` 构建 + `ctest` + `tools/ci/check.sh --quick`，不打包、不签名、不公证。
+- `windows-build.yml`：`push` 到 `main`、推送 `v*` tag 或指向 `main` 的 PR（限定相关路径）时触发。先跑 guard / 布局自检，再在 `windows-latest` 上 `cmake --preset windows-app` → `cmake --build --preset windows-app` → `ctest --test-dir build/windows`（一次 configure 同时产出服务端与壳），然后用 Inno Setup 打出**未签名安装包**上传 artifact（有证书 secret 时才调用 signtool，并在 `SIGNING.txt` 如实标注）。同一工作流还有 `macos-latest` 任务：`macos-release` 构建 + `ctest` + `tools/ci/check.sh --quick`，不打包、不签名、不公证。
 - `release-windows.yml`：推送 `v*` tag 或 `workflow_dispatch` 手动触发。tag 触发时用 `python3 tools/release/release_tag.py parse --ensure-latest --tag "$GITHUB_REF_NAME" --emit sh` 取版本与 `build = seq`；手动触发**必须手填 build**。随后跑 `check_version_bump.py` 门禁、构建服务端与壳、打 zip 与 setup.exe、生成并签 `manifest.json`（存在 `docs/release-notes-<版本>.html` 时同时上传说明页并写入 `notes_url`）、上传 OSS 并做线上校验，最后创建/更新 **GitHub 与 Gitee Release**（附件用 v2 发布名，缺 macOS 包时从 OSS 回源）。需要 secrets `GITEE_TOKEN` 才能同步 Gitee。
 - 镜像的 `push` / tag 触发属于**合并后才发现**；`windows-build.yml` 对指向 `main` 且命中相关路径的 PR 会提前跑构建，`release-windows.yml` 只在 tag 或手动触发时执行。需要更严格的事前拦截时，再把自建 Windows runner 挂到 Gitee Go 的主机组。
 

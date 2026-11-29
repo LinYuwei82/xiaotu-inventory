@@ -2,6 +2,21 @@
 
 `verify.ps1` 在真实 Windows 机器上跑出 PASS / FAIL / SKIP / MANUAL，不需要人工逐条敲命令。PowerShell 5.1 与 7 均可运行。
 
+## 构建入口
+
+`build.ps1` 自动从 vswhere 加载 MSVC 环境，SSH 会话、普通 PowerShell 都能直接构建：
+
+| 预设 | 产物 |
+| --- | --- |
+| `windows-app`（默认） | `build\windows\server\xiaotu-server.exe` + `build\windows\shell\win\xiaotu-shell.exe` |
+| `windows-release` | 仅服务端（浏览器访问） |
+
+```powershell
+.\tools\win\build.ps1                    # 桌面版（服务端 + 壳）
+.\tools\win\build.ps1 -Test              # 构建后跑 ctest
+.\tools\win\build.ps1 -Preset windows-release
+```
+
 ## 用法
 
 在 VS 开发者 PowerShell（保证 `dumpbin` 在 PATH）中：

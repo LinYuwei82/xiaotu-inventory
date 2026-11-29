@@ -57,8 +57,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # GitHub 托管 runner 默认没有把 cl.exe 放进 PATH，而仓库的 windows-release
-      # preset 用 Ninja。这个 action 只调用 runner 自带的 vcvars64.bat 设置 MSVC 环境，
+      # GitHub 托管 runner 默认没有把 cl.exe 放进 PATH，而仓库的 Windows 预设
+      # 用 Ninja。这个 action 只调用 runner 自带的 vcvars64.bat 设置 MSVC 环境，
       # 不安装额外工具链；CMake、Ninja 均由 windows-latest 预装。
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -105,11 +105,18 @@ jobs:
         shell: bash
         run: echo "XIAOTU_BUILD=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
 
+      # 壳随 windows-app 预设一起构建，WebView2 SDK 必须在 configure 前就位。
+      - name: Fetch WebView2 SDK
+        shell: pwsh
+        run: ./shell/win/fetch-webview2.ps1
+
+      # 单一入口：windows-app 同时产出服务端与桌面壳，共用同一次 configure 的
+      # 构建号/编译选项；不再单独配置 shell/win，避免壳与服务端版本错位。
       - name: Configure
-        run: cmake --preset windows-release -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.XIAOTU_BUILD }}
+        run: cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.XIAOTU_BUILD }}
 
       - name: Build
-        run: cmake --build --preset windows-release
+        run: cmake --build --preset windows-app
 
       - name: Test
         run: ctest --test-dir build/windows --output-on-failure --output-junit build/windows/ctest-results.xml
@@ -122,17 +129,6 @@ jobs:
           path: build/windows/ctest-results.xml
           if-no-files-found: warn
           retention-days: 14
-
-      # 壳是独立工程；这里只验证能编译，不打包、不签名。
-      - name: Fetch WebView2 SDK
-        shell: pwsh
-        run: ./shell/win/fetch-webview2.ps1
-
-      - name: Configure Windows shell
-        run: cmake -S shell/win -B shell/win/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build Windows shell
-        run: cmake --build shell/win/build
 
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
@@ -167,7 +163,7 @@ jobs:
             # 先签包内两个 exe：Inno 只签安装包与卸载器，不会回签已复制的 exe。
             $exeFiles = @(
               'build\windows\server\xiaotu-server.exe',
-              'shell\win\build\xiaotu-shell.exe'
+              'build\windows\shell\win\xiaotu-shell.exe'
             ) | Where-Object { Test-Path -LiteralPath $_ }
             & packaging\win\sign.ps1 -PfxPath $pfxPath -PfxPassword $env:CERT_PFX_PASSWORD -Files $exeFiles
             if ($LASTEXITCODE -ne 0) {

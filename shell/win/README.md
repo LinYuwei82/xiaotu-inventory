@@ -22,12 +22,15 @@
 # 1. 取 WebView2 SDK（nuget 包，幂等；只需一次）
 .\shell\win\fetch-webview2.ps1
 
-# 2. 单独构建本工程
+# 2. 推荐：顶层 windows-app 预设，一次 configure 同时产出服务端与本壳
+.\tools\win\build.ps1 -Preset windows-app
+# 产物：build\windows\server\xiaotu-server.exe
+#       build\windows\shell\win\xiaotu-shell.exe
+
+# 2'. 只调试本壳时也可独立构建（产物为 shell\win\build\xiaotu-shell.exe；
+#     正式出包/CI 不使用这条路径）
 cmake -S shell\win -B shell\win\build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build shell\win\build
-
-# 3. 产物
-shell\win\build\xiaotu-shell.exe
 ```
 
 SDK 与构建目录都在 `.cache\`、`build\` 下，已被本目录的 `.gitignore` 排除。
@@ -36,7 +39,7 @@ SDK 与构建目录都在 `.cache\`、`build\` 下，已被本目录的 `.gitign
 
 ```powershell
 # 把壳放到服务端程序旁边（分发包目录），或在同一目录下同时存在两个 exe
-Copy-Item shell\win\build\xiaotu-shell.exe dist\xiaotu-inventory-1.0.3-win64\
+Copy-Item build\windows\shell\win\xiaotu-shell.exe dist\xiaotu-inventory-1.0.3-win64\
 .\dist\xiaotu-inventory-1.0.3-win64\xiaotu-shell.exe
 ```
 

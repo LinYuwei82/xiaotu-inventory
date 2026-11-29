@@ -19,8 +19,8 @@
 ## 1. MSVC 编译
 
 - [ ] 拉取 `main`，记录 commit：`git rev-parse --short HEAD`。
-- [ ] 配置：`cmake --preset windows-release`
-- [ ] 构建：`cmake --build --preset windows-release`
+- [ ] 配置：`cmake --preset windows-app`（桌面版；只验服务端可用 `windows-release`）
+- [ ] 构建：`cmake --build --preset windows-app`
 - [ ] 测试：`ctest --test-dir build\windows --output-on-failure`
 
 结果：______；commit：______；ctest 通过数：____ / ____。
@@ -49,8 +49,8 @@
   期望：**无输出**（不依赖 `vcruntime140.dll` / `msvcp140.dll`）。
 - [ ] 对 `xiaotu-shell.exe` 重复一次，期望同样无输出。
 - [ ] 服务端与壳的 exe 都存在：
-  `build\windows\server\xiaotu-server.exe`、`shell\win\build\xiaotu-shell.exe`
-  （若壳已接入顶层构建，则位于 `build\windows\shell\win\xiaotu-shell.exe`，打包脚本两条路径都会找）。
+  `build\windows\server\xiaotu-server.exe`、`build\windows\shell\win\xiaotu-shell.exe`
+  （`windows-app` 预设的产物；旧的独立构建 `shell\win\build\xiaotu-shell.exe` 打包脚本也会兼容查找）。
 
 结果：______。
 

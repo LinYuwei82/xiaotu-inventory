@@ -102,22 +102,19 @@ $env:XIAOTU_BUILD = $Build
 Step "1/5 取 WebView2 SDK"
 & (Join-Path $root 'shell\win\fetch-webview2.ps1')
 
-Step "2/5 构建服务端"
-Invoke-Native 'cmake' @('--preset', 'windows-release', '-DXIAOTU_RELEASE_BUILD=ON', '-DXIAOTU_BUILD_WIN_SHELL=ON', "-DXIAOTU_BUILD=$Build")
-Invoke-Native 'cmake' @('--build', '--preset', 'windows-release')
+Step "2/5 构建服务端与桌面壳（单次 configure）"
+# 单一入口：windows-app 预设同时产出 xiaotu-server.exe 与 xiaotu-shell.exe，
+# 两者共用同一次 configure 的构建号与编译选项，避免分别配置导致壳/服务端版本错位。
+Invoke-Native 'cmake' @('--preset', 'windows-app', '-DXIAOTU_RELEASE_BUILD=ON', "-DXIAOTU_BUILD=$Build")
+Invoke-Native 'cmake' @('--build', '--preset', 'windows-app')
 
 $serverExe = Join-Path $root 'build\windows\server\xiaotu-server.exe'
 if (-not (Test-Path -LiteralPath $serverExe)) { Fail "未找到服务端产物：$serverExe" }
 
-Step "3/5 构建桌面壳"
-# 必须显式传 -DXIAOTU_BUILD：shell/win/build 的 CMakeCache 会记住上一次的值，
-# 只设环境变量时旧缓存优先级更高，壳会悄悄沿用旧构建号（客户端会反复提示同一版本）。
-Invoke-Native 'cmake' @('-S', 'shell/win', '-B', 'shell/win/build', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DXIAOTU_RELEASE_BUILD=ON', "-DXIAOTU_BUILD=$Build")
-Invoke-Native 'cmake' @('--build', 'shell/win/build')
-
-$shellExe = Join-Path $root 'shell\win\build\xiaotu-shell.exe'
+$shellExe = Join-Path $root 'build\windows\shell\win\xiaotu-shell.exe'
 if (-not (Test-Path -LiteralPath $shellExe)) { Fail "未找到壳产物：$shellExe" }
 
+Step "3/5 产物自检"
 # 壳动态链接 OpenSSL 3，运行时必须在 exe 同目录找到 libcrypto-3-x64.dll 等；
 # 这些 DLL 由 shell/win 的 CMake POST_BUILD 从 OpenSSL 的 bin 拷过来。构建后
 # 立刻确认，免得打完整包才发现目标机双击报「找不到 libcrypto-3-x64.dll」。
@@ -140,9 +137,9 @@ if ($text -notlike '*xiaotu/updates/stable/manifest.json*') {
 Write-Host "  ✓ 壳内清单地址正确"
 
 Step "4/5 打绿色包"
-# 显式指定刚构建的壳：make-zip 默认会优先找 build\<preset>\shell\win 下的旧壳，
-# 增量构建时目标未重建就会把上一次构建号打进绿色包（与 setup 不一致）。
-& (Join-Path $root 'packaging\win\make-zip.ps1') -ShellExe $shellExe
+# 显式指定构建目录与刚构建的壳，避免 make-zip 回退到旧独立构建目录里的壳。
+& (Join-Path $root 'packaging\win\make-zip.ps1') `
+  -BuildDir (Join-Path $root 'build\windows') -ShellExe $shellExe
 
 $zip = Join-Path $root "dist\xiaotu-inventory-$version-win64.zip"
 if (-not (Test-Path -LiteralPath $zip)) { Fail "未找到绿色包：$zip" }
