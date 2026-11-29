@@ -58,6 +58,38 @@ stages:
               if [ "$cmake_ok" -ne 1 ]; then
                 python3 -m pip install --user "cmake==3.31.6"
               fi
+            # 前端纯逻辑测试是硬门禁：镜像缺 node 时装一版固定 LTS（优先国内镜像），
+            # 装到 $HOME/.local 后由后续 check.sh 直接使用。
+            - |
+              set -e
+              export PATH="$HOME/.local/bin:$PATH"
+              if command -v node >/dev/null 2>&1; then
+                echo "node: $(node --version)"
+              else
+                ver=v22.14.0
+                case "$(uname -m)" in
+                  x86_64|amd64) node_arch=linux-x64 ;;
+                  aarch64|arm64) node_arch=linux-arm64 ;;
+                  *) echo "不支持的 CPU 架构：$(uname -m)" >&2; exit 1 ;;
+                esac
+                mkdir -p "$HOME/.local/node" "$HOME/.local/bin"
+                installed=0
+                for base in https://npmmirror.com/mirrors/node https://nodejs.org/dist; do
+                  if curl -fsSL "$base/$ver/node-$ver-$node_arch.tar.gz" -o /tmp/node.tar.gz &&
+                     tar -xzf /tmp/node.tar.gz -C "$HOME/.local/node" --strip-components=1; then
+                    installed=1
+                    break
+                  fi
+                done
+                if [ "$installed" -ne 1 ]; then
+                  echo "node $ver 下载或解压失败，前端测试无法运行" >&2
+                  exit 1
+                fi
+                ln -sf "$HOME/.local/node/bin/node" "$HOME/.local/bin/node"
+                ln -sf "$HOME/.local/node/bin/npm" "$HOME/.local/bin/npm"
+                ln -sf "$HOME/.local/node/bin/npx" "$HOME/.local/bin/npx"
+                echo "已安装 node：$("$HOME/.local/bin/node" --version)"
+              fi
             # 检查逻辑只在本脚本里，Gitee Go 侧不复制步骤。
             # 脚本会打印系统、cmake/ninja/make/ccache 的实际版本与生成器选择。
-            - bash tools/ci/check.sh
+            - PATH="$HOME/.local/bin:$PATH" bash tools/ci/check.sh
