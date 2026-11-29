@@ -4,8 +4,9 @@
 127.0.0.1），从它的输出里取一次性访问地址（优先解析机器可读的 `XIAOTU_ENDPOINT` 握手行，
 旧版服务端回退到 `/#t=` 标记），用 WebView2 打开；关窗时终止子进程。
 
-本工程**不接入顶层 CMake 构建**，根 `CMakeLists.txt`、`CMakePresets.json`、
-`shell/CMakeLists.txt` 均不受影响。
+本工程通过顶层 `windows-app` 预设接入构建（仅 Windows，CI 与出包统一使用）；也可在本目录
+独立 configure 用于单独调试。根 `CMakeLists.txt` / `CMakePresets.json` 的 Windows 壳开关
+默认 OFF，不影响 macOS 与只构建服务端的 preset。
 
 ## 前提
 

@@ -176,7 +176,8 @@ $env:XIAOTU_PASSWORD = '你的口令'
 前置条件：
 
 - Windows 10/11 x64，Visual Studio 2022 Build Tools（含 C++ 工具集），CMake 3.25+、Ninja。
-- **WebView2 SDK**：`shell\win\fetch-webview2.ps1` 会从 NuGet 下载 `Microsoft.Web.WebView2`（默认 1.0.4314.35），解压到 `shell\win\.cache\webview2`；也可手动把 nupkg 放到该目录后重跑脚本。
+- **WebView2 SDK**：`shell\win\fetch-webview2.ps1` 会从 NuGet 下载 `Microsoft.Web.WebView2`（默认 1.0.4314.35），内置该版本的 SHA256 并在下载后校验（换版本用 `-Sha256 <hex>` 显式固定），解压到 `shell\win\.cache\webview2`；也可手动把 nupkg 放到该目录后重跑脚本。
+- **OpenSSL 3.x**：`find_package(OpenSSL 3.0 REQUIRED)`；不在默认搜索路径时 configure 加 `-DOPENSSL_ROOT_DIR=<安装根>`，构建会把 `bin\libcrypto-*.dll` / `bin\libssl-*.dll` 拷到壳旁边。
 - **WebView2 Runtime**：开发机与目标机器都需要。Win11 自带；Win10 可从 <https://go.microsoft.com/fwlink/p/?LinkId=2124703> 安装。Windows 安装包在缺失时默认勾选自动安装（需联网；`/VERYSILENT` 静默安装同样生效），绿色包需手动安装。首次安装耗时基线见 `packaging/win/README.md`（Win10 干净 VM：总 67.6 s，其中 WebView2 64.9 s）。
 
 ```powershell
@@ -186,7 +187,7 @@ $env:XIAOTU_PASSWORD = '你的口令'
 # cmake --build --preset windows-app
 ```
 
-产物为 `build\windows\server\xiaotu-server.exe` 与 `build\windows\shell\win\xiaotu-shell.exe`，两者需同目录运行。`shell/win` 仍可独立 configure（`cmake -S shell\win -B shell\win\build ...`），但正式出包只用 `windows-app`。细节见 `shell/win/README.md`。
+产物为 `build\windows\server\xiaotu-server.exe` 与 `build\windows\shell\win\xiaotu-shell.exe`，两者需同目录运行。`shell/win` 仍可独立 configure（`cmake -S shell\win -B shell\win\build ...`），但正式出包只用 `windows-app`。细节见 `shell/win/README.md`（含启动日志 `%LOCALAPPDATA%\com.simem.xiaotu\shell-boot.log` 的版本头与 256 KB 轮转）。
 
 前端开发态用 `windows-dev`：
 

@@ -22,19 +22,22 @@
 在 VS 开发者 PowerShell（保证 `dumpbin` 在 PATH）中：
 
 ```powershell
-# 最简：仓库、安装包都给绝对路径
+# 最简：在仓库内直接跑，-Repo 默认按脚本位置定位仓库根（tools\win 的上两级）
 .\tools\win\verify.ps1 `
-  -Repo C:\src\xiaotu-inventory `
   -Installer C:\Users\me\Downloads\xiaotu-1.0.28-win64-setup.exe `
   -DataDir C:\Users\me\AppData\Local\com.simem.xiaotu `
   -ExpectedVersion 1.0.28
+
+# 脚本被拷到仓库外时，用 -Repo 显式指定
+.\tools\win\verify.ps1 -Repo C:\src\xiaotu-inventory `
+  -Installer C:\Users\me\Downloads\xiaotu-1.0.28-win64-setup.exe -ExpectedVersion 1.0.28
 ```
 
 常用参数：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-Repo` | `C:\src\xiaotu-inventory` | 仓库根，必须含 `.git` |
+| `-Repo` | 脚本上两级（`tools\win` → 仓库根） | 仓库根，必须含 `.git`；脚本不在仓库内时显式传 |
 | `-Installer` | 自动在 `dist` 与 `%TEMP%\xiaotu-win-installer` 找 | 安装包路径 |
 | `-ExpectedVersion` | `0.9.0` | 用于校验 `/api/health` 的版本号；默认值只是占位，实际运行时必须传本次版本 |
 | `-DataDir` | `%LOCALAPPDATA%\com.simem.xiaotu` | 测试用数据目录；**不要指向客户真实数据** |
@@ -130,8 +133,10 @@ C7560 指「指定初始化器（designated initializer）顺序与结构体成�
 ```powershell
 ssh pc@192.168.2.200
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\xiaotu-inventory\tools\win\verify.ps1 `
-  -Repo C:\dev\xiaotu-inventory -Installer C:\dev\xiaotu-inventory\dist\xiaotu-1.0.28-win64-setup.exe -ExpectedVersion 1.0.28 -Yes
+  -Installer C:\dev\xiaotu-inventory\dist\xiaotu-1.0.28-win64-setup.exe -ExpectedVersion 1.0.28 -Yes
 ```
+
+`-Repo` 会按脚本位置自动解析；只有脚本被拷到仓库外才需要显式传。
 
 `ui-checks.ps1` 要拉起并操作壳窗口，必须跑在**已登录的交互式桌面会话**里。ssh 默认落在 services 会话（Session 0），壳不会出现主窗口，脚本会报「第一次启动未出现主窗口」。此时用计划任务把脚本投到 console 会话执行：
 
