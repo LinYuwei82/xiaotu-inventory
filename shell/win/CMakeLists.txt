@@ -188,7 +188,13 @@ else()
   message(STATUS "更新公钥：未配置（将跳过 C++ 侧验签）")
 endif()
 
-add_executable(xiaotu-shell WIN32 main.cpp updater_win.cpp app.manifest)
+add_executable(xiaotu-shell WIN32
+  main.cpp
+  updater_win.cpp
+  shell_paths.cpp
+  shell_log.cpp
+  window_state.cpp
+  app.manifest)
 
 # 版本与图标资源：产品版本来自根 VERSION，图标与 macOS 同为候选 A。
 set(XIAOTU_WIN_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../../packaging/win/xiaotu.ico")
@@ -212,7 +218,9 @@ target_include_directories(xiaotu-shell PRIVATE
   "${_wv2_include_dir}"
   "${_core_include}"
   "${_third_party}"
-  "${CMAKE_CURRENT_SOURCE_DIR}")
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  # 宿主壳共享契约（host_contract.h / endpoint.h）。
+  "${CMAKE_CURRENT_SOURCE_DIR}/../common")
 target_link_directories(xiaotu-shell PRIVATE "${_wv2_lib_dir}")
 
 # 源码含中文字面量，MSVC 默认按系统代码页解析会出错。

@@ -32,6 +32,9 @@
 #include <system_error>
 #include <vector>
 
+#include "host_contract.h"
+#include "shell_paths.h"
+#include "win_encoding/encoding.h"
 #include "xiaotu/update.h"
 #include "xiaotu/update_engine.h"
 #include "xiaotu/log.h"
@@ -61,28 +64,10 @@ constexpr const char *const kBuildStampRef = kBuildStamp;  // 防优化器丢弃
 }
 
 // ---- 辅助工具 ----
-
-static std::wstring exeDirectory() {
-  wchar_t buf[MAX_PATH];
-  DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  if (len == 0 || len >= MAX_PATH) return L"";
-  std::wstring path(buf, len);
-  auto pos = path.find_last_of(L"\\");
-  if (pos == std::wstring::npos) return L"";
-  return path.substr(0, pos);
-}
-
-static std::wstring appDataDir() {
-  wchar_t buf[MAX_PATH];
-  DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-  std::wstring base = (len > 0 && len < MAX_PATH) ? std::wstring(buf, len) : exeDirectory();
-  std::wstring dir = base + L"\\com.simem.xiaotu";
-  CreateDirectoryW(dir.c_str(), nullptr);
-  return dir;
-}
+// 应用数据目录与建目录统一走 shell_paths（与 main.cpp 同一实现，应用标识来自 host_contract）。
 
 static std::wstring downloadDir() {
-  std::wstring dir = appDataDir() + L"\\downloads";
+  std::wstring dir = xiaotu::shell::app_data_dir() + L"\\downloads";
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir;
 }
@@ -345,7 +330,10 @@ struct UpdaterWin::Impl
       xiaotu::IStore {
   std::unique_ptr<xiaotu::UpdateEngine> engine;
 
-  static std::wstring statusPath() { return appDataDir() + L"\\updater_win.json"; }
+  static std::wstring statusPath() {
+    return xiaotu::shell::app_data_dir() + L"\\" +
+           win_encoding::utf8_to_wide(xiaotu::host::kWinUpdaterStateFile);
+  }
 
   // ITransport::fetch —— 拉清单；错误串沿用旧壳 "CODE:detail" 口径
   bool fetch(const std::string& url, std::string& body, std::string& err) override {
@@ -426,14 +414,14 @@ struct UpdaterWin::Impl
       if (reinterpret_cast<INT_PTR>(rc) <= 32) {
         return {false, "FAILED", "OPEN_FAILED=" + std::to_string(reinterpret_cast<INT_PTR>(rc))};
       }
-      return {true, "MANUAL", ""};
+      return {true, xiaotu::host::kCodeManual, ""};
     }
     // 安装版：静默安装，替换+重启交给 Inno。
     // 用 CreateProcessW 而非 ShellExecuteW：同步可判定（失败带真实
     // GetLastError 诊断码），且加 CREATE_BREAKAWAY_FROM_JOB 防御壳被
     // 外部 job 包裹时 setup 遭连坐（main.cpp job 侧已开 BREAKAWAY_OK）。
     // 本 setup 为 PrivilegesRequired=lowest，无需 UAC 提升，可直接启动。
-    const std::wstring logs_dir = appDataDir() + L"\\logs";
+    const std::wstring logs_dir = xiaotu::shell::app_data_dir() + L"\\logs";
     CreateDirectoryW(logs_dir.c_str(), nullptr);
     const std::wstring log_path = logs_dir + L"\\update-setup.log";
     // 旧日志先删：下面用「日志文件是否出现」判断 Inno 是否真的跑起来了，
@@ -449,7 +437,7 @@ struct UpdaterWin::Impl
           {"started_epoch", epochNow()},
       };
       FILE* mf = nullptr;
-      if (_wfopen_s(&mf, (appDataDir() + L"\\update-launch.json").c_str(), L"wb") == 0 && mf) {
+      if (_wfopen_s(&mf, (xiaotu::shell::app_data_dir() + L"\\update-launch.json").c_str(), L"wb") == 0 && mf) {
         const std::string text = marker.dump();
         fwrite(text.data(), 1, text.size(), mf);
         fclose(mf);
@@ -494,7 +482,7 @@ struct UpdaterWin::Impl
     if (!log_seen && exited) {
       return {false, "FAILED", "SETUP_EXITED_EARLY=" + std::to_string(exit_code)};
     }
-    return {true, "STARTED", ""};
+    return {true, xiaotu::host::kCodeStarted, ""};
   }
 
   // IClock::now_epoch
@@ -574,6 +562,9 @@ struct UpdaterWin::Impl
 // ---- UpdaterWin 单例 ----
 
 UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
+  // 状态文件写在应用数据目录下；首次运行时该目录可能还不存在（load 会静默失败，反而
+  // 让首查结果落不了盘）。
+  xiaotu::shell::ensure_directory(xiaotu::shell::app_data_dir());
   xiaotu::EngineConfig cfg;
   cfg.platform = "windows";
   cfg.channel = "stable";
@@ -715,12 +706,12 @@ void UpdaterWin::doCheck(const Completion& cb) {
   if (judged) {
     // 判定码映射（§5.4）：可用更新回版本号；其余「无更新」类（含已跳过、
     // 灰度未命中、通道不符）统一 NO_UPDATE，与旧壳前端文案一致。
-    if (last_result == "UPDATE_AVAILABLE") {
+    if (last_result == xiaotu::host::kCodeUpdateAvailable) {
       // 与 macOS 壳对齐：prefetch 开启时检出更新即后台预取（无头会话/无人
       // 点面板也能走通 下载→验签→pending 链路），安装仍须用户显式确认。
       // downloadUpdate 自带并发与状态防护，重复触发返回 ALREADY_RUNNING。
       if (st.value("prefetch", true)) downloadUpdate(nullptr);
-      if (cb) cb("UPDATE_AVAILABLE", st.value("version", ""));
+      if (cb) cb(xiaotu::host::kCodeUpdateAvailable, st.value("version", ""));
     } else {
       if (cb) cb("NO_UPDATE", "");
     }
@@ -759,11 +750,11 @@ void UpdaterWin::downloadUpdate(Completion cb) {
   // 旧壳口径：清单没给出待更新包（sha/url 缺失、无待更新版本）→ NO_PENDING_UPDATE。
   if (state != "UPDATE_AVAILABLE" && state != "FAILED" && state != "DONE") {
     log_warn("更新：下载被拒，没有待更新版本");
-    if (cb) cb("NO_PENDING_UPDATE", "");
+    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "");
     return;
   }
   if (st.value("manifest_setup_url", "").empty() || st.value("manifest_sha256", "").empty()) {
-    if (cb) cb("NO_PENDING_UPDATE", "");
+    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "");
     return;
   }
 
@@ -858,12 +849,12 @@ void UpdaterWin::start_install(Completion cb) {
     if (cb) cb(res.code, "");
     return;
   }
-  if (res.code == "NO_PENDING_UPDATE") {
-    if (cb) cb("NO_PENDING_UPDATE", "");
+  if (res.code == xiaotu::host::kCodeNoPendingUpdate) {
+    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "");
   } else if (res.code == "VERIFY_FAILED") {
     log_warn("更新：安装前校验失败，已丢弃坏包 " + res.error);
-    if (cb) cb("NO_PENDING_UPDATE", "PACKAGE_INVALID");
-  } else if (res.code == "UNAVAILABLE") {
+    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "PACKAGE_INVALID");
+  } else if (res.code == xiaotu::host::kCodeUnavailable) {
     if (cb) cb("UPDATE_UNAVAILABLE", res.error);
   } else {
     log_warn("更新：启动安装程序失败 " + res.error);
@@ -874,7 +865,7 @@ void UpdaterWin::start_install(Completion cb) {
 void UpdaterWin::setOptions(bool auto_check, bool prefetch, Completion cb) {
   // enabled 恒为 true：旧壳没有关总开关的入口，start() 即启用。
   impl_->engine->set_options(true, auto_check, prefetch);
-  if (cb) cb("UPDATED", "");
+  if (cb) cb(xiaotu::host::kCodeUpdated, "");
 }
 
 std::string UpdaterWin::statusJson() const {
@@ -887,7 +878,7 @@ std::string UpdaterWin::statusJson() const {
 void UpdaterWin::checkMinSupportedVersion(Completion cb) {
   // 简单实现：当前 shell 不直接查 health endpoint；让前端调壳内服务端的 /api/health
   // 或在 shell 里加一个直连。暂留 TODO。
-  if (cb) cb("UNAVAILABLE", "checkMinSupportedVersion 未实现");
+  if (cb) cb(xiaotu::host::kCodeUnavailable, "checkMinSupportedVersion 未实现");
 }
 
 std::string UpdaterWin::installResultJson() const {
@@ -895,7 +886,7 @@ std::string UpdaterWin::installResultJson() const {
   // apply-state.json + install-result.json，仅用于旧壳升级上来后的
   // 「更新成功」一次性提示；新壳安装不再产生这两份文件。1.1 删除本读取。
   // interrupted：apply-state 停在 installing 超过 600s（协助器/安装器中途没命）。
-  const std::wstring updates = appDataDir() + L"\\updates";
+  const std::wstring updates = xiaotu::shell::app_data_dir() + L"\\updates";
   nlohmann::json out = {{"apply", nullptr}, {"result", nullptr}, {"interrupted", false}};
   const std::string apply_text = readFileUtf8(updates + L"\\apply-state.json");
   if (!apply_text.empty()) {
@@ -931,11 +922,11 @@ std::string UpdaterWin::installResultJson() const {
   }
   // 新壳（mote 模式）拉起 setup 前落的标记：进程被安装器直接结束，
   // 只有这里能在下次启动判断「装成没装成」，并把 Inno 日志尾部带回给前端。
-  const std::string launch_text = readFileUtf8(appDataDir() + L"\\update-launch.json");
+  const std::string launch_text = readFileUtf8(xiaotu::shell::app_data_dir() + L"\\update-launch.json");
   if (!launch_text.empty()) {
     auto j = nlohmann::json::parse(launch_text, nullptr, false);
     if (!j.is_discarded() && j.is_object()) {
-      const std::string log_tail = readTailUtf8(appDataDir() + L"\\logs\\update-setup.log", 4000);
+      const std::string log_tail = readTailUtf8(xiaotu::shell::app_data_dir() + L"\\logs\\update-setup.log", 4000);
       if (!log_tail.empty()) j["setup_log_tail"] = log_tail;
       out["launch"] = j;
     }
@@ -948,10 +939,10 @@ std::string UpdaterWin::installResultJson() const {
 
 void UpdaterWin::ackInstallResult() {
   // 一次性展示：删掉结果文件与本次安装标记即完成 ack。
-  const std::wstring updates = appDataDir() + L"\\updates";
+  const std::wstring updates = xiaotu::shell::app_data_dir() + L"\\updates";
   DeleteFileW((updates + L"\\install-result.json").c_str());
   DeleteFileW((updates + L"\\apply-state.json").c_str());
-  DeleteFileW((appDataDir() + L"\\update-launch.json").c_str());
+  DeleteFileW((xiaotu::shell::app_data_dir() + L"\\update-launch.json").c_str());
 }
 
 }  // namespace xiaotu::updater

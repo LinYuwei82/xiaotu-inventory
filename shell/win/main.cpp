@@ -1,10 +1,12 @@
 // 小兔进销存 Windows 桌面壳
 //
-// 职责：拉起同目录的 xiaotu-server.exe（单机形态），从它的标准输出里取出
-// 一次性访问地址，用 WebView2 显示。关窗时终止子进程，不留孤儿。
+// 职责：拉起同目录的 xiaotu-server.exe（单机形态），从它的输出里取一次性访问地址，
+// 用 WebView2 显示。关窗时终止子进程，不留孤儿。
 //
-// 输出解析只用 ASCII 标记（"http://127.0.0.1:"、"/#t="），不依赖中文，
-// 因此服务端以 UTF-8 或 GBK 输出都能正确识别；只有给用户看错误信息时才做编码嗅探。
+// 握手优先用服务端写的单行 ASCII JSON（"XIAOTU_ENDPOINT "，见 shell/common/endpoint.h），
+// 按 pid 确认是本次拉起的实例；旧版服务端没有该行时回退到 "http://.../#t=" 标记。
+// 两条路径都不依赖中文，因此服务端以 UTF-8 或 GBK 输出都能正确识别；
+// 只有给用户看错误信息时才做编码嗅探。
 
 #include <windows.h>
 
@@ -31,7 +33,12 @@
 #include <functional>
 
 #include "WebView2.h"
+#include "endpoint.h"
+#include "host_contract.h"
+#include "shell_log.h"
+#include "shell_paths.h"
 #include "updater_win.h"
+#include "window_state.h"
 #include "win_encoding/encoding.h"
 #include "xiaotu/log.h"
 #include "nlohmann/json.hpp"
@@ -42,6 +49,15 @@
 #include <openssl/buffer.h>
 
 namespace {
+
+// 路径、启动日志、窗口记忆是纯平台逻辑，已拆到独立编译单元（见各自的 .h）。
+using xiaotu::shell::app_data_dir;
+using xiaotu::shell::boot_log;
+using xiaotu::shell::ensure_directory;
+using xiaotu::shell::exe_directory;
+using xiaotu::shell::load_window_state;
+using xiaotu::shell::save_window_state;
+using xiaotu::shell::WindowState;
 
 constexpr wchar_t kWindowClass[] = L"XiaotuShellWindow";
 constexpr wchar_t kWindowTitle[] = L"小兔进销存";
@@ -58,7 +74,6 @@ constexpr int kDefaultHeight = 840;
 // 单实例：Local\ 前缀表示"当前登录会话"，同一台机器上不同用户（含 RDP 会话）
 // 各有自己的实例，不会互相挤掉；不要换成 Global\。
 constexpr wchar_t kInstanceMutexName[] = L"Local\\xiaotu-shell-single-instance";
-constexpr wchar_t kWindowStateFileName[] = L"shell-window.txt";
 
 struct AppState {
   HWND hwnd = nullptr;
@@ -328,7 +343,7 @@ class UpdaterHost : public IDispatch {
           // 经 Job Object 带走 server 进程树。
           // MANUAL=绿色版只打开了 zip 目录：这里不能再关窗，否则用户什么都还没看到
           // 就「闪退」了；留在界面上按提示手动关闭并解压覆盖。
-          if (code == "STARTED" && g_shell_hwnd)
+          if (code == xiaotu::host::kCodeStarted && g_shell_hwnd)
             PostMessageW(g_shell_hwnd, WM_CLOSE, 0, 0);
         });
         return set_str("");
@@ -682,10 +697,34 @@ class NativeIoHost : public IDispatch {
 // 按打印布局创建 WebView2 打印设置。前端传来的 paper 即 /api/print/render 的
 // layout：width_mm / height_mm / margin_mm 已按横纵向换算好。PrintToPdf 的
 // 页面尺寸与边距单位是英寸；fit-width 缩放已由前端 CSS zoom 完成，这里固定
-// ScaleFactor=1.0，避免再缩一次。创建失败时返回 nullptr，回退到旧行为。
+// ScaleFactor=1.0，避免再缩一次。
+//
+// 纸型校验与 mm→pt 换算走 shell/common/host_contract.h，与 macOS 壳同一份实现：
+// 参数越界时不再静默套用（会打出尺寸不对的 PDF），而是返回 nullptr 并带上错误码，
+// 由调用方推送 printPdf error 事件。paper 缺字段时保持旧行为（用默认纸型）。
 ICoreWebView2PrintSettings* make_print_settings(ICoreWebView2Environment* env,
-                                                const nlohmann::json& paper) {
+                                                const nlohmann::json& paper,
+                                                std::string* failure_code) {
   if (!env || !paper.is_object()) return nullptr;
+
+  const bool has_paper = paper.contains("width_mm") && paper["width_mm"].is_number() &&
+                         paper.contains("height_mm") && paper["height_mm"].is_number();
+  xiaotu::host::PaperSpec spec;
+  if (has_paper) {
+    xiaotu::host::PaperFailure failure;
+    const double margin_mm =
+        paper.contains("margin_mm") && paper["margin_mm"].is_number()
+            ? paper["margin_mm"].get<double>()
+            : 0.0;
+    const bool landscape = paper.value("landscape", false);
+    if (!xiaotu::host::make_paper_spec(paper["width_mm"].get<double>(),
+                                       paper["height_mm"].get<double>(), margin_mm, landscape,
+                                       spec, failure)) {
+      if (failure_code) *failure_code = failure.code;
+      return nullptr;
+    }
+  }
+
   ICoreWebView2Environment6* env6 = nullptr;
   if (FAILED(env->QueryInterface(IID_PPV_ARGS(&env6))) || !env6) return nullptr;
   ICoreWebView2PrintSettings* settings = nullptr;
@@ -693,16 +732,12 @@ ICoreWebView2PrintSettings* make_print_settings(ICoreWebView2Environment* env,
   env6->Release();
   if (FAILED(hr) || !settings) return nullptr;
 
-  constexpr double kMmPerInch = 25.4;
-  auto number_of = [&paper](const char* key) {
-    return paper.contains(key) && paper[key].is_number() ? paper[key].get<double>() : 0.0;
-  };
-  const double width_mm = number_of("width_mm");
-  const double height_mm = number_of("height_mm");
-  if (width_mm > 0) settings->put_PageWidth(width_mm / kMmPerInch);
-  if (height_mm > 0) settings->put_PageHeight(height_mm / kMmPerInch);
-  if (paper.contains("margin_mm") && paper["margin_mm"].is_number()) {
-    const double margin = paper["margin_mm"].get<double>() / kMmPerInch;
+  if (has_paper) {
+    // PaperSpec 用磅；WebView2 用英寸（1 in = 72 pt）。
+    constexpr double kPtPerInch = 72.0;
+    settings->put_PageWidth(spec.width_pt / kPtPerInch);
+    settings->put_PageHeight(spec.height_pt / kPtPerInch);
+    const double margin = spec.margin_pt / kPtPerInch;
     settings->put_MarginLeft(margin);
     settings->put_MarginRight(margin);
     settings->put_MarginTop(margin);
@@ -799,7 +834,16 @@ class WebMessageReceivedHandler final
         if (SUCCEEDED(webview_->QueryInterface(IID_PPV_ARGS(&wv7)))) {
           const nlohmann::json paper =
               j.contains("paper") && j["paper"].is_object() ? j["paper"] : nlohmann::json::object();
-          ICoreWebView2PrintSettings* settings = make_print_settings(env_, paper);
+          std::string paper_error;
+          ICoreWebView2PrintSettings* settings = make_print_settings(env_, paper, &paper_error);
+          if (!paper_error.empty()) {
+            // 纸型参数非法：不生成尺寸错误的 PDF，直接把稳定错误码推回前端。
+            nlohmann::json err = {
+                {"event", "printPdf"}, {"code", "error"}, {"message", paper_error}};
+            post_web_message_json(err.dump());
+            wv7->Release();
+            return S_OK;
+          }
           wv7->PrintToPdf(dr.path.c_str(), settings, new PrintToPdfCompleted());
           if (settings) settings->Release();
           wv7->Release();
@@ -818,30 +862,14 @@ class WebMessageReceivedHandler final
   ICoreWebView2Environment* env_ = nullptr;
 };
 
-// ---------- 文本与路径 ----------
+// ---------- 启动参数与窗口状态 ----------
 UINT g_startup_timeout_ms = kDefaultStartupTimeoutMs;
 // 单实例互斥体句柄，进程存活期间一直持有。
 HANDLE g_instance_mutex = nullptr;
 
-// ---------- 文本与路径 ----------
-
 // 服务端可能输出 UTF-8 或 GBK：先按 UTF-8 严格解码，失败再按系统代码页。
 std::wstring decode_output(const std::string& bytes) {
   return win_encoding::utf8_to_wide(win_encoding::decode_strict_utf8_or_acp(bytes));
-}
-
-std::wstring exe_directory() {
-  std::vector<wchar_t> buf(MAX_PATH);
-  for (;;) {
-    DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    if (len == 0) return std::wstring();
-    if (len < buf.size() - 1) {
-      std::wstring path(buf.data(), len);
-      size_t pos = path.find_last_of(L'\\');
-      return pos == std::wstring::npos ? std::wstring() : path.substr(0, pos);
-    }
-    buf.resize(buf.size() * 2);
-  }
 }
 
 void show_error(const std::wstring& text, UINT icon = MB_ICONERROR) {
@@ -856,45 +884,7 @@ std::wstring output_tail(size_t limit = 1200) {
   return decode_output(g_app.output_bytes.substr(g_app.output_bytes.size() - limit));
 }
 
-// ---------- 路径、启动参数与窗口状态 ----------
-
-// 与服务端同一域：%LOCALAPPDATA%\com.simem.xiaotu
-std::wstring app_data_dir() {
-  wchar_t buf[MAX_PATH];
-  DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-  std::wstring base = (len > 0 && len < MAX_PATH) ? std::wstring(buf, len) : exe_directory();
-  return base + L"\\com.simem.xiaotu";
-}
-
-void ensure_directory(const std::wstring& dir) {
-  size_t pos = dir.find(L'\\');
-  while (pos != std::wstring::npos) {
-    CreateDirectoryW(dir.substr(0, pos).c_str(), nullptr);
-    pos = dir.find(L'\\', pos + 1);
-  }
-  CreateDirectoryW(dir.c_str(), nullptr);
-}
-
-// 启动耗时打点（方案：启动速度优化 P0-1）：追加写数据目录 shell-boot.log，
-// 毫秒数为相对 WinMain 入口的耗时；任何失败静默，不影响启动。
-constexpr wchar_t kBootLogFileName[] = L"shell-boot.log";
-LARGE_INTEGER g_boot_t0 = {};
-LARGE_INTEGER g_boot_freq = {};
-void boot_log(const wchar_t* stage) {
-  if (g_boot_t0.QuadPart == 0) return;
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
-  const long long freq = g_boot_freq.QuadPart ? g_boot_freq.QuadPart : 1;
-  const long long ms = static_cast<long long>((now.QuadPart - g_boot_t0.QuadPart) * 1000 / freq);
-  const std::wstring dir = app_data_dir();
-  ensure_directory(dir);
-  FILE* file = nullptr;
-  if (_wfopen_s(&file, (dir + L"\\" + kBootLogFileName).c_str(), L"a, ccs=UTF-8") != 0 ||
-      file == nullptr)
-    return;
-  fwprintf(file, L"%lldms %s\n", ms, stage);
-  fclose(file);
-}
+// ---------- 启动参数 ----------
 
 bool parse_timeout_seconds(const wchar_t* text, UINT* out_ms) {
   if (!text || !*text) return false;
@@ -933,66 +923,6 @@ void resolve_startup_timeout() {
     }
   }
   LocalFree(argv);
-}
-
-struct WindowState {
-  RECT rc{};
-  bool maximized = false;
-  bool valid = false;
-};
-
-// 只接受"至少 200x100 落在某个显示器工作区内"的矩形，换显示器/分辨率变小后自动回退默认值。
-bool visible_on_monitor(const RECT& rc) {
-  if (rc.right - rc.left < 400 || rc.bottom - rc.top < 300) return false;
-  HMONITOR monitor = MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
-  if (!monitor) return false;
-  MONITORINFO info{};
-  info.cbSize = sizeof(info);
-  if (!GetMonitorInfoW(monitor, &info)) return false;
-  RECT inter{};
-  if (!IntersectRect(&inter, &rc, &info.rcWork)) return false;
-  return (inter.right - inter.left) >= 200 && (inter.bottom - inter.top) >= 100;
-}
-
-WindowState load_window_state() {
-  WindowState state;
-  const std::wstring path = app_data_dir() + L"\\" + kWindowStateFileName;
-  FILE* file = nullptr;
-  if (_wfopen_s(&file, path.c_str(), L"r, ccs=UTF-8") != 0 || file == nullptr) return state;
-  wchar_t line[128] = {};
-  if (fgetws(line, 128, file)) {
-    long x = 0, y = 0, w = 0, h = 0;
-    int maximized = 0;
-    if (swscanf_s(line, L"%ld %ld %ld %ld %d", &x, &y, &w, &h, &maximized) == 5) {
-      RECT rc{x, y, x + w, y + h};
-      if (visible_on_monitor(rc)) {
-        state.rc = rc;
-        state.maximized = maximized != 0;
-        state.valid = true;
-      }
-    }
-  }
-  fclose(file);
-  return state;
-}
-
-void save_window_state(HWND hwnd) {
-  if (!hwnd) return;
-  WINDOWPLACEMENT placement{};
-  placement.length = sizeof(placement);
-  if (!GetWindowPlacement(hwnd, &placement)) return;
-  // 最大化时用 rcNormalPosition，恢复后仍回到原来的大小与位置。
-  const RECT rc = placement.rcNormalPosition;
-  const int maximized = (placement.showCmd == SW_SHOWMAXIMIZED) ? 1 : 0;
-
-  const std::wstring dir = app_data_dir();
-  ensure_directory(dir);
-  const std::wstring path = dir + L"\\" + kWindowStateFileName;
-  FILE* file = nullptr;
-  if (_wfopen_s(&file, path.c_str(), L"w, ccs=UTF-8") != 0 || file == nullptr) return;
-  fwprintf(file, L"%ld %ld %ld %ld %d\n", rc.left, rc.top, rc.right - rc.left,
-           rc.bottom - rc.top, maximized);
-  fclose(file);
 }
 
 // 第二个实例：把已有窗口提到前台后退出。
@@ -1079,7 +1009,20 @@ bool launch_server(std::wstring* error) {
   return true;
 }
 
-// 从累积输出里找一次性访问地址：http://.../#t=<hex>
+// 结构化握手优先：服务端写的一行 XIAOTU_ENDPOINT {...}（解析见 shell/common/endpoint.h）。
+// pid 必须与本次拉起的子进程一致，防止误用别的实例残留的输出。
+bool extract_endpoint(const std::string& data, std::wstring* url) {
+  const xiaotu::host::Endpoint ep = xiaotu::host::parse_endpoint(data);
+  if (!ep.ok) return false;
+  if (ep.pid != 0 && g_app.child != nullptr) {
+    const auto child_pid = static_cast<unsigned long long>(GetProcessId(g_app.child));
+    if (ep.pid != child_pid) return false;
+  }
+  *url = win_encoding::utf8_to_wide(ep.url);
+  return true;
+}
+
+// 旧版服务端没有握手行时的回退：从输出里找一次性访问地址 http://.../#t=<hex>。
 bool extract_url(const std::string& data, std::wstring* url) {
   const std::string marker = "/#t=";
   size_t marker_pos = data.find(marker);
@@ -1112,7 +1055,7 @@ void start_reader() {
       }
       if (!reported) {
         std::wstring url;
-        if (extract_url(acc, &url)) {
+        if (extract_endpoint(acc, &url) || extract_url(acc, &url)) {
           reported = true;
           auto* heap = new std::wstring(url);
           if (!PostMessageW(g_app.hwnd, kMsgServerUrl, 0, reinterpret_cast<LPARAM>(heap))) {
@@ -1431,8 +1374,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
-  QueryPerformanceFrequency(&g_boot_freq);
-  QueryPerformanceCounter(&g_boot_t0);
+  xiaotu::shell::boot_log_init();
   boot_log(L"WinMain入口");
   // 更新模块的 log_info/log_warn 落盘（GUI 子系统无 stderr，不初始化日志即全丢）。
   // 与 server 分文件写（shell.log），避免两进程各自轮转同一 app.log 竞态。

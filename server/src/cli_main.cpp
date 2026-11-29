@@ -32,7 +32,10 @@
 #include "xiaotu/restore_wizard.h"
 #include "xiaotu/runtime_tuning.h"
 #include "xiaotu/services.h"
+#include "xiaotu/update.h"
 #include "win_encoding/encoding.h"
+
+#include "nlohmann/json.hpp"
 
 #if defined(__APPLE__) && defined(XIAOTU_WEBVIEW_SHELL)
 #include "webview.h"
@@ -41,6 +44,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace {
@@ -591,6 +596,27 @@ int main(int argc, char** argv) {
       // 汇入同一管道，解析 /#t= 不受影响。
       std::cout << "服务地址: " << base << std::endl;
       std::cerr << "访问地址: " << url << std::endl;
+      // 机器可读握手行（单行 ASCII JSON，解析实现见 shell/common/endpoint.h）：
+      // 桌面壳据 pid 确认这是自己拉起的实例，直接取 url，不再解析中文或依赖输出编码。
+      // token 仍然只出现在 stderr，不写 stdout、不落盘、不进日志。
+      {
+        unsigned long long pid = 0;
+#if defined(_WIN32)
+        pid = static_cast<unsigned long long>(GetCurrentProcessId());
+#else
+        pid = static_cast<unsigned long long>(getpid());
+#endif
+        const nlohmann::json endpoint{
+            {"schema", 1},
+            {"version", xiaotu::current_product_version()},
+            {"build", static_cast<unsigned long long>(xiaotu::current_build_number())},
+            {"pid", pid},
+            {"port", port},
+            {"base_url", base},
+            {"url", url},
+        };
+        std::cerr << "XIAOTU_ENDPOINT " << endpoint.dump() << std::endl;
+      }
 #if defined(XIAOTU_HAS_WEBVIEW)
       const int code = xiaotu::platform::run_webview(url, "小兔进销存");
       http.stop();

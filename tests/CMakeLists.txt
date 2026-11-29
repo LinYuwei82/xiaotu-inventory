@@ -87,6 +87,15 @@ target_include_directories(xiaotu_print_paper_smoke
 
 add_test(NAME print_paper_smoke COMMAND xiaotu_print_paper_smoke)
 
+# 壳与服务端的启动握手行（shell/common/endpoint.h）：纯 C++，mac 上即可回归。
+add_executable(xiaotu_endpoint_parse_smoke
+               "${CMAKE_CURRENT_SOURCE_DIR}/endpoint_parse_smoke.cpp")
+target_include_directories(xiaotu_endpoint_parse_smoke
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/common"
+                                   "${CMAKE_SOURCE_DIR}/third_party")
+
+add_test(NAME endpoint_parse_smoke COMMAND xiaotu_endpoint_parse_smoke)
+
 add_executable(xiaotu_update_smoke "${CMAKE_CURRENT_SOURCE_DIR}/update_smoke.cpp")
 target_link_libraries(xiaotu_update_smoke PRIVATE xiaotu_core)
 target_compile_definitions(xiaotu_update_smoke PRIVATE

@@ -1,7 +1,8 @@
 # 小兔进销存 Windows 桌面壳
 
 独立的 Win32 + WebView2 壳：启动时拉起同目录的 `xiaotu-server.exe`（单机形态，仅监听
-127.0.0.1），从它的标准输出解析一次性访问地址，用 WebView2 打开；关窗时终止子进程。
+127.0.0.1），从它的输出里取一次性访问地址（优先解析机器可读的 `XIAOTU_ENDPOINT` 握手行，
+旧版服务端回退到 `/#t=` 标记），用 WebView2 打开；关窗时终止子进程。
 
 本工程**不接入顶层 CMake 构建**，根 `CMakeLists.txt`、`CMakePresets.json`、
 `shell/CMakeLists.txt` 均不受影响。
@@ -89,7 +90,8 @@ $env:XIAOTU_SHELL_STARTUP_TIMEOUT = '60'; .\xiaotu-shell.exe
 
 | 关注点 | 做法 |
 | --- | --- |
-| 输出解析 | 只匹配 ASCII 标记 `http://` 与 `/#t=<hex>`，不依赖中文，UTF-8 / GBK 输出都能识别 |
+| 输出解析 | 优先读服务端的一行 `XIAOTU_ENDPOINT {json}`（纯 ASCII，见 `shell/common/endpoint.h`）：按 pid 确认是本次拉起的实例，直接取 `url`；旧版服务端没有该行时回退到 `http://…/#t=<hex>` 标记，两种情况都不依赖中文与输出编码 |
+| PDF 导出 | `PrintToPdf` + 保存对话框（`native_io`/`printPdf`）；纸型校验与 mm→pt 换算复用 `shell/common/host_contract.h`，参数越界直接回 `PAPER_SIZE_INVALID` / `PAPER_MARGIN_INVALID`，不生成尺寸错误的 PDF |
 | 编码 | 错误信息展示时才嗅探编码：先按 UTF-8 严格解码，失败回落系统代码页（936） |
 | 子进程生命周期 | 子进程加入带 `KILL_ON_JOB_CLOSE` 的 Job 对象；关窗时先等退出、超时再 `TerminateProcess`，壳崩溃也不会留孤儿 |
 | 单实例 | `CreateMutexW` + `Local\` 命名互斥体；`FindWindowW` 找到旧窗口后 `ShowWindow` + `SetForegroundWindow` |
