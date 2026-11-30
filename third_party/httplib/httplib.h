@@ -4383,7 +4383,23 @@ bool read_content(Stream &strm, T &x, size_t payload_max_length, int &status,
         auto exceed_payload_max_length = false;
 
         if (is_chunked_transfer_encoding(x.headers)) {
-          ret = read_content_chunked(strm, x, out);
+          // 本地补丁 [XIAOTU-PATCH:httplib-chunked-limit-1]：chunked 分支此前完全
+          // 不受 payload_max_length 约束，未登录请求可发超大 chunked body 耗尽内存。
+          // 这里按累计实际字节数拦截，超限让外层置 413 并中止读取。
+          // 说明与升级复核见 docs/第三方补丁.md。
+          size_t received = 0;
+          ContentReceiverWithProgress limited =
+              [&](const char *data, size_t data_length, uint64_t offset,
+                  uint64_t total_length) {
+                if (data_length > payload_max_length ||
+                    received > payload_max_length - data_length) {
+                  exceed_payload_max_length = true;
+                  return false;
+                }
+                received += data_length;
+                return out(data, data_length, offset, total_length);
+              };
+          ret = read_content_chunked(strm, x, std::move(limited));
         } else if (!has_header(x.headers, "Content-Length")) {
           // 本地补丁 [XIAOTU-PATCH:httplib-empty-body-1]：请求方（浏览器 fetch、
           // 脚本等）漏带 Content-Length 时按空 body 处理，不等待连接关闭/读超时；
