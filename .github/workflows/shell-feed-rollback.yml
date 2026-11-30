@@ -157,13 +157,14 @@ jobs:
           sys.path.insert(0, "tools/release")
           import manifest_v2
           from pathlib import Path
-          seed = manifest_v2.load_seed(Path(sys.argv[1]))
+          seed = manifest_v2.load_private_seed(Path(sys.argv[1]))
           pub = manifest_v2.ed25519_pubkey(seed)
           for name in ("shell-relayup", "shell-relayup-tree"):
               base = f"https://dl.xiaotu.online/xiaotu/updates/{sys.argv[2]}/{name}/manifest.json"
               req = urllib.request.Request(base, headers={"Cache-Control": "no-cache"})
               data = urllib.request.urlopen(req, timeout=30).read()
-              sig = base64.b64decode(urllib.request.urlopen(req.url + ".sig", timeout=30).read().strip())
+              sig_req = urllib.request.Request(req.url + ".sig", headers={"Cache-Control": "no-cache"})
+              sig = base64.b64decode(urllib.request.urlopen(sig_req, timeout=30).read().strip())
               if not manifest_v2.ed25519_verify(pub, data, sig):
                   raise SystemExit(f"{name} 线上验签失败")
               body = json.loads(data)
