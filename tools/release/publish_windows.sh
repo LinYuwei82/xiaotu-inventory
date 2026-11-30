@@ -333,23 +333,30 @@ if [ -n "$RELEASE_NOTES_URL" ]; then
 fi
 
 # ---- 壳专属更新：v2 shell 清单 + relayup 单文件源 ----
-# file：清单写 artifacts.shell，壳走 relayup file 模式只替换 xiaotu-shell.exe；
+# file：清单写 artifacts.shell，安装版走 relayup file 模式只替换 xiaotu-shell.exe；
+# file+tree：同时发布 artifacts.shell-tree，绿色版走 relayup archive 模式整树替换；
 # inno：清单写 artifacts.setup，多文件 / 跨 DLL 版本走 Inno 安装包；
 # skip：本次不动壳清单（例如只改服务端、不想触发壳重启）。
 SHELL_UPDATE_MODE="${SHELL_UPDATE_MODE:-auto}"
 SHELL_ARTIFACT_LOCAL=""
+SHELL_TREE_ARTIFACT_LOCAL=""
 SHELL_MANIFEST_LOCAL=""
 SHELL_RELAYUP_MANIFEST_LOCAL=""
 SHELL_RELAYUP_SIG_LOCAL=""
+SHELL_TREE_MANIFEST_LOCAL=""
+SHELL_TREE_SIG_LOCAL=""
 SHELL_ARTIFACT_KEY=""
+SHELL_TREE_ARTIFACT_KEY=""
 SHELL_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell/manifest.json"
 SHELL_RELAYUP_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell-relayup/manifest.json"
 SHELL_RELAYUP_SIG_KEY="$SHELL_RELAYUP_MANIFEST_KEY.sig"
+SHELL_TREE_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell-relayup-tree/manifest.json"
+SHELL_TREE_SIG_KEY="$SHELL_TREE_MANIFEST_KEY.sig"
 
 if [ "$NOTES_ONLY" != "true" ]; then
   if [ "$SHELL_UPDATE_MODE" = "auto" ]; then
     if [ -f "$ZIP_PATH" ]; then
-      SHELL_UPDATE_MODE="file"
+      SHELL_UPDATE_MODE="file+tree"
     elif [ -f "$SETUP_PATH" ]; then
       SHELL_UPDATE_MODE="inno"
     else
@@ -357,8 +364,8 @@ if [ "$NOTES_ONLY" != "true" ]; then
     fi
   fi
   case "$SHELL_UPDATE_MODE" in
-    file)
-      [ -f "$ZIP_PATH" ] || { echo "SHELL_UPDATE_MODE=file 需要绿色包：$ZIP_PATH" >&2; exit 1; }
+    file|file+tree)
+      [ -f "$ZIP_PATH" ] || { echo "SHELL_UPDATE_MODE=$SHELL_UPDATE_MODE 需要绿色包：$ZIP_PATH" >&2; exit 1; }
       SHELL_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-shell-${VERSION}-win64.exe"
       python3 - "$ZIP_PATH" "$SHELL_ARTIFACT_LOCAL" <<'PY_SHELL_EXTRACT'
 import sys, zipfile
@@ -386,17 +393,43 @@ PY_SHELL_EXTRACT
       python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
         --manifest "$SHELL_RELAYUP_MANIFEST_LOCAL" --signature "$SHELL_RELAYUP_SIG_LOCAL" \
         --pub "$SIGNING_PUB" --artifact "$SHELL_ARTIFACT_LOCAL"
+      SHELL_ARTIFACTS=("shell=$SHELL_ARTIFACT_LOCAL")
+
+      if [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
+        # 绿色版整树归档：去掉标准 zip 的顶层目录，根目录即安装根内容。
+        SHELL_TREE_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-shell-${VERSION}-win64-tree.zip"
+        SHELL_TREE_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-shell-${VERSION}-win64-tree.zip"
+        python3 "$REPO_ROOT/tools/release/make_tree_zip.py" \
+          --src "$ZIP_PATH" --out "$SHELL_TREE_ARTIFACT_LOCAL"
+        SHELL_TREE_MANIFEST_LOCAL="$DIST_DIR/shell-relayup-tree/manifest.json"
+        SHELL_TREE_SIG_LOCAL="$SHELL_TREE_MANIFEST_LOCAL.sig"
+        python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
+          --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
+          --artifact "$SHELL_TREE_ARTIFACT_LOCAL" --archive \
+          --artifact-url "$CDN_DOMAIN/$SHELL_TREE_ARTIFACT_KEY" \
+          --signature-url "manifest.json.sig" \
+          --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
+          --out-dir "$DIST_DIR/shell-relayup-tree"
+        python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
+          --manifest "$SHELL_TREE_MANIFEST_LOCAL" --signature "$SHELL_TREE_SIG_LOCAL" \
+          --pub "$SIGNING_PUB" --artifact "$SHELL_TREE_ARTIFACT_LOCAL" --archive
+        SHELL_ARTIFACTS+=("shell-tree=$SHELL_TREE_ARTIFACT_LOCAL")
+      fi
+
       SHELL_MANIFEST_LOCAL="$DIST_DIR/shell/manifest.json"
       SHELL_MANIFEST_ARGS=(generate --product "$PRODUCT" --channel "$CHANNEL"
-        --platform windows --version "$VERSION" --build "$BUILD" --min-os "$MIN_OS"
-        --artifact "shell=$SHELL_ARTIFACT_LOCAL" --key-id "$KEY_ID"
-        --key "$SIGNING_KEY" --out "$SHELL_MANIFEST_LOCAL"
-        --rollout "${ROLLOUT_PERCENT:-100}")
+        --platform windows --version "$VERSION" --build "$BUILD" --min-os "$MIN_OS")
+      for _artifact in "${SHELL_ARTIFACTS[@]}"; do
+        SHELL_MANIFEST_ARGS+=(--artifact "$_artifact")
+      done
+      SHELL_MANIFEST_ARGS+=(--key-id "$KEY_ID" --key "$SIGNING_KEY"
+        --out "$SHELL_MANIFEST_LOCAL" --rollout "${ROLLOUT_PERCENT:-100}")
       [ -n "$RELEASE_NOTES_URL" ] && SHELL_MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
       python3 "$REPO_ROOT/tools/release/manifest_v2.py" "${SHELL_MANIFEST_ARGS[@]}"
-      python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
-        --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" \
-        --artifact "shell=$SHELL_ARTIFACT_LOCAL"
+      for _artifact in "${SHELL_ARTIFACTS[@]}"; do
+        python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
+          --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" --artifact "$_artifact"
+      done
       ;;
     inno)
       [ -f "$SETUP_PATH" ] || { echo "SHELL_UPDATE_MODE=inno 需要安装包：$SETUP_PATH" >&2; exit 1; }
@@ -416,7 +449,7 @@ PY_SHELL_EXTRACT
       echo "[shell] SHELL_UPDATE_MODE=skip：本次不发布壳更新清单"
       ;;
     *)
-      echo "SHELL_UPDATE_MODE 必须是 file / inno / skip：$SHELL_UPDATE_MODE" >&2; exit 1 ;;
+      echo "SHELL_UPDATE_MODE 必须是 file / file+tree / inno / skip：$SHELL_UPDATE_MODE" >&2; exit 1 ;;
   esac
 fi
 
@@ -601,7 +634,7 @@ if [ "$OSS_SKIP" != "true" ]; then
   oss_upload "$MANIFEST_LOCAL" "$MANIFEST_KEY" \
     "no-cache, max-age=60" "application/json"
   if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-    if [ "$SHELL_UPDATE_MODE" = "file" ]; then
+    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
       echo "===== ④d 上传壳单文件 → $SHELL_ARTIFACT_KEY"
       oss_upload "$SHELL_ARTIFACT_LOCAL" "$SHELL_ARTIFACT_KEY" \
         "public, max-age=31536000, immutable" "application/octet-stream"
@@ -610,6 +643,16 @@ if [ "$OSS_SKIP" != "true" ]; then
         "no-cache, max-age=60" "application/json"
       oss_upload "$SHELL_RELAYUP_SIG_LOCAL" "$SHELL_RELAYUP_SIG_KEY" \
         "no-cache, max-age=60" "text/plain; charset=utf-8"
+      if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
+        echo "===== ④d 上传壳整树归档 → $SHELL_TREE_ARTIFACT_KEY"
+        oss_upload "$SHELL_TREE_ARTIFACT_LOCAL" "$SHELL_TREE_ARTIFACT_KEY" \
+          "public, max-age=31536000, immutable" "application/zip"
+        echo "===== ④d 上传壳整树 relayup 清单 → $SHELL_TREE_MANIFEST_KEY"
+        oss_upload "$SHELL_TREE_MANIFEST_LOCAL" "$SHELL_TREE_MANIFEST_KEY" \
+          "no-cache, max-age=60" "application/json"
+        oss_upload "$SHELL_TREE_SIG_LOCAL" "$SHELL_TREE_SIG_KEY" \
+          "no-cache, max-age=60" "text/plain; charset=utf-8"
+      fi
     fi
     echo "===== ④d 上传壳清单 → $SHELL_MANIFEST_KEY"
     oss_upload "$SHELL_MANIFEST_LOCAL" "$SHELL_MANIFEST_KEY" \
@@ -636,7 +679,12 @@ else
     echo "===== ④ [dry-run] 将上传 $RELAYUP_ARTIFACT_KEY + $RELAYUP_MANIFEST_KEY"
   fi
   if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-    [ "$SHELL_UPDATE_MODE" = "file" ] && echo "===== ④ [dry-run] 将上传 $SHELL_ARTIFACT_KEY + $SHELL_RELAYUP_MANIFEST_KEY"
+    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
+      echo "===== ④ [dry-run] 将上传 $SHELL_ARTIFACT_KEY + $SHELL_RELAYUP_MANIFEST_KEY"
+    fi
+    if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
+      echo "===== ④ [dry-run] 将上传 $SHELL_TREE_ARTIFACT_KEY + $SHELL_TREE_MANIFEST_KEY"
+    fi
     echo "===== ④ [dry-run] 将上传 $SHELL_MANIFEST_KEY"
   fi
 fi
@@ -681,9 +729,13 @@ if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
 fi
 if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
   echo "壳清单（$SHELL_UPDATE_MODE）：          $CDN_DOMAIN/$SHELL_MANIFEST_KEY"
-  if [ "$SHELL_UPDATE_MODE" = "file" ]; then
+  if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
     echo "  壳 relayup 清单：          $CDN_DOMAIN/$SHELL_RELAYUP_MANIFEST_KEY"
     echo "  壳单文件：                $CDN_DOMAIN/$SHELL_ARTIFACT_KEY"
+  fi
+  if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
+    echo "  壳整树 relayup 清单：      $CDN_DOMAIN/$SHELL_TREE_MANIFEST_KEY"
+    echo "  壳整树归档：              $CDN_DOMAIN/$SHELL_TREE_ARTIFACT_KEY"
   fi
 fi
 echo ""

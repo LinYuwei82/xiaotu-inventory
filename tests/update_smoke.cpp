@@ -494,6 +494,21 @@ int main() {
             win_shell_manifest.artifact_role == "setup",
         "未偏好 shell 时仍取 setup（Inno 通道）");
 
+  // 绿色版整树归档：prefer_shell_tree=true 优先 shell-tree；否则仍按 shell 单文件。
+  auto win_tree = win_shell;
+  win_tree["platforms"]["windows"]["artifacts"]["shell-tree"] = {
+      {"url", "https://dl.xiaotu.online/xiaotu/xiaotu-shell-1.4.3-win64-tree.zip"},
+      {"size", 5400000},
+      {"sha256", std::string(64, '7')}};
+  xiaotu::UpdateManifest win_tree_manifest;
+  check(xiaotu::parse_manifest(win_tree, "windows", win_tree_manifest, error, true, true, true) &&
+            win_tree_manifest.artifact_role == "shell-tree" &&
+            win_tree_manifest.url.find("-tree.zip") != std::string::npos,
+        "prefer_shell_tree（绿色版）优先整树归档");
+  check(xiaotu::parse_manifest(win_tree, "windows", win_tree_manifest, error, false, true, false) &&
+            win_tree_manifest.artifact_role == "shell",
+        "未偏好整树时仍取 shell 单文件（安装版）");
+
   xiaotu::UpdateManifest first_manifest;
   check(xiaotu::parse_manifest(v2_base_manifest(), first_manifest, error) &&
             first_manifest.platform == "macos",

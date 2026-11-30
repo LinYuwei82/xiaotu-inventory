@@ -455,7 +455,8 @@ bool UpdateEngine::check(bool manual) {
   if (ok) {
     ManifestError merr;
     if (!parse_manifest(body_json, cfg_.platform, manifest, merr,
-                        cfg_.prefer_portable_artifact, cfg_.prefer_shell_artifact)) {
+                        cfg_.prefer_portable_artifact, cfg_.prefer_shell_artifact,
+                        cfg_.prefer_shell_tree_artifact)) {
       ok = false;
       error = merr.code.empty() ? "MANIFEST_INVALID" : merr.code;
     }

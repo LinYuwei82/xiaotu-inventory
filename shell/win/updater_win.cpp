@@ -152,6 +152,23 @@ static bool isShellPackagePath(const std::wstring& path) {
   return name.find(L"xiaotu-shell-") != std::wstring::npos;
 }
 
+// 绿色版整树产物：xiaotu-shell-<ver>-win64-tree.zip（根目录即安装根内容）。
+static bool isShellTreePackagePath(const std::wstring& path) {
+  const std::wstring name = fs::path(path).filename().wstring();
+  if (name.size() < 4 || _wcsicmp(name.c_str() + name.size() - 4, L".zip") != 0) {
+    return false;
+  }
+  return name.find(L"xiaotu-shell-") != std::wstring::npos &&
+         name.find(L"-tree.zip") != std::wstring::npos;
+}
+
+static bool revealInExplorer(const std::wstring& path) {
+  const std::wstring params = L"/select,\"" + path + L"\"";
+  const auto rc = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(),
+                                nullptr, SW_SHOWNORMAL);
+  return reinterpret_cast<INT_PTR>(rc) > 32;
+}
+
 // ---- WinHTTP 拉清单/下载 ----
 
 // 命令行参数加双引号（含空格路径）；内部引号按 Windows 规则翻倍。
@@ -436,34 +453,40 @@ struct UpdaterWin::Impl
     if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
       return {false, "FAILED", "PENDING_MISSING"};
     }
-    // 壳单文件：走 relayup file 模式，只替换 install_root/xiaotu-shell.exe。
+    // 壳单文件 / 绿色版整树：走 relayup，分别用 file / archive 模式。
     // 引擎已按清单完成下载 + SHA256 校验；relayup 会用自己签名的 feed 再校验一次，
     // 然后拉起更新器等本进程退出后替换并重启。这里返回 STARTED，main.cpp 收到后
     // PostMessage WM_CLOSE，WM_DESTROY → shutdown_child 先停 server 再退出。
     const auto st = engine->status();
-    const bool shell_role = st.value("manifest_artifact_role", "") == "shell";
-    if (shell_role || isShellPackagePath(path)) {
+    const std::string role = st.value("manifest_artifact_role", "");
+    const bool tree_role = role == "shell-tree" || isShellTreePackagePath(path);
+    const bool file_role = role == "shell" ||
+                           (!tree_role && isShellPackagePath(path));
+    if (tree_role || file_role) {
       if (!relayup_ok) {
         return {false, "FAILED", "RELAYUP_UNAVAILABLE"};
       }
-      log_info("更新：壳单文件更新，交给 relayup（file 模式）");
+      log_info(tree_role ? "更新：绿色版整树更新，交给 relayup（archive 模式）"
+                         : "更新：壳单文件更新，交给 relayup（file 模式）");
       const auto outcome = xiaotu::shell::shell_relayup_run_update(
           relayup_cfg, current_product_version(),
-          static_cast<int>(current_build_number()));
+          static_cast<int>(current_build_number()), tree_role);
       if (outcome.ok) return {true, xiaotu::host::kCodeStarted, ""};
       log_warn("更新：relayup 交接失败 " + outcome.code + " " + outcome.message);
+      // 预检失败（目录不可写 / 有用户文件）回退到“打开更新包目录手动覆盖”。
+      if (tree_role &&
+          (outcome.code == "READONLY" || outcome.code == "USER_FILES")) {
+        (void)revealInExplorer(path);
+      }
       return {false, "FAILED",
               "RELAYUP_" + outcome.code + (outcome.message.empty() ? "" : ":" + outcome.message)};
     }
     const bool is_zip = path.size() >= 4 &&
                         _wcsicmp(path.c_str() + path.size() - 4, L".zip") == 0;
     if (is_zip) {
-      // 绿色版：只打开目录并选中 zip，不做自动替换（避免重新引入协助器）。
-      const std::wstring params = L"/select,\"" + path + L"\"";
-      const auto rc = ShellExecuteW(nullptr, L"open", L"explorer.exe",
-                                    params.c_str(), nullptr, SW_SHOWNORMAL);
-      if (reinterpret_cast<INT_PTR>(rc) <= 32) {
-        return {false, "FAILED", "OPEN_FAILED=" + std::to_string(reinterpret_cast<INT_PTR>(rc))};
+      // 绿色版手动通道：只打开目录并选中 zip，不做自动替换（避免重新引入协助器）。
+      if (!revealInExplorer(path)) {
+        return {false, "FAILED", "OPEN_FAILED"};
       }
       return {true, xiaotu::host::kCodeManual, ""};
     }
@@ -642,6 +665,8 @@ UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
       log_info("更新：relayup 壳通道不可用，回落 Inno / 绿色包：" + relayup_error);
     }
     cfg.prefer_shell_artifact = impl_->relayup_ok;
+    // 绿色版：relayup 可用时优先 shell-tree 整树归档；安装版保持单文件 shell。
+    cfg.prefer_shell_tree_artifact = impl_->relayup_ok && !isInstalledEdition();
   }
   if (cfg.public_key_base64.empty())
     log_warn("更新：未配置 XIAOTU_UPDATE_PUBKEY，跳过 Ed25519 验签");

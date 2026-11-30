@@ -1,4 +1,5 @@
 #include "shell_relayup.h"
+#include "shell_tree_precheck.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -18,6 +19,8 @@ namespace {
 
 constexpr const char* kDefaultFeed =
     "https://dl.xiaotu.online/xiaotu/updates/stable/shell-relayup/manifest.json";
+constexpr const char* kDefaultTreeFeed =
+    "https://dl.xiaotu.online/xiaotu/updates/stable/shell-relayup-tree/manifest.json";
 
 std::string env_value(const char* name) {
   const char* value = std::getenv(name);
@@ -64,6 +67,8 @@ bool shell_relayup_configure(const std::filesystem::path& app_dir,
 
   config.feed_url = env_value("XIAOTU_SHELL_RELAYUP_FEED");
   if (config.feed_url.empty()) config.feed_url = kDefaultFeed;
+  config.tree_feed_url = env_value("XIAOTU_SHELL_RELAYUP_TREE_FEED");
+  if (config.tree_feed_url.empty()) config.tree_feed_url = kDefaultTreeFeed;
   config.public_key = env_value("XIAOTU_SHELL_RELAYUP_PUBLIC_KEY");
 #if defined(XIAOTU_SHELL_RELAYUP_PUBKEY_BASE64)
   if (config.public_key.empty()) {
@@ -128,18 +133,30 @@ void shell_relayup_report_failure(int build, const std::string& reason) {
 
 ShellRelayupOutcome shell_relayup_run_update(const ShellRelayupConfig& config,
                                              const std::string& current_version,
-                                             int current_build) {
+                                             int current_build, bool tree_mode) {
   ShellRelayupOutcome outcome;
 #if !defined(XIAOTU_SHELL_WITH_RELAYUP)
   (void)config;
   (void)current_version;
   (void)current_build;
+  (void)tree_mode;
   outcome.code = "RELAYUP_NOT_COMPILED";
   outcome.message = "当前构建未链接 relayup";
   return outcome;
 #else
-  const bool feed_is_http = config.feed_url.rfind("http://", 0) == 0 ||
-                            config.feed_url.rfind("https://", 0) == 0;
+  // 整树更新要在安装根父目录里做 rename：先做可写预检，避免下载完才失败。
+  if (tree_mode) {
+    std::string why;
+    if (!tree_directory_writable(config.install_root.parent_path(), why)) {
+      outcome.code = "READONLY";
+      outcome.message = why;
+      return outcome;
+    }
+  }
+
+  const std::string& feed = tree_mode ? config.tree_feed_url : config.feed_url;
+  const bool feed_is_http = feed.rfind("http://", 0) == 0 ||
+                            feed.rfind("https://", 0) == 0;
 
   auto key = relayup::Ed25519Verifier::from_base64(config.public_key);
   if (!key) {
@@ -165,17 +182,38 @@ ShellRelayupOutcome shell_relayup_run_update(const ShellRelayupConfig& config,
   options.require_notarization = false;
   options.require_signing_identity = false;
 
+  if (tree_mode) {
+    // 整树替换会把 install_root/relayup 一起挪走，更新器必须先复制到安装根之外。
+    // 必须在 UpdateManager 构造前改 options，manager 内部保存的是构造时的副本。
+    std::error_code ec;
+    const auto updater_dir = config.work_root / "updater";
+    std::filesystem::create_directories(updater_dir, ec);
+    if (ec) {
+      outcome.code = "RELAYUP_UPDATER_COPY_FAILED";
+      outcome.message = "无法创建更新器暂存目录：" + updater_dir.string();
+      return outcome;
+    }
+    const auto copied_updater = updater_dir / "relayup_app.exe";
+    std::filesystem::copy_file(config.updater_exe, copied_updater,
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+      outcome.code = "RELAYUP_UPDATER_COPY_FAILED";
+      outcome.message = "无法复制 relayup 更新器：" + ec.message();
+      return outcome;
+    }
+    options.updater_exe = copied_updater;
+  }
+
   std::unique_ptr<relayup::UpdateProvider> provider;
   if (feed_is_http) {
     relayup::HttpProviderOptions http;
-    http.manifest_url = config.feed_url;
+    http.manifest_url = feed;
     http.cache_root = config.work_root / "http-cache";
     http.tls.require_https = true;
     http.tls.allow_insecure_localhost = true;
     provider = std::make_unique<relayup::HttpProvider>(std::move(http));
   } else {
-    provider =
-        std::make_unique<relayup::FileSystemProvider>(path_from_utf8(config.feed_url));
+    provider = std::make_unique<relayup::FileSystemProvider>(path_from_utf8(feed));
   }
 
   relayup::UpdateManager manager(
@@ -199,10 +237,11 @@ ShellRelayupOutcome shell_relayup_run_update(const ShellRelayupConfig& config,
   const relayup::UpdateInfo& info = checked.value().info;
   outcome.version = info.version;
   outcome.build = info.build;
-  if (info.artifact.archive) {
-    // P0 只支持单文件替换；archive 版本必须走 Inno 通道（发布端不要把它们写进壳 feed）。
-    outcome.code = "RELAYUP_ARCHIVE_UNSUPPORTED";
-    outcome.message = "壳 relayup feed 返回了目录产物，请改走 Inno 安装包";
+  if (info.artifact.archive != tree_mode) {
+    // 配置与 feed 必须一致：安装版只吃单文件，绿色版只吃整树归档。
+    outcome.code = "RELAYUP_MODE_MISMATCH";
+    outcome.message = tree_mode ? "整树 feed 返回了单文件产物"
+                                : "单文件 feed 返回了整树产物";
     return outcome;
   }
 
@@ -214,6 +253,18 @@ ShellRelayupOutcome shell_relayup_run_update(const ShellRelayupConfig& config,
   }
   outcome.staged = true;
   outcome.update_id = staged.value().journal.update_id;
+
+  if (tree_mode) {
+    // 用户文件保护 + payload 完整性：任何安装根里不在新树中的文件都会让整树
+    // 替换把它挪进备份甚至最终丢掉，所以这里直接拒绝并回退手动覆盖。
+    const auto pre = shell_tree_precheck(config.install_root, staged.value().payload,
+                                         config.relaunch_exe);
+    if (!pre.ok) {
+      outcome.code = pre.code;
+      outcome.message = pre.message;
+      return outcome;
+    }
+  }
 
   const auto receipt = manager.apply_and_relaunch(staged.value());
   if (!receipt) {

@@ -15,7 +15,8 @@
 namespace xiaotu::shell {
 
 struct ShellRelayupConfig {
-  std::string feed_url;                 // 壳专属 relayup 清单（https 或本地目录）
+  std::string feed_url;                 // 壳单文件 feed（安装版）
+  std::string tree_feed_url;            // 壳整树 feed（绿色版）
   std::string public_key;               // 清单 Ed25519 公钥（base64，32 字节）
   std::filesystem::path install_root;   // 壳可执行文件所在目录
   std::filesystem::path updater_exe;    // <install_root>/relayup/relayup_app.exe
@@ -49,11 +50,12 @@ bool shell_relayup_configure(const std::filesystem::path& app_dir,
                              const std::filesystem::path& data_dir,
                              ShellRelayupConfig& config, std::string& error);
 
-// 检查壳专属 feed → 下载/暂存 → apply_and_relaunch。成功时更新器已接管，
+// 检查对应 feed → 下载/暂存 → apply_and_relaunch。成功时更新器已接管，
 // 调用方必须尽快退出（壳走 WM_CLOSE，shutdown_child 先停 server）。
+// tree_mode=true 走整树 archive feed；在此之前会做父目录可写与用户文件预检。
 ShellRelayupOutcome shell_relayup_run_update(const ShellRelayupConfig& config,
                                              const std::string& current_version,
-                                             int current_build);
+                                             int current_build, bool tree_mode = false);
 
 // 以下三个只在 relayup 健康交接环境存在时才有意义（新壳启动后）。
 bool shell_relayup_handoff_active();

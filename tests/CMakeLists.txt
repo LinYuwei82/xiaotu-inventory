@@ -110,6 +110,14 @@ target_compile_definitions(xiaotu_update_smoke PRIVATE
 
 add_test(NAME update_smoke COMMAND xiaotu_update_smoke)
 
+# 绿色版整树更新预检：可写、payload 完整性、用户文件/符号链接保护。纯头文件实现。
+add_executable(xiaotu_shell_tree_precheck_test
+               "${CMAKE_CURRENT_SOURCE_DIR}/shell_tree_precheck_test.cpp")
+target_include_directories(xiaotu_shell_tree_precheck_test
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/win")
+
+add_test(NAME shell_tree_precheck COMMAND xiaotu_shell_tree_precheck_test)
+
 # 编排层（update_engine）回归：假依赖驱动状态机全路径 + 五条内置规则 + 1.0.15 三 bug。
 add_executable(xiaotu_update_engine_smoke
                "${CMAKE_CURRENT_SOURCE_DIR}/update_engine_smoke.cpp")

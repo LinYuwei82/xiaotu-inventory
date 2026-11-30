@@ -141,6 +141,9 @@ struct EngineConfig {
   // Windows 包偏好：true=清单有 shell 产物时优先选它（已链接 relayup 的桌面壳），
   // 走 relayup 单文件替换；没有 shell 产物时按 prefer_portable 规则回落。
   bool prefer_shell_artifact = false;
+  // 绿色版：true=清单有 shell-tree（整树归档）时优先选它，走 relayup 整树替换；
+  // 没有时按 prefer_shell / prefer_portable 规则回落。
+  bool prefer_shell_tree_artifact = false;
   // 开关位（仅随状态落盘透传给前端，引擎自身不消费）。
   bool enabled = true;
   bool auto_check = true;

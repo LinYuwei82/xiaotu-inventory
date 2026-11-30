@@ -25,6 +25,7 @@ import base64
 import hashlib
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,6 +43,16 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def archive_expanded_size(path: Path) -> int:
+    """整树归档解压后的总字节数；relayup 用它在下载前做体积上限预检。"""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return sum(info.file_size for info in archive.infolist()
+                       if not info.is_dir())
+    except zipfile.BadZipFile:
+        die(f"--archive 只支持 zip 归档：{path}")
 
 
 def write_manifest(path: Path, body: dict) -> bytes:
@@ -68,9 +79,11 @@ def cmd_generate(args: argparse.Namespace) -> int:
             "url": args.artifact_url,
             "sha256": sha256_file(artifact),
             "size": artifact.stat().st_size,
-            "archive": False,
+            "archive": bool(args.archive),
         },
     }
+    if args.archive:
+        body["artifact"]["expanded_size"] = archive_expanded_size(artifact)
     out_dir = Path(args.out_dir)
     manifest_path = out_dir / "manifest.json"
     signature_path = out_dir / "manifest.json.sig"
@@ -99,11 +112,19 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not manifest_v2.ed25519_verify(pub, manifest, signature):
         die("清单签名验证失败")
     body = json.loads(manifest)
+    artifact_meta = body.get("artifact") or {}
     if args.artifact:
-        expected = (body.get("artifact") or {}).get("sha256")
+        expected = artifact_meta.get("sha256")
         actual = sha256_file(Path(args.artifact))
         if expected != actual:
             die(f"产物哈希不一致：manifest={expected} actual={actual}")
+        if args.archive:
+            if not artifact_meta.get("archive"):
+                die("清单未标记为整树归档")
+            expanded = artifact_meta.get("expanded_size")
+            actual_expanded = archive_expanded_size(Path(args.artifact))
+            if expanded != actual_expanded:
+                die(f"expanded_size 不一致：manifest={expanded} actual={actual_expanded}")
     print("[relayup-manifest] signature ok")
     return 0
 
@@ -119,6 +140,8 @@ def main() -> int:
     gen.add_argument("--channel", default="stable")
     gen.add_argument("--artifact", required=True)
     gen.add_argument("--artifact-url", required=True)
+    gen.add_argument("--archive", action="store_true",
+                     help="整树归档（zip），生成 archive=true 与 expanded_size")
     gen.add_argument("--signature-url", default="manifest.json.sig")
     gen.add_argument("--key", required=True)
     gen.add_argument("--pub", default="")
@@ -130,6 +153,8 @@ def main() -> int:
     ver.add_argument("--signature", required=True)
     ver.add_argument("--pub", required=True)
     ver.add_argument("--artifact", default="")
+    ver.add_argument("--archive", action="store_true",
+                     help="额外校验 archive 标记与 expanded_size")
     ver.set_defaults(func=cmd_verify)
 
     args = parser.parse_args()

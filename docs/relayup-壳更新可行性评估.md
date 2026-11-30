@@ -1,6 +1,6 @@
 # relayup 壳更新可行性评估（Windows 桌面壳）
 
-> 状态：评估完成，P0 已实现（待 Windows 真机验证）。
+> 状态：P0 已提交；P1 绿色版整树更新已实现（预检 + 用户文件保护），待 Windows 真机回归。
 > 范围：只评估把 Windows 桌面壳（`xiaotu-shell.exe`）的自动更新从 mote/Inno 换成 relayup 的可行性，并给出 P0 落地口径。服务端 relayup 链路（`xiaotu-server.exe`）不在改造范围内。
 
 ## 结论
@@ -92,6 +92,36 @@ relayup 的语义是“宿主决定更新 → 调 `apply_and_relaunch` → 宿�
 - 未在真机验证：relayup 实际替换 `xiaotu-shell.exe`、ready 成功提交、
   ready 超时回滚、旧壳不退导致 updater 等待。这些需要 https 产物源或正式发布，
   建议随下一次 tag 发布在安装版上做回归。
+
+## P1 实施口径（绿色版整树）
+
+- 范围：仅绿色版（`{AppId}_is1` 不存在）走 `tree` 模式；安装版继续 `file` 模式，
+  Inno 安装包仍是多文件 / 跨 DLL 版本的通道。
+- 产物：v2 壳清单同时带 `shell`（单文件）与 `shell-tree`（根目录即安装根内容的 zip）；
+  绿色版优先 `shell-tree`，安装版优先 `shell`。壳侧 relayup 分两条 feed：
+  `shell-relayup`（file）与 `shell-relayup-tree`（archive）。
+- 可写预检：下载前先检查安装根父目录可写（rename 发生在父目录）；不可写直接
+  `READONLY`，不浪费下载，并回退“打开更新包目录手动覆盖”。
+- 用户文件保护：暂存后对比“当前安装根文件集合”和“新 payload 文件集合”。安装根里
+  任何不在新 payload 中的文件（含符号链接/重解析点）都会让整树替换把它挪走，
+  因此直接拒绝（`USER_FILES`）并回退手动覆盖；不静默删除用户文件。
+- 更新器位置：整树替换会把 `install_root/relayup` 一起挪走，所以 tree 模式先把
+  `relayup_app.exe` 复制到数据目录 `relayup-shell/updater/`，从安装根之外拉起更新器。
+- server 一并替换：绿色版以整包为更新单位，新 server 启动时照常跑 schema 迁移；
+  新壳等到 server + WebView2 就绪才 `ready`，失败则整树回滚（旧 server 一起回来）。
+- 发布：`SHELL_UPDATE_MODE=auto` 在绿色包存在时发布 `file+tree`；只发单文件用 `file`，
+  多文件 / 跨 DLL 用 `inno`，只改服务端用 `skip`。
+
+## P1 验证状态（2026-12-01）
+
+- 单元测试：`tests/shell_tree_precheck_test.cpp` 覆盖可写、payload 缺壳、用户文件、
+  符号链接与父目录只读；macOS 与 Windows 均通过。
+- 发布工具：`test_make_tree_zip.py` 覆盖顶层目录剥离、根目录归档、越界路径、
+  必需文件与 `expanded_size` 一致性；`manifest_v2` / `guard` selftest 通过。
+- Windows 构建：`xiaotu-shell.exe`、`xiaotu-server.exe`、core 与预检测试全部通过。
+- 真机角色冒烟：同一份壳清单含 `shell` + `shell-tree` 时，安装版选 `shell`，
+  绿色版（临时移除再恢复卸载键）选 `shell-tree`，状态里的 URL/字节数与树产物一致。
+- 未验证：archive 实际解压替换、整树 ready 提交与回滚（需要 https 产物源或正式发布）。
 
 ## 验收矩阵
 

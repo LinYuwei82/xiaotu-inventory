@@ -351,12 +351,13 @@ bool validate_manifest_fields(UpdateManifest& parsed, bool v2, ManifestError& er
 }
 
 // 解析 v2 的单个平台段并拍平：macOS 取 artifacts.dmg；Windows 按偏好选择角色——
-// shell（桌面壳单文件，relayup）> portable（绿色包）> setup（安装包），
+// shell-tree（绿色版整树归档）> shell（桌面壳单文件）> portable（绿色包）> setup（安装包），
 // 缺省时回落到实际存在的产物。未知 artifacts key 与未知字段一律忽略。
 bool parse_manifest_v2_section(const nlohmann::json& section, const std::string& platform,
                                UpdateManifest& parsed, ManifestError& error,
                                bool prefer_portable = false,
-                               bool prefer_shell = false) {
+                               bool prefer_shell = false,
+                               bool prefer_shell_tree = false) {
   if (!section.is_object()) {
     set_error(error, "MANIFEST_PLATFORM_INVALID",
               "platforms." + platform + " 必须是对象");
@@ -394,7 +395,11 @@ bool parse_manifest_v2_section(const nlohmann::json& section, const std::string&
     const bool has_portable = portable != artifacts->end() && portable->is_object();
     const auto shell = artifacts->find("shell");
     const bool has_shell = shell != artifacts->end() && shell->is_object();
-    if (prefer_shell && has_shell) {
+    const auto shell_tree = artifacts->find("shell-tree");
+    const bool has_shell_tree = shell_tree != artifacts->end() && shell_tree->is_object();
+    if (prefer_shell_tree && has_shell_tree) {
+      role = "shell-tree";
+    } else if (prefer_shell && has_shell) {
       role = "shell";
     } else if (prefer_portable && has_portable) {
       role = "portable";
@@ -404,6 +409,8 @@ bool parse_manifest_v2_section(const nlohmann::json& section, const std::string&
       role = "portable";
     } else if (has_shell) {
       role = "shell";
+    } else if (has_shell_tree) {
+      role = "shell-tree";
     } else {
       role = "setup";  // 触发下面的 MANIFEST_ARTIFACT_MISSING，错误信息带角色名
     }
@@ -426,7 +433,7 @@ bool parse_manifest_v2_section(const nlohmann::json& section, const std::string&
 
 bool parse_manifest_v2(const nlohmann::json& body, std::string_view requested_platform,
                        UpdateManifest& out, ManifestError& error, bool prefer_portable = false,
-                       bool prefer_shell = false) {
+                       bool prefer_shell = false, bool prefer_shell_tree = false) {
   UpdateManifest base;
   base.manifest_version = 2;
   std::string product;
@@ -468,7 +475,7 @@ bool parse_manifest_v2(const nlohmann::json& body, std::string_view requested_pl
     }
     UpdateManifest part = base;
     if (!parse_manifest_v2_section(*section, name, part, error, prefer_portable,
-                                   prefer_shell) ||
+                                   prefer_shell, prefer_shell_tree) ||
         !validate_manifest_fields(part, true, error)) {
       return false;
     }
@@ -488,7 +495,8 @@ bool parse_manifest(const nlohmann::json& body, UpdateManifest& out, ManifestErr
 }
 
 bool parse_manifest(const nlohmann::json& body, std::string_view platform, UpdateManifest& out,
-                    ManifestError& error, bool prefer_portable, bool prefer_shell) {
+                    ManifestError& error, bool prefer_portable, bool prefer_shell,
+                    bool prefer_shell_tree) {
   error = {};
   if (!body.is_object()) {
     set_error(error, "MANIFEST_NOT_OBJECT", "清单必须是 JSON 对象");
@@ -502,7 +510,8 @@ bool parse_manifest(const nlohmann::json& body, std::string_view platform, Updat
   }
   parsed.manifest_version = static_cast<int>(number);
   if (parsed.manifest_version == 2) {
-    return parse_manifest_v2(body, platform, out, error, prefer_portable, prefer_shell);
+    return parse_manifest_v2(body, platform, out, error, prefer_portable, prefer_shell,
+                             prefer_shell_tree);
   }
   if (parsed.manifest_version != 1) {
     set_error(error, "MANIFEST_VERSION_UNSUPPORTED", "不支持的清单版本");

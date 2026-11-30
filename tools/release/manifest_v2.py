@@ -60,10 +60,12 @@ ROLE_EXT = {
     "portable": "win64-portable.zip",
     # 桌面壳单文件（relayup file 模式），远端命名为 <product>-shell-<ver>-win64.exe。
     "shell": "win64.exe",
+    # 绿色版整树归档（relayup archive 模式），根目录即安装根内容。
+    "shell-tree": "win64-tree.zip",
 }
 PLATFORM_ROLES = {
     "macos": ("dmg",),
-    "windows": ("setup", "portable", "shell"),
+    "windows": ("setup", "portable", "shell", "shell-tree"),
 }
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
@@ -408,6 +410,8 @@ def sha256_file(path: Path) -> str:
 def v2_artifact_name(product: str, version: str, role: str) -> str:
     if role == "shell":
         return f"{product}-shell-{version}-win64.exe"
+    if role == "shell-tree":
+        return f"{product}-shell-{version}-win64-tree.zip"
     return f"{product}-{version}-{ROLE_EXT[role]}"
 
 
@@ -465,8 +469,9 @@ def build_platform_section(args: argparse.Namespace) -> Dict[str, Any]:
     if args.platform == "macos" and "dmg" not in artifacts:
         die("macos 平台缺少必需产物 dmg")
     if args.platform == "windows" and not ("setup" in artifacts or "portable" in artifacts
-                                           or "shell" in artifacts):
-        die("windows 平台至少需要 setup / portable / shell 之一")
+                                           or "shell" in artifacts
+                                           or "shell-tree" in artifacts):
+        die("windows 平台至少需要 setup / portable / shell / shell-tree 之一")
 
     section: Dict[str, Any] = {
         "version": version,
