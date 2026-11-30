@@ -1,6 +1,6 @@
 # xiaotu 服务侧 relayup 适配方案
 
-> 状态：已实现并通过 macOS 构建与 32 项 ctest；Windows 已用真实 relayup v2 跑通成功链路（见第 7 节），失败回滚链路与可照抄剧本见 `docs/relayup-Windows实跑剧本.md`。目标是在不改变已发布 1.0.32 更新路径的前提下，补齐优雅停服、DB checkpoint、更新前备份和真实业务健康探针。
+> 状态：已实现并通过 macOS 构建与 32 项 ctest；Windows 已用真实 relayup v2 跑通成功链路（见第 7 节），失败回滚链路与可照抄剧本见 `docs/relayup-Windows实跑剧本.md`。目标是在不改变已发布 1.0.32 更新路径的前提下，补齐优雅停服、DB checkpoint、更新前备份和真实业务健康探针。1.0.34 起 `[update] engine` 已默认 `relayup`，1.0.32 路径保留为 `legacy` 回退。
 
 ## 0. 已确认决策
 
