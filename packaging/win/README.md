@@ -112,7 +112,7 @@ curl -s https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json \
 ### 注意事项
 
 - **安装包是 immutable 长缓存**：同名覆盖不会生效，改内容必须升版本号，不能复用。
-- 构建号与包不一致时，客户端会反复提示更新；发布脚本只校验清单字段，不校验 exe 内构建号。
+- 构建号与包不一致时，客户端会反复提示更新；`guard.py` 会解包 setup.exe/绿色包，比对清单 `build` 与 exe 内 `XIAOTU_BUILD` 标记，不一致直接失败。
 - 想走 CI 时用 `.github/workflows/release-windows.yml`（推送 `v*` tag 或手动触发，支持 dry-run），
   但私有仓库会消耗 Actions 额度。
 

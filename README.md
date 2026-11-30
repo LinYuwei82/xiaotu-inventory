@@ -700,6 +700,8 @@ struct DocumentDefinition {
 
 ## 10. 打包与发布
 
+三个产品：macOS 客户端（`.app`，内含服务端）构建在 `build/release`，最终为 `dist/xiaotu-inventory-<版本>.dmg`；Windows 客户端（服务端 + 壳）构建在 `build/windows`，最终为 `dist/xiaotu-inventory-<版本>-win64-setup.exe` 与 `-win64.zip`，服务端不单独发布。`dist/` 不入库（`.gitignore` 已忽略），只作为本机出包与 CI 的最终输出目录。
+
 ### macOS .dmg
 
 一条命令从构建到出可分发的 dmg：
@@ -716,7 +718,7 @@ tools/package/package_macos.sh
 
 - 产物：`dist/xiaotu-inventory-<版本>.dmg`（版本取自仓库根 `VERSION.txt`），内含 `小兔进销存.app` 与指向 `/Applications` 的「应用程序」软链；中间目录由 `mktemp` 创建，不落 `dist/`。
 - 签名与公证是硬性前提：`XIAOTU_SIGN_IDENTITY` 与 `XIAOTU_NOTARY_PROFILE` 缺一即退出 1，不再回落到 ad-hoc 签名。
-- 构建号 `XIAOTU_BUILD` 应等于发布 tag 序号，写入 `Info.plist` 的 `CFBundleVersion`；发布时清单 `platforms.macos.build` 取同一个值（`publish_macos.sh` 优先用显式 `BUILD`，未传时回退 `gen_build.py`）。
+- 构建号 `XIAOTU_BUILD` 应等于发布 tag 序号，写入 `Info.plist` 的 `CFBundleVersion`；发布时清单 `platforms.macos.build` 取同一个值（`publish_macos.sh` 优先用显式 `BUILD`，未传时回退 `gen_build.py`，仅用于本地验证，正式发布必须显式传 tag 序号）。
 
 ### Windows 绿色包与安装包
 
@@ -724,7 +726,7 @@ tools/package/package_macos.sh
 .\tools\package\package_windows.ps1 -Build <tag 序号>
 ```
 
-产物：`dist\xiaotu-inventory-<版本>-win64.zip`（绿色包）与 `dist\xiaotu-inventory-<版本>-win64-setup.exe`（Inno Setup 安装包，`packaging/win/xiaotu-inventory.iss` 的 `OutputDir` 为 `..\..\dist`）。
+产物：`dist\xiaotu-inventory-<版本>-win64.zip`（绿色包）与 `dist\xiaotu-inventory-<版本>-win64-setup.exe`（Inno Setup 安装包，`packaging/win/xiaotu-inventory.iss` 的 `OutputDir` 为 `..\..\dist`）。未传 `-Build` 时脚本回退 `gen_build.py`，仅用于本地验证，不得用于正式发布。
 
 ### 发布号与 tag
 
