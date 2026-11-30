@@ -16,6 +16,7 @@
 //   桥方法按 §5.4 映射旧返回码；statusJson 直接输出引擎 status_json（§2.4，P3）。
 
 #include "updater_win.h"
+#include "update_guard.h"
 
 #include <windows.h>
 
@@ -504,7 +505,13 @@ struct UpdaterWin::Impl
       const auto outcome = xiaotu::shell::shell_relayup_run_update(
           relayup_cfg, current_product_version(),
           static_cast<int>(current_build_number()), tree_role);
-      if (outcome.ok) return {true, xiaotu::host::kCodeStarted, ""};
+      if (outcome.ok) {
+        // 交接前落标记：更新器若没能拉起新壳，下次启动或看门狗据此提示手动安装。
+        xiaotu::shell::write_update_handoff(
+            current_product_version(), static_cast<int>(current_build_number()),
+            pkg.version, static_cast<int>(pkg.build));
+        return {true, xiaotu::host::kCodeStarted, ""};
+      }
       log_warn("更新：relayup 交接失败 " + outcome.code + " " + outcome.message);
       // 预检失败（目录不可写 / 有用户文件）回退到“打开更新包目录手动覆盖”。
       if (tree_role &&

@@ -15,6 +15,7 @@
 #include <objbase.h>
 // CommandLineToArgvW
 #include <shellapi.h>
+#include <cstdlib>
 // IFileDialog / IFileSaveDialog / IFileOpenDialog —— 文件对话框（不在 WIN32_LEAN_AND_MEAN 默认包含里）
 #include <shobjidl.h>
 // CreateDispTypeInfo：给 WebView2 HostObject 提供 ITypeInfo（区分方法与属性）
@@ -43,6 +44,7 @@
 #include "shell_log.h"
 #include "shell_paths.h"
 #include "shell_relayup.h"
+#include "update_guard.h"
 #include "updater_win.h"
 #include "window_state.h"
 #include "win_encoding/encoding.h"
@@ -71,6 +73,7 @@ constexpr wchar_t kWindowTitle[] = L"小兔进销存";
 constexpr UINT kMsgServerUrl = WM_APP + 1;
 constexpr UINT kMsgServerExited = WM_APP + 2;
 constexpr UINT kMsgUpdateEvent = WM_APP + 3;
+constexpr UINT kMsgUpdateGuide = WM_APP + 9;
 constexpr UINT_PTR kTimerStartup = 1;
 constexpr UINT kDefaultStartupTimeoutMs = 30000;
 constexpr UINT kMinStartupTimeoutMs = 1000;
@@ -390,8 +393,17 @@ class UpdaterHost : public IDispatch {
           // 经 Job Object 带走 server 进程树。
           // MANUAL=绿色版只打开了 zip 目录：这里不能再关窗，否则用户什么都还没看到
           // 就「闪退」了；留在界面上按提示手动关闭并解压覆盖。
-          if (code == xiaotu::host::kCodeStarted && g_shell_hwnd)
+          if (code == xiaotu::host::kCodeStarted && g_shell_hwnd) {
+            // relayup 在替换后自己拉起新壳；若它拉不起来（例如非 ASCII
+            // 安装路径），窗口会消失且无人重启。这里额外拉一个独立看门狗，
+            // 超时仍没有壳进程时用本机 exe 重新打开并提示手动安装。
+            std::wstring watchdog_error;
+            if (!xiaotu::shell::start_update_watchdog(GetCurrentProcessId(), &watchdog_error)) {
+              xiaotu::log_warn("更新看门狗：启动失败 " +
+                               win_encoding::wide_to_utf8(watchdog_error));
+            }
             PostMessageW(g_shell_hwnd, WM_CLOSE, 0, 0);
+          }
         });
         return set_str("");
       }
@@ -1431,6 +1443,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       return 0;
     }
 
+    case kMsgUpdateGuide:
+      xiaotu::shell::prompt_manual_install_if_needed(hwnd, wparam != 0);
+      return 0;
+
     case WM_TIMER:
       if (wparam == kTimerStartup && !g_app.navigated) {
         KillTimer(hwnd, kTimerStartup);
@@ -1514,6 +1530,31 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         .directory = std::filesystem::path(win_encoding::wide_to_utf8(logs_dir)),
         .file_name = "shell.log"});
   }
+  // 更新兜底命令行：看门狗模式直接在这里分流，不建窗口、不抢单实例互斥体；
+  // 普通启动记住 --update-failed-guide，稍后在 UI 线程弹手动安装引导。
+  bool guide_forced = false;
+  {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv) {
+      bool watchdog = false;
+      DWORD parent_pid = 0;
+      for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--update-failed-guide") == 0) guide_forced = true;
+        if (_wcsicmp(argv[i], L"--update-watchdog") == 0) {
+          watchdog = true;
+          if (i + 1 < argc) parent_pid = static_cast<DWORD>(_wtoi(argv[i + 1]));
+        }
+      }
+      LocalFree(argv);
+      if (watchdog) {
+        const bool ok = xiaotu::shell::run_update_watchdog(
+            xiaotu::shell::exe_directory() + L"\\xiaotu-shell.exe", parent_pid);
+        return ok ? 0 : 1;
+      }
+    }
+  }
+
   SetProcessDPIAware();
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
@@ -1607,6 +1648,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   start_reader();
   // relayup 交接后的新壳：就绪后上报 ready；失败路径在上面各分支上报 failure。
   start_handoff_ready_watch();
+
+  // 更新兜底：已到目标版本就静默清标记；仍停在旧版本则弹出“请手动安装”引导。
+  xiaotu::shell::clear_update_handoff_if_applied(
+      static_cast<int>(xiaotu::current_build_number()));
+  PostMessageW(g_app.hwnd, kMsgUpdateGuide, guide_forced ? 1 : 0, 0);
   SetTimer(g_app.hwnd, kTimerStartup, g_startup_timeout_ms, nullptr);
 
   // 启动自动更新桥：壳有自己的更新清单，与 server 的更新完全分开。

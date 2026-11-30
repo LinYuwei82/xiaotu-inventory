@@ -240,6 +240,7 @@ endif()
 add_executable(xiaotu-shell WIN32
   main.cpp
   updater_win.cpp
+  update_guard.cpp
   shell_paths.cpp
   shell_log.cpp
   window_state.cpp
