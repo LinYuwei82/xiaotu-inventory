@@ -64,11 +64,14 @@ bool InstanceLock::acquire(const std::filesystem::path& data_dir) {
     CloseHandle(mutex);
     return false;
   }
+  // 加固：锁句柄不传给子进程（替换脚本），避免崩溃窗口内子进程持有锁。
+  ::SetHandleInformation(mutex, HANDLE_FLAG_INHERIT, 0);
   mutex_ = mutex;
   write_pid(lock_path_, std::to_string(current_pid()));
   return true;
 #else
-  const int fd = ::open(lock_path_.c_str(), O_RDWR | O_CREAT, 0644);
+  // 加固：O_CLOEXEC 保证锁 fd 不随 fork/exec 传给更新脚本或其它子进程。
+  const int fd = ::open(lock_path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
   if (fd < 0) {
     throw AppError("LOCK_FAILED", "无法打开单实例锁文件：" + lock_path_.string());
   }
