@@ -35,6 +35,10 @@ on:
         description: 只构建与 guard，不上传、不写清单
         type: boolean
         default: false
+      purge_orphan:
+        description: 删除线上同名但未被清单引用的孤儿产物（上次失败重跑时手动勾选）
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # 创建/更新 GitHub Release 需要写权限（Gitee 走 GITEE_TOKEN）
@@ -294,6 +298,43 @@ jobs:
             --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
           $pubHex = (python tools/release/manifest_v2.py pubkey --key $keyPath) -replace '.*：', ''
           "PUB_HEX=$pubHex" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # 失败重跑时，上一次可能已把 setup/zip 传成 immutable 对象但没写清单；
+      # 同名不同内容会被 guard preflight 拒绝。只在手动勾选时删除本次版本对应的
+      # 不可变产物，随后由「上传 OSS」重新写入；清单可覆盖，不在清理范围内。
+      - name: 清理同名孤儿产物
+        if: ${{ inputs.purge_orphan == true }}
+        shell: pwsh
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_BUCKET: ${{ vars.OSS_BUCKET || 'xiaotu-update-sz' }}
+          OSS_REGION: ${{ vars.OSS_REGION || 'cn-shenzhen' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet oss2
+          $env:VERSION = '${{ env.VERSION }}'
+          $py = @'
+          import os, oss2
+          ak, sk = os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"]
+          endpoint = f"https://oss-{os.environ.get('OSS_REGION', 'cn-shenzhen')}.aliyuncs.com"
+          bkt = oss2.Bucket(oss2.Auth(ak, sk), endpoint, os.environ.get('OSS_BUCKET', 'xiaotu-update-sz'))
+          v = os.environ["VERSION"]
+          keys = [
+              f"xiaotu/xiaotu-{v}-win64-setup.exe",
+              f"xiaotu/xiaotu-{v}-win64-portable.zip",
+              f"xiaotu/xiaotu-shell-{v}-win64.exe",
+              f"xiaotu/xiaotu-shell-{v}-win64-tree.zip",
+          ]
+          for k in keys:
+              if bkt.object_exists(k):
+                  bkt.delete_object(k)
+                  print(f"  delete {k}")
+              else:
+                  print(f"  skip   {k}")
+          '@
+          $py | Out-File "$env:RUNNER_TEMP\purge.py" -Encoding utf8
+          python "$env:RUNNER_TEMP\purge.py"
 
       - name: guard preflight（v2）
         shell: pwsh
