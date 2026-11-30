@@ -216,6 +216,15 @@ bool has_user_schema(Db& db) {
 }  // namespace
 
 void migrate_to(Db& db, int target_version) {
+  // 程序降级打开更高版本库：旧代码不了解新结构，继续写入会破坏数据。
+  const int current_version = static_cast<int>(db.schema_version());
+  if (current_version > target_version) {
+    throw AppError("DATABASE_TOO_NEW",
+                   "数据库结构版本 v" + std::to_string(current_version) +
+                       " 高于当前程序支持的 v" + std::to_string(target_version) +
+                       "，请升级程序后再打开");
+  }
+
   db.write_raw([&](Conn& conn) {
     exec_sql(conn,
              "CREATE TABLE IF NOT EXISTS schema_migration ("
@@ -350,7 +359,17 @@ void migrate_to(Db& db, int target_version) {
   }
 }
 
-void migrate(Db& db) { migrate_to(db, std::numeric_limits<int>::max()); }
+void migrate(Db& db) {
+  const int latest = target_schema_version();
+  const int current = static_cast<int>(db.schema_version());
+  if (current > latest) {
+    throw AppError("DATABASE_TOO_NEW",
+                   "数据库结构版本 v" + std::to_string(current) +
+                       " 高于当前程序支持的 v" + std::to_string(latest) +
+                       "，请升级程序后再打开");
+  }
+  migrate_to(db, std::numeric_limits<int>::max());
+}
 
 int target_schema_version() {
   const auto& migrations = all_migrations();
