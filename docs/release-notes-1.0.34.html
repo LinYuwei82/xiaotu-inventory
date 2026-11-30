@@ -1,0 +1,54 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}h1{border-bottom:2px solid #eee;padding-bottom:8px}h2{margin-top:1.5em;color:#111}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}th{background:#f6f8fa}code{background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:.9em}pre{background:#f6f8fa;padding:12px 16px;border-radius:6px;overflow-x:auto}pre code{background:none;padding:0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:0 16px;color:#666}</style></head><body><h2 id="小兔进销存-1.0.34">小兔进销存 1.0.34</h2>
+<h3 id="本次更新">本次更新</h3>
+<ul>
+<li><strong>服务端自动更新默认切到 relayup</strong>：<code>POST /api/update/install</code>
+不再需要显式编译开关或配置项，默认使用随包分发的 relayup 更新器。</li>
+<li>relayup 路径会在替换前停接单、等待在途请求归零、执行 WAL checkpoint、生成更新前备份，
+再由新版本执行真实业务探针；探针失败或超时由 relayup 回滚二进制，旧版本用备份恢复数据库。</li>
+<li><strong>保留退回旧路径的开关</strong>：在 <code>&lt;数据目录&gt;/config.toml</code> 写入
+<code>[update] engine = "legacy"</code> 并重启即可切回旧的替换脚本，不需要重装。
+Windows 默认数据目录是 <code>%LOCALAPPDATA%\com.simem.xiaotu</code>；临时联调也可用环境变量
+<code>XIAOTU_UPDATE_ENGINE=legacy</code>。</li>
+<li>更新状态接口新增 <code>engine</code> 字段，现场可直接确认当前生效的是
+<code>relayup</code> 还是 <code>legacy</code>。</li>
+<li>Windows 构建默认开启 relayup：<code>XIAOTU_WITH_RELAYUP</code> 在 Windows 上默认
+<code>ON</code>，并自动查找仓库同级的 <code>../relayup</code>；发布脚本只传源码目录，
+不再要求显式打开编译开关。</li>
+</ul>
+<blockquote>适用范围：本次切换的是服务端 <code>/api/update/install</code>（网络版/服务端自动更新）。
+Windows 桌面壳自带的更新桥不在本次切换范围，行为与 1.0.33 一致。</blockquote>
+<h3 id="构建与分发">构建与分发</h3>
+<ul>
+<li>Windows 与 macOS 同步更新到 1.0.34，构建号 <code>30</code>。</li>
+<li>macOS 安装包使用 Developer ID 签名并完成公证。</li>
+<li>Windows 安装包与绿色包仍为<strong>未签名分发</strong>。首次运行安装包或绿色包时，
+SmartScreen 可能提示「已保护你的电脑」；这是没有购买 Windows 代码签名证书导致的预期提示，
+<strong>不是病毒或更新器故障</strong>。选择「更多信息 → 仍要运行」即可。</li>
+<li>更新清单继续强制校验 Ed25519 签名；<code>WinVerifyTrust</code> 只记录签名状态，不阻断更新。</li>
+</ul>
+<h3 id="下载">下载</h3>
+<table>
+<thead><tr><th>平台</th><th>文件</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>Windows</td><td><code>xiaotu-1.0.34-win64-setup.exe</code></td><td>Inno Setup 安装包</td></tr>
+<tr><td>Windows</td><td><code>xiaotu-1.0.34-win64-portable.zip</code></td><td>绿色版</td></tr>
+<tr><td>macOS</td><td><code>xiaotu-1.0.34-macos-arm64.dmg</code></td><td>Apple Silicon，已签名并公证</td></tr>
+</tbody>
+</table>
+<h3 id="校验">校验</h3>
+<pre><code class="language-bash"># SHA256 见线上清单 platforms.macos.artifacts.dmg.sha256
+# 以及 platforms.windows.artifacts.setup.sha256 / portable.sha256
+# https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json</code></pre>
+<h3 id="升级说明">升级说明</h3>
+<ul>
+<li>1.0.26 及更新的 Windows 用户，可在应用内「检查更新」→「安装更新」完成升级；升级前请先备份。</li>
+<li>macOS 用户可在应用内「检查更新」获取 1.0.34；也可直接下载上方 dmg 覆盖安装。</li>
+<li>如果 relayup 组件缺失或更新入口报 <code>RELAYUP_UNAVAILABLE</code>，按上面的回退开关切到
+<code>legacy</code> 后重启，再联系维护人员补齐安装包。</li>
+</ul>
+<h3 id="系统要求">系统要求</h3>
+<ul>
+<li>macOS 13 及以上（Apple Silicon）</li>
+<li>Windows 10/11 64 位；桌面窗口需要 WebView2 Runtime（安装包可自动安装）</li>
+</ul>
+</body></html>

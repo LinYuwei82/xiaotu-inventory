@@ -217,3 +217,34 @@ git checkout v0.3.1   # 以实际 tag 为准
 
 失败链路是在最终代码上重新编译 old/new 后跑的；`app_hash_matches_expected=true`、
 `AFTER_BUILD=28`、`intent_exists=false` 均由脚本强校验，不再只看驱动是否退出 0。
+
+## 9. 用户手工验收（12600K）
+
+| 项 | 记录 |
+| --- | --- |
+| 机器 | i5-12600K（用户口述） |
+| 时间 | 2026-11-30（记录日期；用户未提供具体时刻） |
+| 更新路径 | **未提供（待补）** |
+| 操作 | 用户在真机上手动执行应用内更新 |
+| 结果 | 能正常更新（用户口述） |
+| 备注 | 非脚本复跑，未提供日志、版本与路径；本记录不作为 relayup 路径的验证依据 |
+
+1.0.34 已按本文第 2–4 节完成两条路径实跑，结果见第 10 节。
+
+## 10. v1.0.34 双路径实跑（2026-11-30）
+
+环境：12600K 构建机，`D:\projects\xiaotu-inventory`；old=build 30，new=build 31；
+测试服务监听 `127.0.0.1:18080`，数据目录 `D:\xiaotu-relayup\data`。
+
+| 链路 | 配置 | 结果 | 关键证据 |
+| --- | --- | --- | --- |
+| relayup 成功 | 不写 `engine`、不设环境变量，走代码默认 | 通过 | `engine=relayup`；install 200；drain 6878ms；WAL 82432→0；backup `1ebdadb1…`；build 30→31；`probe_passed`/`ready_ack`/`committed`；intent 已清；两条业务数据都在 |
+| relayup 失败回滚 | 同上，`XIAOTU_RELAYUP_PROBE_FAIL=1` | 通过 | install 200；drain 6904ms；WAL 90672→0；build 30→31→30；`probe_failed`→`rollback_restored`；丢弃库 `rollback-20261130-191932.db`；intent 已清；两条业务数据都在 |
+| legacy 回退 | `config.toml` 写 `[update] engine = "legacy"`，不设环境变量 | 通过 | `engine=legacy`；install 200；build 30→31；替换 312ms；慢上传完成后才退出；`app_hash_matches_expected=true`；两条业务数据都在 |
+
+说明：
+
+- relayup 成功链路的驱动 `install_elapsed_ms=7124`、`restart_elapsed_ms=8547`；失败链路分别为 7052ms、8525ms。drain 的 6.9s 来自 8 秒慢上传先跑了 1 秒，收敛条件是 `inflight==0`，不是 30 秒上限。
+- legacy 链路的驱动 `install_elapsed_ms=312` 只覆盖“准备替换”，`restart_elapsed_ms=7142` 才包含旧进程退出、替换和重启；它没有更新前备份与探针回滚，这是旧路径的既有行为，回退只作为退路，不作为新默认。
+- 本次实跑发现并修复了 legacy 验签兼容问题：服务端按旧参数 `--file <下载文件>` 调用，`manifest_v2.py` 原先只认 `--artifact role=path`，导致 1.0.33 及更早的 legacy 更新在“下载并校验”阶段报 `UPDATE_SIGNATURE_INVALID`。现已让 `verify` 同时接受 `--file`（按哈希/大小命中清单任一产物），并加入 selftest。
+- Windows 产物仍未签名；`platform_signature=unsigned`、`winverifytrust=-2146762496` 只记录不拒绝，与既定策略一致。

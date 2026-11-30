@@ -96,19 +96,40 @@ message(STATUS "单机版壳：${XIAOTU_BUILD_SHELL}")
 add_subdirectory(modules/win_encoding)
 add_subdirectory(core)
 
-# 可选：链接 C++ relayup v2 作为自更新器。默认关闭，关闭时构建内容与 1.0.32 完全一致；
-# 打开时把 relayup 源码作为子目录编译，并把 relayup_core 链进 server（联调与 E2E 使用）。
-option(XIAOTU_WITH_RELAYUP "链接 C++ relayup v2 替换自更新器" OFF)
+# C++ relayup v2 是 Windows 发布包的默认更新器：Windows 上默认开启，并自动查找
+# 仓库同级的 ../relayup（构建机布局）。macOS/Linux 不参与服务端 relayup 更新，
+# 默认不编译，避免把外部源码带进日常构建。找不到源码时自动关闭并给出警告，
+# 不要求调用方再传 XIAOTU_WITH_RELAYUP=ON。
+if(WIN32)
+  set(_xiaotu_relayup_default ON)
+else()
+  set(_xiaotu_relayup_default OFF)
+endif()
+option(XIAOTU_WITH_RELAYUP "链接 C++ relayup v2 替换自更新器" ${_xiaotu_relayup_default})
 set(XIAOTU_RELAYUP_DIR "" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）")
 # 与 shell/win 的 XIAOTU_UPDATE_PUBKEY 同源；重新生成密钥时两处一起换。
 set(XIAOTU_RELAYUP_PUBKEY "HgCDvW0MQ32HFguQ/jW5fVtQh74lBsXMsyfo0sRLH1Y="
     CACHE STRING "relayup 清单 Ed25519 信任锚公钥（base64，32 字节）")
+if(XIAOTU_WITH_RELAYUP AND XIAOTU_RELAYUP_DIR STREQUAL "")
+  foreach(_candidate "$ENV{XIAOTU_RELAYUP_DIR}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/../relayup"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/relayup")
+    if(NOT _candidate STREQUAL "" AND EXISTS "${_candidate}/CMakeLists.txt")
+      set(XIAOTU_RELAYUP_DIR "${_candidate}" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）" FORCE)
+      break()
+    endif()
+  endforeach()
+endif()
 if(XIAOTU_WITH_RELAYUP)
   if(XIAOTU_RELAYUP_DIR STREQUAL "" OR NOT EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "XIAOTU_WITH_RELAYUP=ON 时必须提供 -DXIAOTU_RELAYUP_DIR=<relayup 源码目录>")
+    message(WARNING
+      "未找到 relayup 源码（可用 -DXIAOTU_RELAYUP_DIR=<目录> 指定），自动关闭 relayup 链接；"
+      "此时更新引擎默认值 relayup 会在运行时报 RELAYUP_UNAVAILABLE。")
+    set(XIAOTU_WITH_RELAYUP OFF)
+  else()
+    message(STATUS "relayup: ${XIAOTU_RELAYUP_DIR}")
+    add_subdirectory("${XIAOTU_RELAYUP_DIR}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
   endif()
-  message(STATUS "relayup: ${XIAOTU_RELAYUP_DIR}")
-  add_subdirectory("${XIAOTU_RELAYUP_DIR}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
 endif()
 
 add_subdirectory(server)

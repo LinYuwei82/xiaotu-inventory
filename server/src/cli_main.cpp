@@ -566,9 +566,10 @@ int main(int argc, char** argv) {
     DailyBackupScheduler backup_scheduler(db, data_dir, backup_dir);
     backup_scheduler.start();
 
-    // 更新引擎：默认旧路径。XIAOTU_UPDATE_ENGINE 仅用于联调/灰度临时覆盖，
-    // 正式切换仍以 config.toml 的 [update] engine 为准。
-    std::string update_engine = file_config.update_engine.value_or("legacy");
+    // 更新引擎：1.0.34 起默认 relayup。现场需要退回旧路径时，在
+    // <数据目录>/config.toml 写 [update] engine = "legacy" 并重启即可；
+    // XIAOTU_UPDATE_ENGINE 只用于联调/临时覆盖，优先级高于配置文件。
+    std::string update_engine = file_config.update_engine.value_or("relayup");
     if (const char* engine_env = std::getenv("XIAOTU_UPDATE_ENGINE");
         engine_env != nullptr && *engine_env != '\0') {
       update_engine = engine_env;

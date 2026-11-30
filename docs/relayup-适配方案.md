@@ -83,7 +83,8 @@ relayup v2 的约束（`/Users/lin/Projects/relayup/docs/v2-protocol.md`、`incl
 ## 6. 与 1.0.32 更新路径的隔离
 
 - 新增 `server/src/relayup_bridge.cpp`（C++23 独立静态库）与 `server/src/update_intent.cpp`（C++20），不改现有替换脚本。
-- 仅在编译期 `-DXIAOTU_WITH_RELAYUP=ON -DXIAOTU_RELAYUP_DIR=<relayup 源码>` 且运行时 `XIAOTU_RELAYUP_FEED/PUBLIC_KEY/UPDATER` 齐全时，`POST /api/update/install` 才走 relayup 分支；否则完全保持 1.0.32 行为。
+- 1.0.34 起 `[update] engine` 默认 `relayup`；Windows 构建默认链接 relayup，并自动查找仓库同级 `../relayup`（也可用 `-DXIAOTU_RELAYUP_DIR` 指定），不再要求显式 `XIAOTU_WITH_RELAYUP=ON`。
+- 现场退回旧路径：在 `<数据目录>/config.toml` 写 `[update] engine = "legacy"` 并重启；临时联调可用 `XIAOTU_UPDATE_ENGINE=legacy`。`/api/update/status` 会返回当前生效的 `engine`。
 - 不新增公网停机接口；停服由安装请求内部触发。
 - 探针写事务使用 `app_setting` 的临时键并 `ROLLBACK`，不新增表、不升级 schema；因此 1.0.32 与测试 build 29 的 schema 都是 v40。
 - Windows 平台签名：`require_platform_signature/notarization/signing_identity` 默认 false（P0 降级模式）；xiaotu 自己调用 `WinVerifyTrust` 并把 `state`/HRESULT 写入 `update-intent.json` 与日志，只记录不拒绝。严格模式开关为 `XIAOTU_RELAYUP_STRICT_SIGNATURE=1`。

@@ -147,6 +147,8 @@ void HttpServer::register_update_routes() {
                  // 后台策略只读展示：由 config.toml 的 [update] 段决定，运行中不提供切换。
                  body["auto_check"] = info_.update_auto_check;
                  body["prefetch"] = info_.update_prefetch;
+                 // 现场排障用：显示当前实际生效的更新引擎（relayup / legacy）。
+                 body["engine"] = info_.update_engine;
                  body["current"] = {{"version", info_.version},
                                     {"build", current_build_number()},
                                     {"schema_version", services_.db.schema_version()},
@@ -275,8 +277,8 @@ void HttpServer::register_update_routes() {
                     return;
                   }
 
-                  // 更新引擎默认 legacy；只有 config.toml 的 [update] engine=relayup
-                  // （或联调用的 XIAOTU_UPDATE_ENGINE=relayup）才走 relayup。
+                  // 1.0.34 起默认 relayup；现场可在 config.toml 写
+                  // [update] engine = "legacy" 退回旧替换脚本，无需重装。
                   RelayupConfig relayup_config;
                   std::string relayup_config_error;
                   bool relayup_mode = false;
@@ -285,10 +287,14 @@ void HttpServer::register_update_routes() {
                         std::filesystem::path(info_.data_dir), current_executable_path(),
                         relayup_config, relayup_config_error);
                     if (!relayup_mode) {
-                      json_error(res, 503, "RELAYUP_UNAVAILABLE",
-                                 relayup_config_error.empty()
-                                     ? "已启用 relayup，但更新器或签名配置不完整"
-                                     : relayup_config_error);
+                      std::string message =
+                          relayup_config_error.empty()
+                              ? "已启用 relayup，但更新器或签名配置不完整"
+                              : relayup_config_error;
+                      message +=
+                          "；如需临时退回旧路径，请在 config.toml 设置 "
+                          "[update] engine = \"legacy\" 后重启";
+                      json_error(res, 503, "RELAYUP_UNAVAILABLE", message);
                       return;
                     }
                   }

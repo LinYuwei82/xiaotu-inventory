@@ -21,8 +21,8 @@ param(
   [string]$RelayupDir = 'D:\projects\relayup',
   [string]$Root = 'D:\xiaotu-relayup',
   [int]$Port = 18080,
-  [int]$BuildOld = 28,
-  [int]$BuildNew = 29,
+  [int]$BuildOld = 30,
+  [int]$BuildNew = 31,
   # legacy 模式：生产密钥签好的 v2 清单与公钥，由调用方提前放到本机。
   [string]$LegacyManifest = '',
   [string]$LegacyPub = '',
@@ -81,7 +81,7 @@ if (-not $SkipBuild) {
   foreach ($build in @($BuildNew, $BuildOld)) {
     cmake -S $Repo -B "$Repo\build\relayup-e2e" -G Ninja -DCMAKE_BUILD_TYPE=Release `
       "-DXIAOTU_BUILD=$build" -DXIAOTU_SKIP_WEB_TESTS=ON -DXIAOTU_BUILD_SHELL=OFF `
-      -DXIAOTU_BUILD_WIN_SHELL=OFF -DXIAOTU_WITH_RELAYUP=ON "-DXIAOTU_RELAYUP_DIR=$RelayupDir"
+      -DXIAOTU_BUILD_WIN_SHELL=OFF "-DXIAOTU_RELAYUP_DIR=$RelayupDir"
     Assert-Ok "configure build $build"
     cmake --build "$Repo\build\relayup-e2e" --target xiaotu-server -j 8
     Assert-Ok "build xiaotu-server $build"
@@ -104,7 +104,15 @@ if (-not (Test-Path $newExe) -or -not (Test-Path $oldExe)) {
 }
 Copy-Item -Force $oldExe "$Root\app\xiaotu-server.exe"
 
+# legacy 模式必须同时把引擎切到 legacy；success/failure 走 1.0.34 默认值，
+# 不写 engine、也不设 XIAOTU_UPDATE_ENGINE，验证“默认就是 relayup”。
+if ($Mode -eq 'legacy') { $Engine = 'legacy' }
+# 两条路径都通过代码默认值 / config.toml 生效，不被上一次会话的环境变量污染。
+Remove-Item Env:XIAOTU_UPDATE_ENGINE -ErrorAction SilentlyContinue
+
 if ($Engine -eq 'relayup') {
+  # 默认引擎只从代码默认值生效，不能被上一次 legacy 留下的 config.toml 干扰。
+  Remove-Item -Force "$Root\data\config.toml" -ErrorAction SilentlyContinue
   # relayup 清单密钥与签名产物。
   $sign = Join-Path $RelayupDir 'build\Release\relayup_sign.exe'
   if (-not (Test-Path $sign)) { throw "找不到 relayup_sign.exe：$sign" }
@@ -168,7 +176,6 @@ Remove-Item -Recurse -Force "$Root\data\backups" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$Root\work" | Out-Null
 
 # 优先用安装包内随包分发的更新器，验证默认布局；没有时才退回 tools。
-$env:XIAOTU_UPDATE_ENGINE = $Engine
 if ($Engine -eq 'relayup') {
   $updaterPath = "$Root\tools\relayup_app.exe"
   if (-not (Test-Path $updaterPath) -and (Test-Path "$Root\app\relayup\relayup_app.exe")) {
@@ -215,11 +222,16 @@ if (Test-Path $resultPath) {
   $result = Get-Content $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
   Write-Output "RESULT=$resultPath"
   Write-Output ("INSTALL_STATUS=" + $result.install_status)
+  Write-Output ("ENGINE=" + $result.engine)
   Write-Output ("AFTER_BUILD=" + $result.after.build)
   Write-Output ("INTENT_EXISTS=" + $result.intent_exists)
   Write-Output ("APP_HASH_MATCHES=" + $result.app_hash_matches_expected)
   Write-Output ("BACKUPS=" + (($result.backups | ForEach-Object { $_.name }) -join ','))
   if ($result.fatal) { throw "驱动失败：$($result.fatal)" }
+  $expectedEngine = if ($Mode -eq 'legacy') { 'legacy' } else { 'relayup' }
+  if ($result.engine -ne $expectedEngine) {
+    throw "实际更新引擎=$($result.engine)，预期 $expectedEngine"
+  }
   if ($result.app_hash_matches_expected -ne $true) {
     throw 'app\xiaotu-server.exe 的 SHA256 与预期 old/new 不一致'
   }

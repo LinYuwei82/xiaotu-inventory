@@ -114,8 +114,9 @@ Step "1/5 取 WebView2 SDK"
 Step "2/5 构建服务端与桌面壳（单次 configure）"
 # 单一入口：windows-app 预设同时产出 xiaotu-server.exe 与 xiaotu-shell.exe，
 # 两者共用同一次 configure 的构建号与编译选项，避免分别配置导致壳/服务端版本错位。
+# Windows 构建默认开启 relayup；这里只传源码目录，不再要求显式 XIAOTU_WITH_RELAYUP=ON。
 Invoke-Native 'cmake' @('--preset', 'windows-app', '-DXIAOTU_RELEASE_BUILD=ON',
-  "-DXIAOTU_BUILD=$Build", '-DXIAOTU_WITH_RELAYUP=ON', "-DXIAOTU_RELAYUP_DIR=$RelayupDir")
+  "-DXIAOTU_BUILD=$Build", "-DXIAOTU_RELAYUP_DIR=$RelayupDir")
 Invoke-Native 'cmake' @('--build', '--preset', 'windows-app')
 
 $serverExe = Join-Path $root 'build\windows\server\xiaotu-server.exe'
@@ -124,7 +125,7 @@ if (-not (Test-Path -LiteralPath $serverExe)) { Fail "未找到服务端产物�
 $shellExe = Join-Path $root 'build\windows\shell\win\xiaotu-shell.exe'
 if (-not (Test-Path -LiteralPath $shellExe)) { Fail "未找到壳产物：$shellExe" }
 
-Step "2b/5 构建 relayup 更新器与 helper（随包分发，默认不启用）"
+Step "2b/5 构建 relayup 更新器与 helper（随包分发，1.0.34 起默认启用）"
 if (-not $RelayupDir) { $RelayupDir = $env:XIAOTU_RELAYUP_DIR }
 if (-not $RelayupDir) { $RelayupDir = 'D:\projects\relayup' }
 if (-not (Test-Path -LiteralPath (Join-Path $RelayupDir 'CMakeLists.txt'))) {

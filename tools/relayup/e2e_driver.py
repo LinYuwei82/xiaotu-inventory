@@ -11,8 +11,8 @@ HOST = "127.0.0.1"
 PORT = 18080
 ROOT = os.environ.get("XIAOTU_E2E_ROOT", r"D:\xiaotu-relayup")
 DATA = os.path.join(ROOT, "data")
-OLD_BUILD = int(os.environ.get("XIAOTU_E2E_OLD_BUILD", "28"))
-NEW_BUILD = int(os.environ.get("XIAOTU_E2E_NEW_BUILD", "29"))
+OLD_BUILD = int(os.environ.get("XIAOTU_E2E_OLD_BUILD", "30"))
+NEW_BUILD = int(os.environ.get("XIAOTU_E2E_NEW_BUILD", "31"))
 
 
 def request(method, path, body=None, headers=None, timeout=30):
@@ -152,6 +152,12 @@ def main():
     result = {"mode": mode, "code": code, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     cookie, csrf = login()
     result["before"] = health()
+    status, _, raw = request("GET", "/api/update/status", headers={"Cookie": cookie})
+    if status == 200:
+        try:
+            result["engine"] = json.loads(raw).get("engine")
+        except Exception:
+            result["engine"] = None
     status, raw = create_item(cookie, csrf, code, "更新前业务数据")
     result["create_item_status"] = status
     result["created_item"] = find_item(cookie, code)

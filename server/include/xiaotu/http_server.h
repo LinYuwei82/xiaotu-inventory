@@ -39,8 +39,8 @@ struct ServerInfo {
   // health 本身不输出任何目录或绝对路径。
   std::string backup_dir;
   bool backup_dir_custom = false;
-  // 更新引擎：legacy（默认，旧替换脚本）/ relayup（随包分发的新更新器）。
-  std::string update_engine = "legacy";
+  // 更新引擎：relayup（1.0.34 起默认，随包分发）/ legacy（旧替换脚本，可配置回退）。
+  std::string update_engine = "relayup";
   // 网络版更新源（见 docs/更新模块技术方案.md）：manifest_url 非空时由服务端
   // 拉取厂商清单并缓存，manifest_file 作为本地/离线清单兜底；两者都空表示未启用。
   std::string update_manifest_file;

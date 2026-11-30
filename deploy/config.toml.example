@@ -26,9 +26,11 @@ dir = "/var/log/xiaotu"
 credit_limit_mode = "warn"
 
 [update]
-# 更新引擎：legacy（默认，沿用旧替换脚本）/ relayup（随包分发的 relayup 更新器）。
-# 1.0.33 起安装包已带 relayup 组件，但默认仍走 legacy；确认稳定后再改为 relayup。
-# engine = "legacy"
+# 更新引擎：relayup（1.0.34 起默认，停接单/checkpoint/更新前备份/探针回滚）
+# 或 legacy（旧替换脚本）。现场退回旧路径时，把下一行取消注释并设为 "legacy"，
+# 保存到 <数据目录>/config.toml（Windows 默认 %LOCALAPPDATA%\com.simem.xiaotu\config.toml），
+# 然后重启程序即可，不需要重装；临时联调也可用环境变量 XIAOTU_UPDATE_ENGINE=legacy。
+# engine = "relayup"
 # 网络版更新源：manifest_url 直接拉厂商清单；manifest_file 用于内网/离线部署的本地清单。
 # 清单是 v2 统一清单（两平台同一份），服务端按 /api/update/check 的 platform 取对应段。
 # 两者都为空表示不启用自动检查。

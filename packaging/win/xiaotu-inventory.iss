@@ -54,7 +54,7 @@
   #define OutputDir RepoRoot + "dist"
 #endif
 
-; relayup 更新器与 helper：随包分发到 {app}\relayup，默认更新引擎仍是 legacy。
+; relayup 更新器与 helper：随包分发到 {app}\relayup；1.0.34 起默认更新引擎为 relayup。
 #ifndef RelayupDir
   #define RelayupDir RepoRoot + "build\windows\relayup"
 #endif
