@@ -163,7 +163,7 @@ jobs:
               base = f"https://dl.xiaotu.online/xiaotu/updates/{sys.argv[2]}/{name}/manifest.json"
               req = urllib.request.Request(base, headers={"Cache-Control": "no-cache"})
               data = urllib.request.urlopen(req, timeout=30).read()
-              sig_req = urllib.request.Request(req.url + ".sig", headers={"Cache-Control": "no-cache"})
+              sig_req = urllib.request.Request(base + ".sig", headers={"Cache-Control": "no-cache"})
               sig = base64.b64decode(urllib.request.urlopen(sig_req, timeout=30).read().strip())
               if not manifest_v2.ed25519_verify(pub, data, sig):
                   raise SystemExit(f"{name} 线上验签失败")
