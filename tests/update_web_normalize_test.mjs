@@ -88,7 +88,8 @@ const make = new Function(
 const ENGINE_FIELDS = [
   "auto_check", "bytes_done", "bytes_total", "build", "channel", "consecutive_failures",
   "enabled", "install_id", "last_check_epoch", "last_error", "last_manual_check_epoch",
-  "last_result", "manifest_setup_url", "manifest_sha256", "manifest_build", "manifest_size",
+  "last_result", "manifest_setup_url", "manifest_sha256", "manifest_artifact_role",
+  "manifest_build", "manifest_size",
   "manifest_version", "mandatory", "mandatory_deadline", "mandatory_reason", "next_check_epoch",
   "notes_url", "pending_path", "pending_size", "prefetch", "retry_after", "skipped_version",
   "skip_until_epoch", "state", "version",
@@ -119,7 +120,7 @@ const fullEngineStatus = {
   const allowed = new Set([...ENGINE_FIELDS, ...MAC_EXT_KEYS, ...LEGACY_KEYS]);
   const unknown = [...readKeys].filter((k) => !allowed.has(k));
   eq(unknown, [], "契约: normalize 未读取契约外的键");
-  check(ENGINE_FIELDS.length === 30, "契约: 引擎字段快照共 30 个");
+  check(ENGINE_FIELDS.length === 31, "契约: 引擎字段快照共 31 个");
 
   const w = n(fullEngineStatus, "windows");
   eq(w.channel, "stable", "win: channel");
