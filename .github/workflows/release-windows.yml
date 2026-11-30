@@ -160,6 +160,9 @@ jobs:
         run: |
           cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.BUILD }}
           cmake --build --preset windows-app
+          # relayup 以 EXCLUDE_FROM_ALL 引入，默认只构建壳依赖的 relayup_app。
+          # 打包还要 relayup_helper.exe，这里显式补一次（与 package_windows.ps1 一致）。
+          cmake --build build/windows --target relayup_helper
 
       # 壳内嵌的清单地址必须与本次发布一致；guard 在后面会再验一次
       - name: 校验壳内清单地址
