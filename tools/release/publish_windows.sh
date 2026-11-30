@@ -332,6 +332,94 @@ if [ -n "$RELEASE_NOTES_URL" ]; then
   esac
 fi
 
+# ---- 壳专属更新：v2 shell 清单 + relayup 单文件源 ----
+# file：清单写 artifacts.shell，壳走 relayup file 模式只替换 xiaotu-shell.exe；
+# inno：清单写 artifacts.setup，多文件 / 跨 DLL 版本走 Inno 安装包；
+# skip：本次不动壳清单（例如只改服务端、不想触发壳重启）。
+SHELL_UPDATE_MODE="${SHELL_UPDATE_MODE:-auto}"
+SHELL_ARTIFACT_LOCAL=""
+SHELL_MANIFEST_LOCAL=""
+SHELL_RELAYUP_MANIFEST_LOCAL=""
+SHELL_RELAYUP_SIG_LOCAL=""
+SHELL_ARTIFACT_KEY=""
+SHELL_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell/manifest.json"
+SHELL_RELAYUP_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell-relayup/manifest.json"
+SHELL_RELAYUP_SIG_KEY="$SHELL_RELAYUP_MANIFEST_KEY.sig"
+
+if [ "$NOTES_ONLY" != "true" ]; then
+  if [ "$SHELL_UPDATE_MODE" = "auto" ]; then
+    if [ -f "$ZIP_PATH" ]; then
+      SHELL_UPDATE_MODE="file"
+    elif [ -f "$SETUP_PATH" ]; then
+      SHELL_UPDATE_MODE="inno"
+    else
+      SHELL_UPDATE_MODE="skip"
+    fi
+  fi
+  case "$SHELL_UPDATE_MODE" in
+    file)
+      [ -f "$ZIP_PATH" ] || { echo "SHELL_UPDATE_MODE=file 需要绿色包：$ZIP_PATH" >&2; exit 1; }
+      SHELL_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-shell-${VERSION}-win64.exe"
+      python3 - "$ZIP_PATH" "$SHELL_ARTIFACT_LOCAL" <<'PY_SHELL_EXTRACT'
+import sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(src) as zf:
+    names = [n for n in zf.namelist() if n.replace("\\", "/").endswith("/xiaotu-shell.exe")]
+    if not names:
+        names = [n for n in zf.namelist() if n.replace("\\", "/") == "xiaotu-shell.exe"]
+    if len(names) != 1:
+        raise SystemExit(f"绿色包内应恰好有一个 xiaotu-shell.exe，实际 {names}")
+    with zf.open(names[0]) as fin, open(dst, "wb") as fout:
+        fout.write(fin.read())
+PY_SHELL_EXTRACT
+      SHELL_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-shell-${VERSION}-win64.exe"
+      # relayup 壳 feed：单文件 artifact，relaunch_exe=xiaotu-shell.exe。
+      SHELL_RELAYUP_MANIFEST_LOCAL="$DIST_DIR/shell-relayup/manifest.json"
+      SHELL_RELAYUP_SIG_LOCAL="$DIST_DIR/shell-relayup/manifest.json.sig"
+      python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
+        --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
+        --artifact "$SHELL_ARTIFACT_LOCAL" \
+        --artifact-url "$CDN_DOMAIN/$SHELL_ARTIFACT_KEY" \
+        --signature-url "manifest.json.sig" \
+        --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
+        --out-dir "$DIST_DIR/shell-relayup"
+      python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
+        --manifest "$SHELL_RELAYUP_MANIFEST_LOCAL" --signature "$SHELL_RELAYUP_SIG_LOCAL" \
+        --pub "$SIGNING_PUB" --artifact "$SHELL_ARTIFACT_LOCAL"
+      SHELL_MANIFEST_LOCAL="$DIST_DIR/shell/manifest.json"
+      SHELL_MANIFEST_ARGS=(generate --product "$PRODUCT" --channel "$CHANNEL"
+        --platform windows --version "$VERSION" --build "$BUILD" --min-os "$MIN_OS"
+        --artifact "shell=$SHELL_ARTIFACT_LOCAL" --key-id "$KEY_ID"
+        --key "$SIGNING_KEY" --out "$SHELL_MANIFEST_LOCAL"
+        --rollout "${ROLLOUT_PERCENT:-100}")
+      [ -n "$RELEASE_NOTES_URL" ] && SHELL_MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
+      python3 "$REPO_ROOT/tools/release/manifest_v2.py" "${SHELL_MANIFEST_ARGS[@]}"
+      python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
+        --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" \
+        --artifact "shell=$SHELL_ARTIFACT_LOCAL"
+      ;;
+    inno)
+      [ -f "$SETUP_PATH" ] || { echo "SHELL_UPDATE_MODE=inno 需要安装包：$SETUP_PATH" >&2; exit 1; }
+      SHELL_MANIFEST_LOCAL="$DIST_DIR/shell/manifest.json"
+      SHELL_MANIFEST_ARGS=(generate --product "$PRODUCT" --channel "$CHANNEL"
+        --platform windows --version "$VERSION" --build "$BUILD" --min-os "$MIN_OS"
+        --artifact "setup=$SETUP_PATH" --key-id "$KEY_ID"
+        --key "$SIGNING_KEY" --out "$SHELL_MANIFEST_LOCAL"
+        --rollout "${ROLLOUT_PERCENT:-100}")
+      [ -n "$RELEASE_NOTES_URL" ] && SHELL_MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
+      python3 "$REPO_ROOT/tools/release/manifest_v2.py" "${SHELL_MANIFEST_ARGS[@]}"
+      python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
+        --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" \
+        --artifact "setup=$SETUP_PATH"
+      ;;
+    skip)
+      echo "[shell] SHELL_UPDATE_MODE=skip：本次不发布壳更新清单"
+      ;;
+    *)
+      echo "SHELL_UPDATE_MODE 必须是 file / inno / skip：$SHELL_UPDATE_MODE" >&2; exit 1 ;;
+  esac
+fi
+
 echo "===== OSS 发布 · Windows 安装包 ====="
 echo "版本 / channel：          ${VERSION} / ${CHANNEL}"
 if [ "$NOTES_ONLY" != "true" ]; then
@@ -512,6 +600,21 @@ if [ "$OSS_SKIP" != "true" ]; then
   echo "===== ④ 上传 manifest.json → $MANIFEST_KEY"
   oss_upload "$MANIFEST_LOCAL" "$MANIFEST_KEY" \
     "no-cache, max-age=60" "application/json"
+  if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
+    if [ "$SHELL_UPDATE_MODE" = "file" ]; then
+      echo "===== ④d 上传壳单文件 → $SHELL_ARTIFACT_KEY"
+      oss_upload "$SHELL_ARTIFACT_LOCAL" "$SHELL_ARTIFACT_KEY" \
+        "public, max-age=31536000, immutable" "application/octet-stream"
+      echo "===== ④d 上传壳 relayup 清单 → $SHELL_RELAYUP_MANIFEST_KEY"
+      oss_upload "$SHELL_RELAYUP_MANIFEST_LOCAL" "$SHELL_RELAYUP_MANIFEST_KEY" \
+        "no-cache, max-age=60" "application/json"
+      oss_upload "$SHELL_RELAYUP_SIG_LOCAL" "$SHELL_RELAYUP_SIG_KEY" \
+        "no-cache, max-age=60" "text/plain; charset=utf-8"
+    fi
+    echo "===== ④d 上传壳清单 → $SHELL_MANIFEST_KEY"
+    oss_upload "$SHELL_MANIFEST_LOCAL" "$SHELL_MANIFEST_KEY" \
+      "no-cache, max-age=60" "application/json"
+  fi
   if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
     echo "===== ④c 上传 relayup 清单 → $RELAYUP_MANIFEST_KEY"
     oss_upload "$RELAYUP_ARTIFACT_LOCAL" "$RELAYUP_ARTIFACT_KEY" \
@@ -531,6 +634,10 @@ else
   [ -n "$RELEASE_NOTES_FILE" ] && echo "===== ④ [dry-run] 将上传 $NOTES_KEY"
   if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
     echo "===== ④ [dry-run] 将上传 $RELAYUP_ARTIFACT_KEY + $RELAYUP_MANIFEST_KEY"
+  fi
+  if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
+    [ "$SHELL_UPDATE_MODE" = "file" ] && echo "===== ④ [dry-run] 将上传 $SHELL_ARTIFACT_KEY + $SHELL_RELAYUP_MANIFEST_KEY"
+    echo "===== ④ [dry-run] 将上传 $SHELL_MANIFEST_KEY"
   fi
 fi
 
@@ -571,6 +678,13 @@ echo "manifest.json：            $MANIFEST_PUBLIC"
 if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
   echo "relayup 清单：              $CDN_DOMAIN/$RELAYUP_MANIFEST_KEY"
   echo "  产物：                    $CDN_DOMAIN/$RELAYUP_ARTIFACT_KEY"
+fi
+if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
+  echo "壳清单（$SHELL_UPDATE_MODE）：          $CDN_DOMAIN/$SHELL_MANIFEST_KEY"
+  if [ "$SHELL_UPDATE_MODE" = "file" ]; then
+    echo "  壳 relayup 清单：          $CDN_DOMAIN/$SHELL_RELAYUP_MANIFEST_KEY"
+    echo "  壳单文件：                $CDN_DOMAIN/$SHELL_ARTIFACT_KEY"
+  fi
 fi
 echo ""
 echo "→ 立即验证："

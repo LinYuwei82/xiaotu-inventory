@@ -29,11 +29,13 @@
 #include <filesystem>
 #include <functional>
 #include <random>
+#include <stdexcept>
 #include <system_error>
 #include <vector>
 
 #include "host_contract.h"
 #include "shell_paths.h"
+#include "shell_relayup.h"
 #include "win_encoding/encoding.h"
 #include "xiaotu/update.h"
 #include "xiaotu/update_engine.h"
@@ -140,6 +142,16 @@ static std::int64_t epochNow() {
       std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+// 壳单文件产物的文件名形如 xiaotu-shell-<ver>-win64.exe。
+// 清单角色（manifest_artifact_role）优先；旧落盘状态可能没有该字段，按文件名兜底。
+static bool isShellPackagePath(const std::wstring& path) {
+  const std::wstring name = fs::path(path).filename().wstring();
+  if (name.size() < 4 || _wcsicmp(name.c_str() + name.size() - 4, L".exe") != 0) {
+    return false;
+  }
+  return name.find(L"xiaotu-shell-") != std::wstring::npos;
+}
+
 // ---- WinHTTP 拉清单/下载 ----
 
 // 命令行参数加双引号（含空格路径）；内部引号按 Windows 规则翻倍。
@@ -168,6 +180,21 @@ static bool winhttpGet(const std::string& url, std::string& out_body,
     host = host.substr(0, slash);
   }
   bool is_https = (url.find("https://") == 0);
+  // 允许 URL 显式带端口（本地端到端测试用 http://127.0.0.1:18089/...）；
+  // WinHttpConnect 的端口参数与主机名分开传，主机名里不能带冒号。
+  INTERNET_PORT port = is_https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+  if (host.find(':') != std::string::npos && host.find(']') == std::string::npos) {
+    const auto colon = host.rfind(':');
+    try {
+      const int parsed = std::stoi(host.substr(colon + 1));
+      if (parsed > 0 && parsed <= 65535) {
+        port = static_cast<INTERNET_PORT>(parsed);
+        host = host.substr(0, colon);
+      }
+    } catch (const std::exception&) {
+      // 非数字端口：保留原样，让 WinHTTP 报出明确错误。
+    }
+  }
   std::wstring host_w(host.begin(), host.end());
   std::wstring path_w(path.begin(), path.end());
 
@@ -188,7 +215,7 @@ static bool winhttpGet(const std::string& url, std::string& out_body,
   WinHttpSetOption(session, WINHTTP_OPTION_CONNECT_TIMEOUT, &connect_timeout, sizeof(DWORD));
   WinHttpSetOption(session, WINHTTP_OPTION_SEND_TIMEOUT, &send_timeout, sizeof(DWORD));
   WinHttpSetOption(session, WINHTTP_OPTION_RECEIVE_TIMEOUT, &receive_timeout, sizeof(DWORD));
-  HINTERNET connect = WinHttpConnect(session, host_w.c_str(), is_https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT, 0);
+  HINTERNET connect = WinHttpConnect(session, host_w.c_str(), port, 0);
   if (!connect) {
     WinHttpCloseHandle(session);
     err_code = "HTTP_CONNECT_FAILED";
@@ -215,8 +242,9 @@ static bool winhttpGet(const std::string& url, std::string& out_body,
                       &status, &status_size, WINHTTP_NO_HEADER_INDEX);
 
   if (!ok || status >= 400) {
-    char buf[128];
-    snprintf(buf, sizeof(buf), "HTTP %lu", status);
+    const DWORD last_error = GetLastError();
+    char buf[160];
+    snprintf(buf, sizeof(buf), "HTTP %lu (winhttp %lu)", status, last_error);
     err_code = "HTTP_ERROR";
     err_detail = buf;
     WinHttpCloseHandle(request);
@@ -329,6 +357,10 @@ struct UpdaterWin::Impl
       xiaotu::IClock,
       xiaotu::IStore {
   std::unique_ptr<xiaotu::UpdateEngine> engine;
+  // 壳专属 relayup 源：安装版与绿色版都在 file 模式只替换 xiaotu-shell.exe；
+  // 配置不可用（未链接 relayup / 更新器缺失 / 无公钥）时回落 Inno / 绿色包通道。
+  xiaotu::shell::ShellRelayupConfig relayup_cfg;
+  bool relayup_ok = false;
 
   static std::wstring statusPath() {
     return xiaotu::shell::app_data_dir() + L"\\" +
@@ -403,6 +435,25 @@ struct UpdaterWin::Impl
     const std::wstring path = pkg.path.native();
     if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
       return {false, "FAILED", "PENDING_MISSING"};
+    }
+    // 壳单文件：走 relayup file 模式，只替换 install_root/xiaotu-shell.exe。
+    // 引擎已按清单完成下载 + SHA256 校验；relayup 会用自己签名的 feed 再校验一次，
+    // 然后拉起更新器等本进程退出后替换并重启。这里返回 STARTED，main.cpp 收到后
+    // PostMessage WM_CLOSE，WM_DESTROY → shutdown_child 先停 server 再退出。
+    const auto st = engine->status();
+    const bool shell_role = st.value("manifest_artifact_role", "") == "shell";
+    if (shell_role || isShellPackagePath(path)) {
+      if (!relayup_ok) {
+        return {false, "FAILED", "RELAYUP_UNAVAILABLE"};
+      }
+      log_info("更新：壳单文件更新，交给 relayup（file 模式）");
+      const auto outcome = xiaotu::shell::shell_relayup_run_update(
+          relayup_cfg, current_product_version(),
+          static_cast<int>(current_build_number()));
+      if (outcome.ok) return {true, xiaotu::host::kCodeStarted, ""};
+      log_warn("更新：relayup 交接失败 " + outcome.code + " " + outcome.message);
+      return {false, "FAILED",
+              "RELAYUP_" + outcome.code + (outcome.message.empty() ? "" : ":" + outcome.message)};
     }
     const bool is_zip = path.size() >= 4 &&
                         _wcsicmp(path.c_str() + path.size() - 4, L".zip") == 0;
@@ -580,6 +631,18 @@ UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
   cfg.public_key_base64 = XIAOTU_UPDATE_PUBKEY;
   // 安装版壳优先 setup，绿色版壳优先 portable.zip（清单缺省回落 setup）。
   cfg.prefer_portable_artifact = !isInstalledEdition();
+  // 壳专属 relayup 源可用时优先清单里的 shell 产物（单文件替换）；
+  // 没有 shell 产物或 relayup 不可用时按上面的 setup/portable 规则回落。
+  {
+    std::string relayup_error;
+    impl_->relayup_ok = xiaotu::shell::shell_relayup_configure(
+        fs::path(xiaotu::shell::exe_directory()),
+        fs::path(xiaotu::shell::app_data_dir()), impl_->relayup_cfg, relayup_error);
+    if (!impl_->relayup_ok) {
+      log_info("更新：relayup 壳通道不可用，回落 Inno / 绿色包：" + relayup_error);
+    }
+    cfg.prefer_shell_artifact = impl_->relayup_ok;
+  }
   if (cfg.public_key_base64.empty())
     log_warn("更新：未配置 XIAOTU_UPDATE_PUBKEY，跳过 Ed25519 验签");
 

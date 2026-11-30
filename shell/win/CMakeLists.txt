@@ -188,6 +188,54 @@ else()
   message(STATUS "更新公钥：未配置（将跳过 C++ 侧验签）")
 endif()
 
+# ---- relayup（壳单文件自更新，P0）----
+# 壳的更新器和 server 共用一份 C++ relayup 源码，但产品名 / feed / work_root 独立。
+# 链接找不到源码时自动关闭，壳回落 Inno / 绿色包通道（编译 stub，不中断构建）。
+set(XIAOTU_SHELL_WITH_RELAYUP ON CACHE BOOL "壳单文件自更新：链接 relayup")
+set(XIAOTU_RELAYUP_PUBKEY "HgCDvW0MQ32HFguQ/jW5fVtQh74lBsXMsyfo0sRLH1Y="
+    CACHE STRING "relayup 壳清单 Ed25519 信任锚公钥（base64，32 字节）")
+if(XIAOTU_SHELL_WITH_RELAYUP AND NOT TARGET relayup_core)
+  set(XIAOTU_RELAYUP_DIR "" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）")
+  if(XIAOTU_RELAYUP_DIR STREQUAL "")
+    foreach(_candidate "$ENV{XIAOTU_RELAYUP_DIR}"
+                       "${_repo_root}/../relayup"
+                       "${_repo_root}/third_party/relayup")
+      if(NOT _candidate STREQUAL "" AND EXISTS "${_candidate}/CMakeLists.txt")
+        set(XIAOTU_RELAYUP_DIR "${_candidate}" CACHE PATH
+            "relayup 源码目录（含 CMakeLists.txt）" FORCE)
+        break()
+      endif()
+    endforeach()
+  endif()
+  if(XIAOTU_RELAYUP_DIR STREQUAL "" OR NOT EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
+    message(WARNING
+      "未找到 relayup 源码（可用 -DXIAOTU_RELAYUP_DIR=<目录> 指定），"
+      "壳单文件自更新关闭，回落 Inno / 绿色包通道。")
+    set(XIAOTU_SHELL_WITH_RELAYUP OFF)
+  else()
+    message(STATUS "壳 relayup: ${XIAOTU_RELAYUP_DIR}")
+    add_subdirectory("${XIAOTU_RELAYUP_DIR}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
+  endif()
+endif()
+
+# 桥接库单独编译：relayup 公开头使用 C++23 std::expected，不能混进壳的 C++20 翻译单元。
+add_library(xiaotu_shell_relayup STATIC shell_relayup.cpp)
+target_include_directories(xiaotu_shell_relayup PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+if(MSVC)
+  # 源码含中文字面量；与壳主体一致按 UTF-8 解析。
+  target_compile_options(xiaotu_shell_relayup PRIVATE /utf-8 /W4 /EHsc)
+endif()
+if(XIAOTU_SHELL_WITH_RELAYUP AND TARGET relayup_core)
+  set_target_properties(xiaotu_shell_relayup PROPERTIES
+    CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+  target_compile_definitions(xiaotu_shell_relayup PUBLIC XIAOTU_SHELL_WITH_RELAYUP=1)
+  if(XIAOTU_RELAYUP_PUBKEY)
+    target_compile_definitions(xiaotu_shell_relayup PRIVATE
+      "XIAOTU_SHELL_RELAYUP_PUBKEY_BASE64=\"${XIAOTU_RELAYUP_PUBKEY}\"")
+  endif()
+  target_link_libraries(xiaotu_shell_relayup PUBLIC relayup_core)
+endif()
+
 add_executable(xiaotu-shell WIN32
   main.cpp
   updater_win.cpp
@@ -232,10 +280,16 @@ target_compile_definitions(xiaotu-shell PRIVATE UNICODE _UNICODE NOMINMAX WIN32_
 target_link_libraries(xiaotu-shell PRIVATE
   WebView2LoaderStatic
   ${_core_link}
+  xiaotu_shell_relayup
   win_encoding
   OpenSSL::SSL OpenSSL::Crypto
   winhttp bcrypt
   ole32 oleaut32 user32 shell32 gdi32)
+
+# 壳单文件更新需要随包分发 relayup_app.exe；独立构建时一并产出。
+if(TARGET relayup_app)
+  add_dependencies(xiaotu-shell relayup_app)
+endif()
 
 # 头文件拷到产物目录旁，方便与 xiaotu-server.exe 一起分发。
 add_custom_command(TARGET xiaotu-shell POST_BUILD

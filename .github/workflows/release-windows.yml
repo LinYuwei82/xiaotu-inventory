@@ -149,8 +149,8 @@ jobs:
           if (-not (Test-Path $exe)) { throw "未找到 $exe" }
           $bytes = [IO.File]::ReadAllBytes($exe)
           $text = [Text.Encoding]::ASCII.GetString($bytes)
-          if ($text -notlike '*xiaotu/updates/${{ inputs.channel || 'stable' }}/manifest.json*') {
-            throw 'xiaotu-shell.exe 未包含当前清单地址，请检查源码后重试'
+          if ($text -notlike '*xiaotu/updates/${{ inputs.channel || 'stable' }}/shell/manifest.json*') {
+            throw 'xiaotu-shell.exe 未包含壳清单地址，请检查源码后重试'
           }
 
       - name: 打绿色包
@@ -234,6 +234,29 @@ jobs:
             --manifest dist/manifest.json --key $keyPath `
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
+
+          # 壳单文件更新：独立 v2 壳清单 + relayup file 源（只替换 xiaotu-shell.exe）。
+          # 多文件 / 跨 DLL 版本改发 setup（Inno 通道），由 publish_windows.sh 的
+          # SHELL_UPDATE_MODE=inno 覆盖；CI 全量发布默认 file。
+          $shellTmp = Join-Path $env:RUNNER_TEMP "shell-extract"
+          Remove-Item -LiteralPath $shellTmp -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -Path "dist/xiaotu-inventory-$v-win64.zip" -DestinationPath $shellTmp
+          $shellExe = Get-ChildItem -Path $shellTmp -Recurse -Filter xiaotu-shell.exe | Select-Object -First 1
+          if (-not $shellExe) { throw "绿色包内没有 xiaotu-shell.exe" }
+          Copy-Item $shellExe.FullName "dist/xiaotu-shell-$v-win64.exe" -Force
+          python tools/release/relayup_manifest.py generate `
+            --version $v --build $b --channel ${{ inputs.channel || 'stable' }} `
+            --artifact "dist/xiaotu-shell-$v-win64.exe" `
+            --artifact-url "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64.exe" `
+            --key $keyPath --out-dir dist/shell-relayup
+          python tools/release/manifest_v2.py generate `
+            --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
+            --version $v --build $b --min-os 10.0 --key-id 2026-11 `
+            --artifact "shell=dist/xiaotu-shell-$v-win64.exe" `
+            --key $keyPath --out dist/shell/manifest.json @notesArgs
+          python tools/release/manifest_v2.py verify `
+            --manifest dist/shell/manifest.json --key $keyPath `
+            --artifact "shell=dist/xiaotu-shell-$v-win64.exe"
           $pubHex = (python tools/release/manifest_v2.py pubkey --key $keyPath) -replace '.*：', ''
           "PUB_HEX=$pubHex" | Out-File -FilePath $env:GITHUB_ENV -Append
 
@@ -265,6 +288,10 @@ jobs:
           $env:UPLOAD_SETUP = "dist/xiaotu-inventory-$v-win64-setup.exe"
           $env:UPLOAD_ZIP = "dist/xiaotu-inventory-$v-win64.zip"
           $env:UPLOAD_MANIFEST = 'dist/manifest.json'
+          $env:UPLOAD_SHELL = "dist/xiaotu-shell-$v-win64.exe"
+          $env:UPLOAD_SHELL_MANIFEST = 'dist/shell/manifest.json'
+          $env:UPLOAD_SHELL_RELAYUP_MANIFEST = 'dist/shell-relayup/manifest.json'
+          $env:UPLOAD_SHELL_RELAYUP_SIG = 'dist/shell-relayup/manifest.json.sig'
           $notesFile = "docs/release-notes-$v.html"
           if (Test-Path -LiteralPath $notesFile) {
             $env:UPLOAD_NOTES_PATH = $notesFile
@@ -282,6 +309,14 @@ jobs:
               ("UPLOAD_ZIP", "xiaotu/xiaotu-{v}-win64-portable.zip",
                "application/zip", "public, max-age=31536000, immutable"),
               ("UPLOAD_MANIFEST", "xiaotu/updates/{ch}/manifest.json",
+               "application/json", "no-cache, max-age=60"),
+              ("UPLOAD_SHELL", "xiaotu/xiaotu-shell-{v}-win64.exe",
+               "application/octet-stream", "public, max-age=31536000, immutable"),
+              ("UPLOAD_SHELL_RELAYUP_MANIFEST", "xiaotu/updates/{ch}/shell-relayup/manifest.json",
+               "application/json", "no-cache, max-age=60"),
+              ("UPLOAD_SHELL_RELAYUP_SIG", "xiaotu/updates/{ch}/shell-relayup/manifest.json.sig",
+               "text/plain; charset=utf-8", "no-cache, max-age=60"),
+              ("UPLOAD_SHELL_MANIFEST", "xiaotu/updates/{ch}/shell/manifest.json",
                "application/json", "no-cache, max-age=60"),
           ]
           for env_key, key_tpl, ct, cc in jobs:

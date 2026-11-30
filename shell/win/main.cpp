@@ -23,6 +23,7 @@
 // OAIdl.h / dispids.h 都会引入大量 oidl 常量，没必要为一个错误码 include 进来。
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -37,10 +38,12 @@
 #include "host_contract.h"
 #include "shell_log.h"
 #include "shell_paths.h"
+#include "shell_relayup.h"
 #include "updater_win.h"
 #include "window_state.h"
 #include "win_encoding/encoding.h"
 #include "xiaotu/log.h"
+#include "xiaotu/update.h"
 #include "nlohmann/json.hpp"
 
 // OpenSSL base64 编解码 —— shell 已链接 OpenSSL::SSL OpenSSL::Crypto
@@ -89,6 +92,10 @@ struct AppState {
   std::wstring pending_url;
   bool controller_ready = false;
   bool navigated = false;
+  // WebView2 NavigationCompleted 的最终结果（success）与是否已完成。
+  // relayup 交接后的新壳必须等页面真正加载成功后再 report_update_ready。
+  std::atomic<bool> navigation_ok{false};
+  std::atomic<bool> navigation_completed{false};
   std::atomic<bool> stopping{false};
 
   std::mutex output_mutex;
@@ -115,6 +122,42 @@ std::mutex g_webview_mutex;
 // 主窗口句柄：文件对话框 + 安装 STARTED 后优雅自退。
 // 更新回调来自后台线程，也会读它决定往哪里 PostMessage，所以用原子量。
 std::atomic<HWND> g_shell_hwnd{nullptr};
+
+// relayup 交接失败的统一上报：非交接环境直接 no-op。
+void report_handoff_failure(const wchar_t* reason) {
+  if (!xiaotu::shell::shell_relayup_handoff_active()) return;
+  xiaotu::shell::shell_relayup_report_failure(
+      static_cast<int>(xiaotu::current_build_number()),
+      win_encoding::wide_to_utf8(reason == nullptr ? L"" : reason));
+}
+
+// 交接后的新壳：等 server 还活着且 WebView2 页面加载成功，再向 supervisor 报 ready。
+// ready 的 ack 到达前 relayup 不会 commit；超时则报 failure 并退出，由 relayup 回滚壳二进制。
+// 时长留 55s，小于壳默认的 60s health_timeout，保证失败时是壳主动上报而不是被动超时。
+void start_handoff_ready_watch() {
+  if (!xiaotu::shell::shell_relayup_handoff_active()) return;
+  const int build = static_cast<int>(xiaotu::current_build_number());
+  boot_log(L"更新交接：等待 server 与页面就绪后上报 ready");
+  std::thread([build] {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(55);
+    while (std::chrono::steady_clock::now() < deadline) {
+      // 页面加载成功即证明 server 已正常响应（导航目标就是 server 的一次性地址）；
+      // 不直接读 g_app.child，避免与 WM_DESTROY 的 shutdown_child 竞态。
+      if (g_app.navigation_ok.load() && !g_app.stopping.load()) {
+        std::string error;
+        if (xiaotu::shell::shell_relayup_report_ready(build, error)) {
+          boot_log(L"更新交接：ready 已上报");
+          return;
+        }
+        boot_log(L"更新交接：ready 上报失败，继续等待 supervisor");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    boot_log(L"更新交接：就绪超时，上报 failure 并退出");
+    xiaotu::shell::shell_relayup_report_failure(build, "shell 启动未能在时限内就绪");
+    if (HWND hwnd = g_shell_hwnd.load()) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  }).detach();
+}
 
 // UTF-8 → UTF-16。不能用 std::wstring(json.begin(), json.end())：
 // 那样是把每个字节当成一个 wchar_t，中文会变成乱码（PostWebMessageAsJson 按 UTF-16 解析）。
@@ -936,6 +979,25 @@ bool activate_existing_instance() {
 
 // ---------- 子进程 ----------
 
+// server 子进程环境：剔除 relayup 健康交接变量（RELAYUP_*）。
+// 壳更新交接时 relayup 会把 RELAYUP_HEALTH_ENDPOINT/UPDATE_ID/HEALTH_NONCE 传给新壳；
+// server 作为壳的子进程若原样继承，会误以为自己是交接子进程，抢在壳之前连健康管道，
+// supervisor 看到 PID/build 不匹配直接判失败并回滚。server 自己的 relayup 配置走
+// XIAOTU_RELAYUP_*，不依赖这些变量。
+std::vector<wchar_t> child_environment() {
+  std::vector<wchar_t> block;
+  LPWCH env = GetEnvironmentStringsW();
+  if (!env) return block;
+  for (const wchar_t* p = env; *p != L'\0'; p += wcslen(p) + 1) {
+    if (_wcsnicmp(p, L"RELAYUP_", 8) == 0) continue;
+    const size_t len = wcslen(p);
+    block.insert(block.end(), p, p + len + 1);
+  }
+  block.push_back(L'\0');  // 双重 NUL 结尾
+  FreeEnvironmentStringsW(env);
+  return block;
+}
+
 bool launch_server(std::wstring* error) {
   const std::wstring dir = exe_directory();
   if (dir.empty()) {
@@ -978,8 +1040,12 @@ bool launch_server(std::wstring* error) {
   cmd.push_back(L'\0');
 
   // CREATE_NO_WINDOW：不闪控制台窗口；CREATE_NEW_PROCESS_GROUP 便于以后加优雅退出。
+  // 显式传环境块（CREATE_UNICODE_ENVIRONMENT）：见 child_environment 的交接隔离说明。
+  std::vector<wchar_t> child_env = child_environment();
   BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                           CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr,
+                           CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
+                               CREATE_UNICODE_ENVIRONMENT,
+                           child_env.empty() ? nullptr : child_env.data(),
                            dir.c_str(), &si, &pi);
   CloseHandle(write_end);
   if (nul != INVALID_HANDLE_VALUE && nul != nullptr) CloseHandle(nul);
@@ -1079,6 +1145,46 @@ void resize_webview() {
   g_app.controller->put_Bounds(rc);
 }
 
+class NavigationCompleted
+    : public ICoreWebView2NavigationCompletedEventHandler {
+ public:
+  explicit NavigationCompleted(AppState* app) : app_(app) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown ||
+        riid == __uuidof(ICoreWebView2NavigationCompletedEventHandler)) {
+      *ppv = static_cast<ICoreWebView2NavigationCompletedEventHandler*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override {
+    return static_cast<ULONG>(InterlockedIncrement(&ref_));
+  }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = static_cast<ULONG>(InterlockedDecrement(&ref_));
+    if (count == 0) delete this;
+    return count;
+  }
+
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*,
+                                   ICoreWebView2NavigationCompletedEventArgs* args) override {
+    BOOL success = FALSE;
+    if (args != nullptr) args->get_IsSuccess(&success);
+    app_->navigation_ok = success != FALSE;
+    app_->navigation_completed = true;
+    boot_log(app_->navigation_ok.load() ? L"导航完成" : L"导航失败");
+    return S_OK;
+  }
+
+ private:
+  LONG ref_ = 1;
+  AppState* app_;
+};
+
 void navigate_when_ready(const std::wstring& url) {
   g_app.pending_url = url;
   if (!g_app.controller_ready || !g_app.webview || g_app.navigated) return;
@@ -1163,6 +1269,8 @@ class ControllerCompleted
     // 注册 WebMessageReceived —— 前端用 chrome.webview.postMessage({...}) 发的消息。
     //   { kind: "printPdf", filename, paper } → 原生用 PrintToPdf 把当前页面渲染成 PDF
     app_->webview->add_WebMessageReceived(new WebMessageReceivedHandler(app_->webview, app_->env), nullptr);
+    // 导航结果用于 relayup 交接后的 ready 判定：页面真正加载成功才算壳可用。
+    app_->webview->add_NavigationCompleted(new NavigationCompleted(app_), nullptr);
     // 给文件对话框用的主窗口句柄
     g_shell_hwnd = app_->hwnd;
     // 给 updater_win 异步回调用的 webview 指针
@@ -1298,6 +1406,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       boot_log(stage.c_str());
       if (!g_app.navigated) {
         KillTimer(hwnd, kTimerStartup);
+        report_handoff_failure(L"服务端未能启动");
         std::wstring text = L"服务端未能启动（退出码 " + std::to_wstring(code) +
                             L"），没有给出访问地址。\n\n"
                             L"常见原因：数据目录不可写、数据库被其他实例占用、"
@@ -1312,6 +1421,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       if (wparam == kTimerStartup && !g_app.navigated) {
         KillTimer(hwnd, kTimerStartup);
         boot_log(L"启动超时");
+        report_handoff_failure(L"等待服务端启动超时");
         show_error(L"等待服务端启动超时（" + std::to_wstring(g_startup_timeout_ms / 1000) +
                    L" 秒）。\n\n可用 --startup-timeout <秒> 或环境变量 "
                    L"XIAOTU_SHELL_STARTUP_TIMEOUT 调整等待上限。\n\n最后输出：\n" +
@@ -1463,6 +1573,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   std::wstring error;
   if (!launch_server(&error)) {
     boot_log(L"server启动失败");
+    report_handoff_failure(L"启动 xiaotu-server.exe 失败");
     show_error(error);
     DestroyWindow(g_app.hwnd);
     CoUninitialize();
@@ -1472,6 +1583,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
   // 先建 WebView2 再等地址：环境初始化与子进程启动并行，缩短首屏时间。
   if (!init_webview()) {
+    report_handoff_failure(L"WebView2 初始化失败");
     DestroyWindow(g_app.hwnd);
     CoUninitialize();
     return 1;
@@ -1479,14 +1591,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   boot_log(L"WebView2初始化已发起");
 
   start_reader();
+  // relayup 交接后的新壳：就绪后上报 ready；失败路径在上面各分支上报 failure。
+  start_handoff_ready_watch();
   SetTimer(g_app.hwnd, kTimerStartup, g_startup_timeout_ms, nullptr);
 
-  // 启动自动更新桥：manifest_url 先用 OSS 默认路径，之后可以让服务端 /api/health 下发覆盖。
-  // channel 默认 stable，用户切换 beta/rc 时通过 JS 桥 setOptions 改。
-  // v2 起三平台共用统一清单 manifest.json（签名覆盖整个对象），放在各自的
-  // <product>/updates/<channel>/ 下，客户端只取 platforms.windows。
-  // XIAOTU_UPDATE_URL 环境变量覆盖清单地址（本地端到端测试用，mote 同款）。
-  std::string manifest_url = "https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json";
+  // 启动自动更新桥：壳有自己的更新清单，与 server 的更新完全分开。
+  // v2 清单 <product>/updates/<channel>/shell/manifest.json 只描述壳：
+  //   artifacts.shell → relayup file 模式只换 xiaotu-shell.exe；
+  //   artifacts.setup → 多文件 / 跨 DLL 版本走 Inno 安装包（壳内的既有通道）。
+  // XIAOTU_UPDATE_URL 环境变量覆盖清单地址（本地端到端测试用）。
+  std::string manifest_url = "https://dl.xiaotu.online/xiaotu/updates/stable/shell/manifest.json";
   if (const char* env = getenv("XIAOTU_UPDATE_URL"); env && *env) manifest_url = env;
   xiaotu::updater::UpdaterWin::instance().start(manifest_url, "stable");
 

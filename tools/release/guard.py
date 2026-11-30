@@ -570,9 +570,15 @@ def check_win_embed(zip_path: Path, product: str, channel: str, base: str,
                     schema: str) -> None:
     spec = product_spec(product)
     exe_name = spec["win_embed_exe"].lower()
-    url = f"{base}/{manifest_v2_key(product, channel) if schema == 'v2' else manifest_key(product, channel, 'win')}"
+    if schema == "v2":
+        urls = [f"{base}/{manifest_v2_key(product, channel)}"]
+        # 小兔桌面壳使用独立的壳清单（relayup file 模式），不再内嵌合并清单。
+        if product == "xiaotu":
+            urls.append(f"{base}/{product}/updates/{channel}/shell/manifest.json")
+    else:
+        urls = [f"{base}/{manifest_key(product, channel, 'win')}"]
     # Qt/原生 Windows 程序常用宽字符（UTF-16LE）存 URL，其他用 UTF-8/ASCII。
-    needles = (url.encode(), url.encode("utf-16-le"))
+    needles = tuple(u.encode() for u in urls) + tuple(u.encode("utf-16-le") for u in urls)
     with zipfile.ZipFile(zip_path) as z:
         names = [n for n in z.namelist()
                  if n.replace("\\", "/").lower().endswith("/" + exe_name) or
@@ -580,9 +586,10 @@ def check_win_embed(zip_path: Path, product: str, channel: str, base: str,
         if not names:
             die(f"绿色包内没有 {spec['win_embed_exe']}")
         if not any(any(x in z.read(n) for x in needles) for n in names):
-            die(f"绿色包内 {spec['win_embed_exe']} 未包含清单地址：\n    {url}\n"
-                "    这是旧构建产物，请用当前源码重建后再打包")
-    ok(f"绿色包内嵌地址正确（{url}）")
+            die(f"绿色包内 {spec['win_embed_exe']} 未包含清单地址：\n    "
+                + "\n    或 ".join(urls) +
+                "\n    这是旧构建产物，请用当前源码重建后再打包")
+    ok(f"绿色包内嵌地址正确（{' 或 '.join(urls)}）")
 
 
 # ---------------------------------------------------------------- Windows build 二次校验（防清单/编译值漂移）

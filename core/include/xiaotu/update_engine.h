@@ -138,6 +138,9 @@ struct EngineConfig {
   // Windows 包偏好：true=优先 portable 绿色包（绿色版壳），false=优先 setup
   // 安装包（安装版壳）。macOS 忽略。清单缺 portable 时自动回落 setup。
   bool prefer_portable_artifact = false;
+  // Windows 包偏好：true=清单有 shell 产物时优先选它（已链接 relayup 的桌面壳），
+  // 走 relayup 单文件替换；没有 shell 产物时按 prefer_portable 规则回落。
+  bool prefer_shell_artifact = false;
   // 开关位（仅随状态落盘透传给前端，引擎自身不消费）。
   bool enabled = true;
   bool auto_check = true;

@@ -81,6 +81,7 @@ struct UpdateEngine::Persisted {
   std::string manifest_sha256;
   std::int64_t manifest_size = 0;
   std::string manifest_setup_url;
+  std::string manifest_artifact_role;
   std::string notes_url;
   bool mandatory = false;
   std::string mandatory_reason;
@@ -247,6 +248,7 @@ std::string UpdateEngine::build_status_json_locked() const {
   j["skip_until_epoch"] = st_->skip_until_epoch;
   j["manifest_sha256"] = st_->manifest_sha256;
   j["manifest_setup_url"] = st_->manifest_setup_url;
+  j["manifest_artifact_role"] = st_->manifest_artifact_role;
   j["enabled"] = cfg_.enabled;
   j["auto_check"] = cfg_.auto_check;
   j["prefetch"] = cfg_.prefetch;
@@ -271,6 +273,7 @@ void UpdateEngine::clear_manifest_locked() {
   st_->manifest_sha256.clear();
   st_->manifest_size = 0;
   st_->manifest_setup_url.clear();
+  st_->manifest_artifact_role.clear();
   st_->notes_url.clear();
   st_->mandatory = false;
   st_->mandatory_reason.clear();
@@ -359,6 +362,7 @@ void UpdateEngine::load() {
       get_str(j, "manifest_sha256", st_->manifest_sha256);
       get_i64(j, "manifest_size", st_->manifest_size);
       get_str(j, "manifest_setup_url", st_->manifest_setup_url);
+      get_str(j, "manifest_artifact_role", st_->manifest_artifact_role);
       get_str(j, "notes_url", st_->notes_url);
       get_bool(j, "mandatory", st_->mandatory);
       get_str(j, "mandatory_reason", st_->mandatory_reason);
@@ -451,7 +455,7 @@ bool UpdateEngine::check(bool manual) {
   if (ok) {
     ManifestError merr;
     if (!parse_manifest(body_json, cfg_.platform, manifest, merr,
-                        cfg_.prefer_portable_artifact)) {
+                        cfg_.prefer_portable_artifact, cfg_.prefer_shell_artifact)) {
       ok = false;
       error = merr.code.empty() ? "MANIFEST_INVALID" : merr.code;
     }
@@ -481,6 +485,7 @@ bool UpdateEngine::check(bool manual) {
   st_->manifest_sha256 = manifest.sha256;
   st_->manifest_size = manifest.size;
   st_->manifest_setup_url = manifest.url;
+  st_->manifest_artifact_role = manifest.artifact_role;
   st_->notes_url = manifest.release_notes_url;
   st_->mandatory = manifest.mandatory;
   st_->mandatory_reason = manifest.mandatory_reason;

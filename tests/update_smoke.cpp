@@ -479,6 +479,21 @@ int main() {
   check(!xiaotu::parse_manifest(win_no_artifacts, "windows", win_portable, error),
         "setup 与 portable 都缺应拒绝");
 
+  // 桌面壳单文件：prefer_shell=true 优先 shell；不偏好时仍取 setup。
+  auto win_shell = v2_base_manifest();
+  win_shell["platforms"]["windows"]["artifacts"]["shell"] = {
+      {"url", "https://dl.xiaotu.online/xiaotu/xiaotu-shell-1.4.3-win64.exe"},
+      {"size", 781000},
+      {"sha256", std::string(64, '6')}};
+  xiaotu::UpdateManifest win_shell_manifest;
+  check(xiaotu::parse_manifest(win_shell, "windows", win_shell_manifest, error, false, true) &&
+            win_shell_manifest.artifact_role == "shell" &&
+            win_shell_manifest.url.find("xiaotu-shell-") != std::string::npos,
+        "prefer_shell（桌面壳）优先 shell 单文件");
+  check(xiaotu::parse_manifest(win_shell, "windows", win_shell_manifest, error, false, false) &&
+            win_shell_manifest.artifact_role == "setup",
+        "未偏好 shell 时仍取 setup（Inno 通道）");
+
   xiaotu::UpdateManifest first_manifest;
   check(xiaotu::parse_manifest(v2_base_manifest(), first_manifest, error) &&
             first_manifest.platform == "macos",

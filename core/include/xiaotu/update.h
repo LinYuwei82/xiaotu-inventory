@@ -59,6 +59,9 @@ struct UpdateManifest {
   std::string signature;
   // 可选的升级路径，按 schema 升序；本地 schema 低于 schema_min 时用于指引中间版本。
   std::vector<UpgradeStep> upgrade_path;
+  // v2 实际选中的产物角色（windows: setup / portable / shell；macos: dmg）。
+  // 壳据此决定安装通道：shell → relayup 单文件替换，其余走 Inno / 绿色包。
+  std::string artifact_role;
 };
 
 struct ManifestError {
@@ -75,9 +78,12 @@ bool parse_manifest(const nlohmann::json& body, UpdateManifest& out, ManifestErr
 // 产物与灰度字段填进 UpdateManifest。platform 为空时行为同上。
 // prefer_portable=true 时 Windows 优先选 portable 绿色包（绿色版壳用），
 // 默认 false 优先 setup 安装包（安装版壳用）。
+// prefer_shell=true 时 Windows 优先选 shell（桌面壳单文件），供已链接 relayup 的壳使用；
+// 清单没有 shell 产物时按原规则回落 setup / portable。
 // v2 不再携带 schema/api 区间与 upgrade_path，判定时也不做这些拦截。
 bool parse_manifest(const nlohmann::json& body, std::string_view platform, UpdateManifest& out,
-                    ManifestError& error, bool prefer_portable = false);
+                    ManifestError& error, bool prefer_portable = false,
+                    bool prefer_shell = false);
 
 // 解析清单中的可选字段 upgrade_path；非法时返回 false 并设 MANIFEST_UPGRADE_PATH_INVALID。
 bool parse_upgrade_path(const nlohmann::json& path, std::vector<UpgradeStep>& out,
