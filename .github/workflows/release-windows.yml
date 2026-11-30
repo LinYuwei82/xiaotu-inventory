@@ -259,11 +259,20 @@ jobs:
 
           $setupPath = "dist/xiaotu-inventory-$v-win64-setup.exe"
           if (-not (Test-Path -LiteralPath $setupPath)) { throw "未找到安装包：$setupPath" }
+          # 必须用上一步部署到 ~/.local-bin 的那份 innounp（innounp-2 fork）：
+          # 自托管 runner 的 PATH 里可能还有旧版 innounp 0.50，遇到 ISCC 6.7 的包会崩
+          # （EConvertError: Invalid argument to date encode），按名字调用会命中旧版。
+          $innounp = Join-Path (Join-Path $HOME '.local-bin') 'innounp.exe'
+          if (-not (Test-Path -LiteralPath $innounp)) {
+            $innounp = (Get-Command innounp -ErrorAction Stop).Source
+          }
           $out = Join-Path $env:RUNNER_TEMP 'setup-relayup-check'
           Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          & innounp -x -y "-d$out" (Resolve-Path -LiteralPath $setupPath).Path | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "innounp 解包安装包失败（退出码 $LASTEXITCODE）" }
+          & $innounp -x -y "-d$out" (Resolve-Path -LiteralPath $setupPath).Path | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            throw "innounp 解包安装包失败（退出码 $LASTEXITCODE，工具：$innounp）"
+          }
           foreach ($name in $components) {
             $hit = Get-ChildItem -LiteralPath $out -Recurse -Filter $name -File |
               Where-Object { $_.FullName -match '\\relayup\\' } |
