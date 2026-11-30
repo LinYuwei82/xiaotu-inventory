@@ -34,7 +34,7 @@ struct UpgradeStep {
   std::int64_t build = 0;
 };
 
-// 更新清单。字段语义见 docs/更新模块技术方案.md 第 3 节。
+// 更新清单。字段语义见 docs/进销存技术方案.md 6.8（软件更新与版本演进）。
 struct UpdateManifest {
   int manifest_version = 1;
   std::string key_id;

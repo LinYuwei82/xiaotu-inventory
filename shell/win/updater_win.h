@@ -1,6 +1,6 @@
 // 小兔进销存 Windows 桌面壳 —— 自动更新桥接层（P1：core/update_engine 薄端口）
 //
-// 架构（见 docs/更新模块拆分重构方案.md §5）：
+// 架构（状态机与判定在 core/update_engine）：
 //   状态机、清单判定、进度聚合、持久化全部在 core/update_engine；
 //   本类只做三件事：
 //     1. 提供平台端口实现（WinHTTP 传输 / BCrypt 哈希 / 协助器安装 /

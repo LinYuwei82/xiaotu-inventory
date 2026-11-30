@@ -40,7 +40,7 @@ std::uintmax_t file_size_or_zero(const std::filesystem::path& path) {
 
 void HttpServer::register_update_routes() {
   // 更新检查：免登录，只读；不采集匿名统计。清单由部署侧同步到本地文件，
-  // 服务端不在此处发起 HTTPS 请求（见 docs/更新模块技术方案.md 第 5 节）。
+  // 服务端不在此处发起 HTTPS 请求（见 docs/进销存技术方案.md 6.8）。
   server_->Get("/api/update/check", [this](const httplib::Request& req, httplib::Response& res) {
     auto int_param = [&req](const char* name, std::int64_t fallback) -> std::int64_t {
       const std::string raw = req.get_param_value(name);

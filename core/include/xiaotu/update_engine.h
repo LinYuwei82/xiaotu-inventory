@@ -1,6 +1,6 @@
 #pragma once
 
-// core/update_engine：平台无关的更新编排层（见 docs/更新模块拆分重构方案.md 2.2）。
+// core/update_engine：平台无关的更新编排层；平台端口划分见本头文件的 Transport/Hasher/Installer 接口。
 //
 // 职责：状态机 + 持久化 schema + 进度聚合 + 统一 status_json。
 // 判定逻辑全部复用 core/update 的纯函数（evaluate_manifest / 冷却 / 退避 / 安装判定），

@@ -1,7 +1,7 @@
 // 小兔进销存 macOS 壳更新桥（mote 模式薄端口，参考 mote/shell/mac/updater.mm）
 //
 // 状态机、清单判定、跳过/冷却/退避全部在 core/update_engine；本文件只提供
-// （见 docs/更新模块拆分重构方案.md §6）：
+// 平台端口与 Sparkle 旁路：
 //   - MacTransport：NSURLSession 拉清单（失败 2s 重试一次，冷 DNS 旧行为）；
 //     下载不再自研——发布构建安装走 Sparkle 旁路。
 //   - MacStore：NSUserDefaults 单键存引擎 JSON（旧散键迁移已删：线上 1.0.2x
@@ -423,7 +423,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
     [self armTimerOnQueue];
   });
   // Info.plist 中 SUEnableAutomaticChecks=false：定时检查只由本类负责，
-  // 避免 Sparkle 与本类形成双份检查/提示（见 docs/更新模块技术方案.md 第 9 节）。
+  // 避免 Sparkle 与本类形成双份检查/提示。
 }
 
 // 只处理 auto_check；prefetch / ack_prefetch_notice 等旧键忽略。

@@ -220,14 +220,25 @@ git checkout v0.3.1   # 以实际 tag 为准
 
 ## 9. 用户手工验收（12600K）
 
+2026-11-30 反查 12600K（`pc@192.168.2.200`）本机日志后补全，不再依赖用户口述。
+
 | 项 | 记录 |
 | --- | --- |
-| 机器 | i5-12600K（用户口述） |
-| 时间 | 2026-11-30（记录日期；用户未提供具体时刻） |
-| 更新路径 | **未提供（待补）** |
-| 操作 | 用户在真机上手动执行应用内更新 |
-| 结果 | 能正常更新（用户口述） |
-| 备注 | 非脚本复跑，未提供日志、版本与路径；本记录不作为 relayup 路径的验证依据 |
+| 机器 | i5-12600K（`I5-12600K`），用户目录 `C:\Users\Lin` |
+| 时间 | 2026-11-30 **20:34:36 开始下载 → 20:34:45 新版本启动完成** |
+| 更新路径 | 安装包 `C:\Users\Lin\AppData\Local\com.simem.xiaotu\downloads\xiaotu-1.0.34-win64-setup.exe` → 安装目录 `C:\Users\Lin\AppData\Local\Programs\小兔进销存\` |
+| 版本 | 1.0.33 build 29 → **1.0.34 build 30** |
+| 操作 | 应用内更新；Inno 静默安装 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1` |
+| 结果 | 成功：20:34:45 安装完成并自动重启，20:34:45.776 服务端日志 `启动 版本=1.0.34`，schema v40 |
+| 证据 | `...\logs\update-setup.log`（20:34:39–20:34:45）；`...\shell-boot.log`（20:34:45 `version=1.0.34 build=30`）；`...\logs\app.log`（20:34:45.776 `启动 版本=1.0.34`） |
+| 备注 | 该时段 Prefetch 只有 `XIAOTU-SHELL.EXE`、`XIAOTU-1.0.34-WIN64-SETUP.EXE`、`XIAOTU-SERVER.EXE`，没有 `RELAYUP_HELPER.EXE`；本记录证明 Windows 应用内更新端到端成功，relayup helper 服务链路以第 10 节脚本实跑为准 |
+
+同日其他记录（非本次手验，避免混淆）：
+
+| 时间 | 路径 | 结果 |
+| --- | --- | --- |
+| 18:55:24–18:55:41 | `...\downloads\xiaotu-1.0.33-win64-setup.exe` | 1.0.32 build 28 → 1.0.33 build 29，应用内更新成功 |
+| 21:17:45–21:17:58 | `D:\xiaotu-relayup`（`app\xiaotu-server.exe`，old-30 → new-31） | relayup 失败回滚脚本实跑：生成 `backups\app-20261130-211755-pre-update-30-to-31.db`、`backups\rollback-20261130-211756.db`，由 `tools/relayup/e2e_driver.py` 驱动，属脚本复跑，不是手验 |
 
 1.0.34 已按本文第 2–4 节完成两条路径实跑，结果见第 10 节。
 
@@ -248,3 +259,13 @@ git checkout v0.3.1   # 以实际 tag 为准
 - relayup 成功链路的驱动 `install_elapsed_ms=7124`、`restart_elapsed_ms=8547`；失败链路分别为 7052ms、8525ms。drain 的 6.9s 来自 8 秒慢上传先跑了 1 秒，收敛条件是 `inflight==0`，不是 30 秒上限。
 - 1.0.34 实跑发现并修复了旧 `legacy` 验签兼容问题（`manifest_v2.py` 接受 `--file`）；1.0.35 删除旧替换脚本后该入口仅保留给历史客户端，不影响 relayup 主路径。
 - Windows 产物仍未签名；`platform_signature=unsigned`、`winverifytrust=-2146762496` 只记录不拒绝，与既定策略一致。
+
+## 11. 观察期决策（2026-11-30）
+
+- `919ba65` **不回退**：承认 1.0.35 已进入第三步，旧替换路径保持删除；需要旧引擎只能重装 1.0.34。
+- 原计划“观察一两个版本后再删”的观察期**顺延到 1.0.35 之后**，改为 relayup-only 稳定性观察期。
+- 起点：1.0.35 正式发布（双端 Release + OSS 清单上线）之日；覆盖至少 1–2 个后续版本且不短于 30 天。
+- 四项指标：drain 6.9–7.0s（>15s 或超时异常）、更新成功率、非预期 rollback 次数（生产为 0）、备份校验失败次数（0）。
+- 数据来源：`updates/update-timeline.jsonl`、`logs/app.log`、`logs/update-setup.log`、relayup journal、OSS 清单与 Release 记录。
+- 异常处理：不恢复旧路径，按热修发版处理，必要时指导重装 1.0.34；同时暂停观察期后的收尾项。
+- 完整口径见 [1.0.35-旧更新路径删除清单.md](1.0.35-旧更新路径删除清单.md) 第 6 节。

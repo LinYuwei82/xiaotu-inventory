@@ -113,7 +113,7 @@ $env:XIAOTU_SHELL_STARTUP_TIMEOUT = '60'; .\xiaotu-shell.exe
 
 ## 自动更新桥（`updater_win`）
 
-`updater_win.cpp` / `updater_win.h` 是 `core/update_engine` 的平台端口（重构方案见 [docs/更新模块拆分重构方案.md](../../docs/更新模块拆分重构方案.md) §5）：状态机、清单判定与进度聚合都在引擎侧，壳只提供 WinHTTP / BCrypt / ShellExecute 与旧文件迁移，**零新增第三方依赖**。版本比较（`version` 优先、同版本比 `build`）、通道/灰度/强制更新判定只在 `core/update` 纯函数里实现；`updater_win.cpp` 只做平台 IO 与引擎状态/返回码映射，不重复判定，避免两端语义漂移。
+`updater_win.cpp` / `updater_win.h` 是 `core/update_engine` 的平台端口（端口划分与状态机见 `core/update_engine.h`）：状态机、清单判定与进度聚合都在引擎侧，壳只提供 WinHTTP / BCrypt / ShellExecute 与旧文件迁移，**零新增第三方依赖**。版本比较（`version` 优先、同版本比 `build`）、通道/灰度/强制更新判定只在 `core/update` 纯函数里实现；`updater_win.cpp` 只做平台 IO 与引擎状态/返回码映射，不重复判定，避免两端语义漂移。
 
 | 环节 | 实现 |
 | --- | --- |

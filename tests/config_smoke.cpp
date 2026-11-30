@@ -81,6 +81,14 @@ int main() {
   }
   check(values.log_level.has_value() && *values.log_level == "debug", "日志级别转小写");
   check(values.log_dir.has_value() && *values.log_dir == "/var/log/xiaotu", "读取 log.dir");
+  {
+    const xiaotu::ConfigValues legacy = xiaotu::load_config_file(
+        write_temp("legacy_engine", "[update]\nengine = \"legacy\"\n"));
+    check(legacy.warnings.size() == 1 &&
+              legacy.warnings[0].find("update.engine") != std::string::npos,
+          "update.engine 兼容：忽略并记录告警");
+    check(!legacy.update_manifest_url.has_value(), "update.engine 不产生其它配置副作用");
+  }
 
   check(error_code_of(write_temp("unknown_key", "[server]\nportx = 1\n")) == "INVALID_CONFIG",
         "未知键报错");
@@ -109,7 +117,7 @@ int main() {
 
   for (const auto& name : {"valid", "unknown_key", "unknown_section", "duplicate", "range",
                            "no_section", "bad_string", "bad_bool", "backup_empty",
-                           "backup_relative", "insecure_url"}) {
+                           "backup_relative", "insecure_url", "legacy_engine"}) {
     std::error_code ignored;
     std::filesystem::remove(std::filesystem::temp_directory_path() /
                                 ("xiaotu_config_" + std::string(name) + ".toml"),

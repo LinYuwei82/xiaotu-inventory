@@ -51,8 +51,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-# 本地产物与清单统一落在仓库根 dist/
-DIST_DIR="$REPO_ROOT/dist"
+# 本地产物与清单统一落在仓库根 dist/；测试可用 DIST_DIR 指向临时目录做隔离
+DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
 mkdir -p "$DIST_DIR"
 
 VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION.txt" 2>/dev/null)"
@@ -436,7 +436,10 @@ fi
 
 # 另一平台段可能已在线上：先取线上清单，--prev 合并后整体重签，避免覆盖另一平台段
 # （dist/manifest.json 是持久文件，每次都先拉线上覆盖，避免拿旧版本当 --prev）
-curl -fsSL "$CDN_DOMAIN/$MANIFEST_KEY" -o "$MANIFEST_LOCAL" 2>/dev/null || rm -f "$MANIFEST_LOCAL"
+# dry-run 不联网，也不依赖线上清单，避免测试受网络与本机残留产物影响
+if [ "$OSS_SKIP" != "true" ]; then
+  curl -fsSL "$CDN_DOMAIN/$MANIFEST_KEY" -o "$MANIFEST_LOCAL" 2>/dev/null || rm -f "$MANIFEST_LOCAL"
+fi
 
 # ---- ① 生成并签名 manifest.json（v2）----
 MANIFEST_ARGS=(

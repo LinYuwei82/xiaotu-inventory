@@ -305,6 +305,9 @@ int main(int argc, char** argv) {
                      " 数据目录=" + data_dir.string() + " 监听=" +
                      (options.server ? listen + ":" + std::to_string(port) : "127.0.0.1:自动"));
     xiaotu::log_info("启动耗时 阶段=配置与日志 elapsed=" + std::to_string(stage_ms()) + "ms");
+    for (const auto& warning : file_config.warnings) {
+      xiaotu::log_warn(warning);
+    }
 
     // 网络版部署是版本能力：当前版本隐藏时直接拒绝启动，而不是悄悄退回单机。
     if (options.server &&

@@ -410,7 +410,7 @@ static BOOL XiaotuApplyPaper(NSPrintInfo* info, NSDictionary* paper, NSString** 
 }
 
 // 更新桥：四个方法都通过 evaluateJavaScript 异步回调，前端封装为 Promise。
-// 契约见 docs/前端交接-更新模块.md 第 2 节；原生侧不生成任何界面。
+// 契约见 shell/mac/updater.h 的桥方法声明；原生侧不生成任何界面。
 - (void)callUpdateCallback:(NSString*)callback payload:(NSDictionary*)payload {
   NSData* data = [NSJSONSerialization dataWithJSONObject:payload ?: @{} options:0 error:nil];
   NSString* json = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]

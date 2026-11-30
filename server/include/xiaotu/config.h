@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace xiaotu {
 
@@ -31,6 +32,8 @@ struct ConfigValues {
   // prefetch 打开时发现新版本自动下载并校验。
   std::optional<bool> update_auto_check;
   std::optional<bool> update_prefetch;
+  // 解析期非致命告警（如 1.0.34 遗留的 update.engine），由调用方写日志。
+  std::vector<std::string> warnings;
 };
 
 // 读取 config.toml。只支持本程序需要的 TOML 子集：
@@ -38,6 +41,7 @@ struct ConfigValues {
 //   - 键值：`key = "字符串" | 整数 | true/false`
 //   - 注释：整行或以 # 起始的行尾注释（字符串内的 # 不截断）
 // 未知段、未知键、重复键、类型不符一律报错，避免拼错后静默失效。
+// 例外：1.0.34 遗留的 [update] engine 键会被忽略并写入 warnings，保证升级不因旧配置启动失败。
 // 文件不存在或读不了抛 AppError。
 ConfigValues load_config_file(const std::filesystem::path& path);
 

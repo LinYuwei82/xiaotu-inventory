@@ -5,7 +5,7 @@
 - **服务端更新只保留 relayup 一条路径**：删除旧的就地替换脚本（原 `stage_update_package` / `schedule_update_replace` 及生成的 `apply-update.cmd` / `.sh`），`POST /api/update/install` 固定调用随包分发的 relayup。
 - 停服 drain、WAL checkpoint、更新前备份与更新意图标记均保留，仍是 relayup 依赖的交接契约；失败时由 relayup 回滚二进制，旧版本按意图标记用更新前备份恢复数据库。
 - **移除就地回退开关**：`[update] engine` 配置项、`XIAOTU_UPDATE_ENGINE` 环境变量与 `GET /api/update/status` 的 `engine` 字段已删除，不再保留“能写但没作用”的开关。
-- 如果 1.0.34 曾在 `<数据目录>/config.toml` 写过 `[update] engine = "legacy"`，**升级前请删除该行**；1.0.35 不再识别该配置项，保留会导致启动失败（`未知配置项：update.engine`）。
+- 如果 1.0.34 曾在 `<数据目录>/config.toml` 写过 `[update] engine = "legacy"`，1.0.35 **会识别并忽略该键，同时在 `logs/app.log` 写一条告警**，不会导致启动失败；建议升级后从配置中删除该行（后续版本将移除兼容）。
 
 > 本版起不再支持在应用内就地切回旧更新引擎。需要回到旧路径时，只能重装 1.0.34，步骤见下方「回退到 1.0.34」。
 

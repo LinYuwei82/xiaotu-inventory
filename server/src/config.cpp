@@ -248,6 +248,15 @@ void assign(ConfigValues& values, const std::string& section, const std::string&
     values.update_prefetch = parse_bool(raw, path, line_no);
     return;
   }
+  if (section == "update" && key == "engine") {
+    // 1.0.34 允许用 engine="legacy" 切回旧替换路径；1.0.35 起固定 relayup。
+    // 兼容旧配置：该键不再生效，但必须忽略而不是报未知配置项，避免升级后无法启动。
+    (void)raw;
+    values.warnings.push_back(
+        "配置项 update.engine 已废弃并被忽略（1.0.35 起更新固定走 relayup）；"
+        "请从 " + path.string() + " 第 " + std::to_string(line_no) + " 行删除该配置");
+    return;
+  }
   fail(path, line_no, "未知配置项：" + qualified);
 }
 

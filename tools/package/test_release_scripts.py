@@ -202,16 +202,9 @@ class TestPublishWindows(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.r = Runner()
+        # 测试只写临时 dist/，不读也不覆盖仓库里的真实产物与 manifest.json
+        cls.r.env["DIST_DIR"] = tempfile.mkdtemp(prefix="xiaotu-dist-")
         cls.script = str(REL / "publish_windows.sh")
-
-    def _live_macos_build(self) -> str:
-        """同版本跨平台 build 必须同源：测试的 Windows build 取线上 macOS build。"""
-        try:
-            with urllib.request.urlopen(self.MANIFEST_URL, timeout=10) as resp:
-                data = json.load(resp)
-            return str(data["platforms"]["macos"]["build"])
-        except Exception:
-            self.skipTest("需要网络访问线上 manifest.json 以取 macOS build")
 
     def test_help_zero_exit(self):
         self.r.run(self.script, ["--help"], expect_code=0)
@@ -222,7 +215,7 @@ class TestPublishWindows(unittest.TestCase):
 
     def test_build_must_be_numeric(self):
         """BUILD 可省略（自动 gen_build）；显式传入时必须纯数字，1 位也合法（tag 序号）。"""
-        build = self._live_macos_build()
+        build = "1"  # 固定合成 build（1 位），不读线上清单
         setup, zipp = self._make_fake_artifacts(build)
         self.r.run(self.script, env_override={
             "BUILD": build,
@@ -238,7 +231,7 @@ class TestPublishWindows(unittest.TestCase):
 
     def test_build_allows_valid_numeric(self):
         """BUILD 合法纯数字时通过校验（后续校验 setup.exe 文件名）。"""
-        build = self._live_macos_build()
+        build = "1"  # 固定合成 build（1 位），不读线上清单
         setup, zipp = self._make_fake_artifacts(build)
         self.r.run(self.script, env_override={
             "BUILD": build,
