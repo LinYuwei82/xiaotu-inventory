@@ -133,7 +133,7 @@ C7560 指「指定初始化器（designated initializer）顺序与结构体成�
 ```powershell
 ssh pc@192.168.2.200
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\xiaotu-inventory\tools\win\verify.ps1 `
-  -Installer C:\dev\xiaotu-inventory\dist\xiaotu-1.0.28-win64-setup.exe -ExpectedVersion 1.0.28 -Yes
+  -Installer C:\dev\xiaotu-inventory\dist\xiaotu-inventory-1.0.28-win64-setup.exe -ExpectedVersion 1.0.28 -Yes
 ```
 
 `-Repo` 会按脚本位置自动解析；只有脚本被拷到仓库外才需要显式传。

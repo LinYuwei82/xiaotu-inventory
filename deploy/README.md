@@ -235,9 +235,9 @@ python3 tools/release/manifest_v2.py resign \
 | `UPDATE_SIGNATURE_INVALID` | 清单被篡改、私钥不匹配、规范化不一致（503） | 用发布工具重新生成并签名；检查 `key_id` 与公钥是否配套 |
 | `MANIFEST_PLATFORM_MISSING` | v2 清单里没有请求平台的段（503） | 确认清单包含 `platforms.macos` / `platforms.windows` |
 | `MANIFEST_ARTIFACT_MISSING` | v2 平台段缺 `artifacts.dmg`（macOS），或 `setup` / `portable` 都没有（Windows）（503） | 重新发布完整产物并重签 |
-| `MANIFEST_UPGRADE_PATH_INVALID` | 历史（v1，v2 已不再返回）：`upgrade_path` 元素缺字段、schema/build 非正数、version 非 SemVer（503） | v1 清单已不再被接受；如遇此码，检查部署端与清单版本 |
-| `INTERMEDIATE_REQUIRED` | 历史（v1，v2 已不再返回）：客户端 schema 低于 `schema_min`，需先升到中间版本（200，`update_available=false`） | v1 清单已不再被接受；按 Release 页重装即可 |
-| `INCOMPATIBLE_SCHEMA` | 历史（v1，v2 已不再返回）：客户端 schema 高于 `schema_max`，或低于 `schema_min` 且无可用升级路径（200） | v2 不携带 schema 区间；v1 清单已不再被接受 |
+| `MANIFEST_UPGRADE_PATH_INVALID` | 仅 v1 清单：`upgrade_path` 元素缺字段、schema/build 非正数、version 非 SemVer（503） | 当前发版工具只产 v2；如仍在用 v1 清单，按提示修正后重签或改用 v2 |
+| `INTERMEDIATE_REQUIRED` | 仅 v1 清单：客户端 schema 低于 `schema_min`，需先升到中间版本（200，`update_available=false`） | 当前发版工具只产 v2；如仍在用 v1 清单，按响应中的 `intermediate.version` 引导先升级 |
+| `INCOMPATIBLE_SCHEMA` | 仅 v1 清单：客户端 schema 高于 `schema_max`，或低于 `schema_min` 且无可用升级路径（200） | v2 不携带 schema 区间；如仍在用 v1 清单，检查 schema 区间配置 |
 | `UPDATE_PACKAGE_MISSING` | 安装前发现待装包不存在（409） | 重新下载并校验 |
 | `UPDATE_EXTRACT_FAILED` | zip 解压失败（409） | 检查系统 `tar`/`unzip` 是否可用，或改用单文件包 |
 | `UPDATE_PACKAGE_PAYLOAD_MISSING` | zip 内没有与当前程序同名的文件（409） | 打包时保留原程序名 |
