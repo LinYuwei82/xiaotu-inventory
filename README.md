@@ -724,7 +724,7 @@ tools/package/package_macos.sh
 .\tools\package\package_windows.ps1 -Build <tag 序号>
 ```
 
-产物：`dist\xiaotu-inventory-<版本>-win64.zip`（绿色包）与 `dist\xiaotu-inventory-<版本>-win64-setup.exe`（Inno Setup 安装包，`packaging/win/xiaotu-inventory.iss` 的 `OutputDir` 为 `..\..\dist`）。
+产物：`dist\xiaotu-inventory-<版本>-win64.zip`（绿色包）与 `dist\xiaotu-<版本>-win64-setup.exe`（Inno Setup 安装包，`packaging/win/xiaotu-inventory.iss` 的 `OutputDir` 为 `..\..\dist`）。
 
 ### 发布号与 tag
 
