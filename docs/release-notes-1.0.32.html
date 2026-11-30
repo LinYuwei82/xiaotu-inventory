@@ -1,0 +1,77 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}h1{border-bottom:2px solid #eee;padding-bottom:8px}h2{margin-top:1.5em;color:#111}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}th{background:#f6f8fa}code{background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:.9em}pre{background:#f6f8fa;padding:12px 16px;border-radius:6px;overflow-x:auto}pre code{background:none;padding:0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:0 16px;color:#666}</style></head><body><h2 id="小兔进销存-1.0.32">小兔进销存 1.0.32</h2>
+<h3 id="本次更新">本次更新</h3>
+<ul>
+<li>修复 chunked 请求体可绕过 5 MB
+上限的问题，未登录请求不再能靠超大请求体耗尽服务端内存。</li>
+<li>修复 Windows 中文用户名下备份路径编码错误导致的备份失败。</li>
+<li>修复成本调整单编辑保存时表头仓库为空、触发外键失败的问题。</li>
+<li>修复 NET
+成本口径下，含税采购入库/退货被成本核对误报差异的问题。</li>
+<li>修复每日备份失败后残留半截文件、导致当天不再重试的问题。</li>
+<li>修复已设置本机口令后仍可通过“跳过”重新关闭口令门禁的问题。</li>
+<li>修复未登录请求也会写入导出审计日志的问题。</li>
+<li>更新替换改为先写临时文件再原子改名，复制中断不再留下半截程序。</li>
+<li><code>--set-password</code>
+纳入单实例锁，运行中的实例存在时不再并发写库。</li>
+<li>打开高于当前程序版本的数据库时明确拒绝，避免降级运行破坏数据。</li>
+<li>实例锁句柄增加不继承标记，降低更新崩溃窗口内新进程抢锁失败的风险（加固）。</li>
+</ul>
+<h3 id="构建与分发">构建与分发</h3>
+<ul>
+<li>Windows 与 macOS 同步更新到 1.0.32，构建号 <code>28</code>。</li>
+<li>macOS 安装包使用 Developer ID 签名并完成公证；Windows
+安装包仍为未签名分发，首次运行可能出现 SmartScreen 提示。</li>
+</ul>
+<h3 id="下载">下载</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>平台</th>
+<th>文件</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.32-win64-setup.exe</code></td>
+<td>Inno Setup 安装包</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.32-win64-portable.zip</code></td>
+<td>绿色版</td>
+</tr>
+<tr>
+<td>macOS</td>
+<td><code>xiaotu-1.0.32-macos-arm64.dmg</code></td>
+<td>Apple Silicon，已签名并公证</td>
+</tr>
+</tbody>
+</table>
+<h3 id="校验">校验</h3>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># SHA256 见线上清单 platforms.macos.artifacts.dmg.sha256</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="co"># 以及 platforms.windows.artifacts.setup.sha256 / portable.sha256</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="co"># https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json</span></span></code></pre></div>
+<h3 id="升级说明">升级说明</h3>
+<ul>
+<li>1.0.31 及更早的 Windows
+用户，可在应用内「检查更新」→「安装更新」完成升级；升级前请先备份。</li>
+<li>macOS 用户可在应用内「检查更新」获取 1.0.32；也可直接下载上方 dmg
+覆盖安装。</li>
+<li>Windows 安装包尚未启用 Authenticode 签名，首次运行仍可能出现
+SmartScreen 提示，选择「更多信息 → 仍要运行」即可。</li>
+</ul>
+<h3 id="系统要求">系统要求</h3>
+<ul>
+<li>macOS 13 及以上（Apple Silicon）</li>
+<li>Windows 10/11 64 位；桌面窗口需要 WebView2
+Runtime（安装包可自动安装）</li>
+</ul>
+</body></html>
