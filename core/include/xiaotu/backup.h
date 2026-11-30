@@ -47,6 +47,10 @@ BackupResult backup_database(Db& db, const std::filesystem::path& directory,
 // 打开备份并执行 PRAGMA integrity_check，失败抛 AppError。
 void verify_database(const std::filesystem::path& path);
 
+// 计算文件 SHA-256（小写十六进制）。更新意图标记用它固定更新前备份与安装包。
+// 文件打不开时抛 AppError。
+std::string file_sha256_hex(const std::filesystem::path& path);
+
 // 用备份替换目标数据库；目标已存在时先留一份 pre-restore 安全备份，
 // 并清理 -wal / -shm。调用前必须确保没有进程占用目标数据库。
 // 恢复前会比对备份的 schema 版本：高于当前程序支持的版本一律拒绝。

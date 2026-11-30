@@ -12,10 +12,34 @@
 #include "xiaotu/session_store.h"
 
 namespace xiaotu {
+namespace {
+
+thread_local bool t_inflight_counted = false;
+
+// 更新停机期间仍放行的接口：健康检查、更新状态、安装入口本身。
+bool drain_allowed_path(const std::string& path) {
+  return path == "/api/health" || path == "/api/update/status" ||
+         path == "/api/update/install";
+}
+
+}  // namespace
+
+bool take_inflight_counted() {
+  const bool counted = t_inflight_counted;
+  t_inflight_counted = false;
+  return counted;
+}
 
 void install_auth_middleware(httplib::Server& server, AuthMiddlewareContext context) {
   server.set_pre_routing_handler([context](const httplib::Request& req,
                                            httplib::Response& res) {
+    // 上一个请求若因读请求体失败而没有走 post-routing，这里补减，避免计数泄漏。
+    if (t_inflight_counted) {
+      if (context.inflight_leave) {
+        context.inflight_leave();
+      }
+      t_inflight_counted = false;
+    }
     const std::string sid = cookie_value(req, "sid");
     bool renewed = false;
     const SessionPolicy policy = context.services.settings.session_policy();
@@ -64,6 +88,22 @@ void install_auth_middleware(httplib::Server& server, AuthMiddlewareContext cont
 
     const std::string& path = req.path;
     const bool is_api = path.rfind("/api/", 0) == 0;
+
+    // 更新停机闸门：先拒绝新业务请求，再给在途请求计数。
+    // 健康检查、更新状态与安装入口本身不受影响；静态资源仍可加载维护页。
+    if (is_api) {
+      if (!drain_allowed_path(path)) {
+        if (context.draining.load()) {
+          json_error(res, 503, "MAINTENANCE",
+                     "服务正在更新，暂时停止接单，请稍后重试");
+          return httplib::Server::HandlerResponse::Handled;
+        }
+        if (context.inflight_enter) {
+          context.inflight_enter();
+          t_inflight_counted = true;
+        }
+      }
+    }
 
     // 能力协商：客户端带版本时只接受当前版本与 N-1，其余回 426 让其升级。
     const std::string client_api = req.get_header_value("X-API-Version");

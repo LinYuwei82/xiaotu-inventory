@@ -11,18 +11,32 @@
 #include <utility>
 
 #include "xiaotu/audit.h"
+#include "xiaotu/backup.h"
 #include "xiaotu/context.h"
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
 #include "xiaotu/http_json.h"
 #include "xiaotu/http_server.h"
 #include "xiaotu/log.h"
+#include "xiaotu/migrations.h"
+#include "xiaotu/platform.h"
+#include "xiaotu/relayup_bridge.h"
 #include "xiaotu/services.h"
 #include "xiaotu/update.h"
 #include "xiaotu/update_install.h"
+#include "xiaotu/update_intent.h"
 #include "xiaotu/update_service.h"
 
 namespace xiaotu {
+namespace {
+
+std::uintmax_t file_size_or_zero(const std::filesystem::path& path) {
+  std::error_code error;
+  const auto size = std::filesystem::file_size(path, error);
+  return error ? 0 : size;
+}
+
+}  // namespace
 
 void HttpServer::register_update_routes() {
   // 更新检查：免登录，只读；不采集匿名统计。清单由部署侧同步到本地文件，
@@ -260,6 +274,219 @@ void HttpServer::register_update_routes() {
                     json_error(res, 400, "UPDATE_CONFIRM_REQUIRED", "安装更新需要二次确认");
                     return;
                   }
+
+                  // relayup v2 路径：仅在链接了 relayup 且环境变量配置齐全时启用。
+                  // 未配置时完全保持 1.0.32 的下载/替换脚本行为。
+                  RelayupConfig relayup_config;
+                  std::string relayup_config_error;
+                  const bool relayup_mode = relayup_load_config(
+                      std::filesystem::path(info_.data_dir), current_executable_path(),
+                      relayup_config, relayup_config_error);
+                  if (!relayup_config_error.empty()) {
+                    json_error(res, 400, "RELAYUP_CONFIG_INVALID", relayup_config_error);
+                    return;
+                  }
+                  if (relayup_mode) {
+                    // 新进程按原参数重启（含 --server/--listen/--port/--data），
+                    // 与 1.0.32 替换脚本使用同一份 launch_args。
+                    if (info_.launch_args.size() > 1) {
+                      relayup_config.relaunch_args.assign(info_.launch_args.begin() + 1,
+                                                          info_.launch_args.end());
+                    }
+                    if (update_handoff_.exchange(true)) {
+                      json_error(res, 409, "UPDATE_BUSY", "已有更新正在交接");
+                      return;
+                    }
+                    const std::filesystem::path data_dir(info_.data_dir);
+                    const std::filesystem::path backup_dir = services_.effective_backup_dir();
+                    // 直接用原生路径拼接，避免 Windows 中文用户名下经过窄字符串转换。
+                    std::filesystem::path wal_path(info_.database_path);
+                    wal_path += "-wal";
+                    bool draining = false;
+                    bool intent_written = false;
+                    const int from_build = static_cast<int>(current_build_number());
+                    std::string prepare_detail;
+                    RelayupUpdateOutcome outcome;
+                    try {
+                      outcome = relayup_run_update(
+                          relayup_config,
+                          [&](const std::string& version, int build, const std::string& update_id,
+                              const std::filesystem::path& payload, bool archive,
+                              std::string& prep_error) {
+                            try {
+                              // 审计写在 checkpoint/备份之前，保证它包含在更新前备份里。
+                              services_.db.write([&](Conn& conn) {
+                                audit_write(conn, "update_install", "system", 0, version,
+                                            "relayup 自动替换: build " +
+                                                std::to_string(from_build) + " -> " +
+                                                std::to_string(build));
+                              });
+                            } catch (const std::exception& error) {
+                              log_warn(std::string("更新安装审计写入失败: ") + error.what());
+                            }
+                            std::string drain_error;
+                            const auto drain_started = std::chrono::steady_clock::now();
+                            if (!begin_update_drain(std::chrono::seconds(30), drain_error)) {
+                              prep_error = "停止接单失败：" + drain_error;
+                              append_update_timeline(data_dir, "drain_timeout", prep_error);
+                              return false;
+                            }
+                            draining = true;
+                            const auto drain_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - drain_started)
+                                    .count();
+                            append_update_timeline(
+                                data_dir, "drain_complete",
+                                "inflight=" + std::to_string(inflight_requests()) +
+                                    " elapsed_ms=" + std::to_string(drain_ms) +
+                                    " timeout_ms=30000");
+                            try {
+                              const std::uintmax_t wal_before = file_size_or_zero(wal_path);
+                              checkpoint_database(services_.db);
+                              std::uintmax_t wal_after = file_size_or_zero(wal_path);
+                              for (int attempt = 0; attempt < 10 && wal_after != 0; ++attempt) {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                checkpoint_database(services_.db);
+                                wal_after = file_size_or_zero(wal_path);
+                              }
+                              append_update_timeline(
+                                  data_dir, "checkpoint",
+                                  "wal_before=" + std::to_string(wal_before) +
+                                      " wal_after=" + std::to_string(wal_after));
+                              if (wal_after != 0) {
+                                throw AppError("UPDATE_CHECKPOINT_FAILED",
+                                               "WAL 未在重试后清零，仍有 " +
+                                                   std::to_string(wal_after) + " 字节");
+                              }
+                              const std::string tag = "pre-update-" +
+                                                      std::to_string(from_build) + "-to-" +
+                                                      std::to_string(build);
+                              const BackupResult snapshot =
+                                  backup_database(services_.db, backup_dir, tag);
+                              prune_update_backups(backup_dir, relayup_config.keep_backups);
+                              const std::string sha = file_sha256_hex(snapshot.path);
+                              // P0 不购买 Windows 代码签名证书：清单 Ed25519 是唯一硬门槛，
+                              // WinVerifyTrust 只记录不拒绝，结果写进意图标记与日志。
+                              PlatformSignatureInfo signature;
+                              if (archive) {
+                                signature.state = "not_checked";
+                                signature.detail = "archive payload，未采集文件签名";
+                              } else {
+                                signature = relayup_probe_platform_signature(payload);
+                              }
+                              UpdateIntentRecord intent;
+                              intent.state = "prepared";
+                              intent.from_build = from_build;
+                              intent.to_build = build;
+                              intent.from_version = info_.version;
+                              intent.to_version = version;
+                              intent.update_id = update_id;
+                              intent.backup = path_to_utf8(snapshot.path);
+                              intent.backup_sha256 = sha;
+                              intent.schema_changed = true;
+                              intent.platform_signed = signature.state == "signed";
+                              intent.unsigned_artifact = signature.state != "signed";
+                              intent.platform_signature_state = signature.state;
+                              intent.platform_signature_status = signature.status;
+                              intent.platform_signature_detail = signature.detail;
+                              intent.started_at = update_timestamp_text();
+                              std::string intent_error;
+                              if (!write_update_intent(data_dir, intent, &intent_error)) {
+                                throw AppError("UPDATE_INTENT_WRITE_FAILED", intent_error);
+                              }
+                              intent_written = true;
+                              prepare_detail =
+                                  "backup=" + path_to_utf8(snapshot.path) + " sha256=" + sha +
+                                  " bytes=" + std::to_string(snapshot.bytes) +
+                                  " platform_signature=" + signature.state +
+                                  " winverifytrust=" + std::to_string(signature.status);
+                              append_update_timeline(data_dir, "prepared", prepare_detail);
+                              if (relayup_config.require_platform_signature) {
+                                log_info("relayup: 严格模式要求平台签名，WinVerifyTrust=" +
+                                         signature.state);
+                              } else {
+                                log_warn(
+                                    "relayup: Windows 平台签名仅记录不拒绝 state=" +
+                                    signature.state + " WinVerifyTrust=" +
+                                    std::to_string(signature.status) +
+                                    "（P0 不购买代码签名证书；清单 Ed25519 已校验）");
+                              }
+                              // 在调用 apply_and_relaunch 之前进入 applying：
+                              // 即使旧进程在交接瞬间崩溃，回滚后的旧版本也会按
+                              // applying + from_build 决定恢复数据库，而不是丢弃标记。
+                              std::string state_error;
+                              if (!update_intent_state(data_dir, "applying",
+                                                       "relayup 交接准备完成", &state_error)) {
+                                throw AppError("UPDATE_INTENT_STATE_FAILED", state_error);
+                              }
+                              return true;
+                            } catch (const std::exception& error) {
+                              prep_error = std::string("更新准备失败：") + error.what();
+                              append_update_timeline(data_dir, "prepare_failed", prep_error);
+                              return false;
+                            }
+                          });
+                    } catch (const std::exception& error) {
+                      outcome.code = "RELAYUP_EXCEPTION";
+                      outcome.message = std::string("relayup 更新异常：") + error.what();
+                    }
+
+                    if (!outcome.ok) {
+                      update_handoff_.store(false);
+                      if (draining) {
+                        end_update_drain();
+                      }
+                      if (intent_written) {
+                        remove_update_intent(data_dir);
+                        append_update_timeline(data_dir, "intent_discarded",
+                                               "apply 未完成，删除意图标记");
+                      }
+                      int status = 500;
+                      if (outcome.code == "NO_UPDATE") {
+                        status = 409;
+                      } else if (outcome.code == "RELAYUP_STAGE_FAILED" ||
+                                 outcome.code == "RELAYUP_CHECK_FAILED") {
+                        status = 502;
+                      }
+                      json_error(res, status, outcome.code, outcome.message);
+                      return;
+                    }
+
+                    std::string state_error;
+                    if (!update_intent_state(
+                            data_dir, "applying",
+                            "relayup updater_pid=" + std::to_string(outcome.updater_pid),
+                            &state_error)) {
+                      log_warn("更新意图状态写入失败：" + state_error);
+                    }
+                    append_update_timeline(
+                        data_dir, "applying",
+                        "from=" + std::to_string(from_build) + " to=" +
+                            std::to_string(outcome.build) +
+                            " updater_pid=" + std::to_string(outcome.updater_pid) + " " +
+                            prepare_detail);
+                    json_ok(res,
+                            nlohmann::json{{"ok", true},
+                                           {"mode", "relayup"},
+                                           {"restarting", true},
+                                           {"version", outcome.version},
+                                           {"build", outcome.build},
+                                           {"updater_pid", outcome.updater_pid},
+                                           {"message", "relayup 已接管安装，服务即将重启"}});
+                    log_info("relayup 已接管安装：to=" + outcome.version + " build=" +
+                             std::to_string(outcome.build) + " updater_pid=" +
+                             std::to_string(outcome.updater_pid));
+                    // 先让响应写出，再关闭监听；更新器等待本进程退出后替换并重启。
+                    if (!shutdown_started_.exchange(true)) {
+                      shutdown_thread_ = std::thread([this] {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+                        server_->stop();
+                      });
+                    }
+                    return;
+                  }
+
                   const UpdateSettings settings = update_settings();
                   const UpdateCheckResult result = check_for_update(
                       settings, self_update_query(), static_cast<std::int64_t>(std::time(nullptr)));

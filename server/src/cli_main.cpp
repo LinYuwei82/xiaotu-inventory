@@ -29,10 +29,12 @@
 #include "xiaotu/partner_preview.h"
 #include "xiaotu/permissions.h"
 #include "xiaotu/platform_paths.h"
+#include "xiaotu/relayup_bridge.h"
 #include "xiaotu/restore_wizard.h"
 #include "xiaotu/runtime_tuning.h"
 #include "xiaotu/services.h"
 #include "xiaotu/update.h"
+#include "xiaotu/update_intent.h"
 #include "win_encoding/encoding.h"
 
 #include "nlohmann/json.hpp"
@@ -415,6 +417,27 @@ int main(int argc, char** argv) {
       }
     }
 
+    // 正常启动前先处理「未完成的更新意图」：relayup 已把旧二进制恢复回来后，
+    // 这里用更新前备份恢复数据库，并把被丢弃的新库另存为 rollback-<时间戳>.db。
+    // 维护命令（备份/恢复/改口令/预览）不参与，避免误回滚。
+    const bool service_start = !maintenance_only && options.restore_from.empty() &&
+                               options.set_password_user.empty();
+    if (service_start) {
+      const xiaotu::UpdateRollbackOutcome rollback = xiaotu::recover_pending_update(
+          data_dir, database_path, backup_dir,
+          static_cast<int>(xiaotu::current_build_number()),
+          xiaotu::relayup_handoff_active());
+      if (!rollback.ok) {
+        std::cerr << "更新回滚失败，已拒绝启动以保留现场: " << rollback.message << std::endl;
+        xiaotu::log_error(rollback.message);
+        xiaotu::shutdown_logging();
+        return 1;
+      }
+      if (rollback.restored) {
+        std::cout << "已按更新前备份回滚数据库: " << rollback.message << std::endl;
+      }
+    }
+
     const bool database_existed = std::filesystem::exists(database_path);
     if (options.backup && !database_existed) {
       throw xiaotu::AppError("NOT_FOUND", "数据库不存在，无法备份：" + database_path.string());
@@ -579,9 +602,57 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
+    // relayup 交接后的新进程：数据库已打开并迁移、端口已绑定但尚未接单。
+    // 先跑真实业务探针，通过后才向 relayup 报告 ready 并开始 serve；
+    // 任一步失败都报告 failure 并以非 0 退出，由 relayup 回滚二进制。
+    auto apply_update_handoff = [&](xiaotu::Db& database) -> bool {
+      if (!xiaotu::relayup_handoff_active()) {
+        return true;
+      }
+      const int build = static_cast<int>(xiaotu::current_build_number());
+      xiaotu::append_update_timeline(
+          data_dir, "new_process_start",
+          "version=" + std::string(xiaotu::current_product_version()) +
+              " build=" + std::to_string(build));
+      const xiaotu::UpdateProbeResult probe =
+          xiaotu::run_business_probe(database, data_dir, xiaotu::target_schema_version());
+      if (!probe.ok) {
+        xiaotu::append_update_timeline(data_dir, "probe_failed", probe.error);
+        xiaotu::log_error("更新业务探针失败：" + probe.error);
+        xiaotu::relayup_report_failure(build, probe.error);
+        return false;
+      }
+      xiaotu::append_update_timeline(data_dir, "probe_passed", "schema=v" +
+                                                                   std::to_string(
+                                                                       database.schema_version()));
+      std::string ready_error;
+      if (!xiaotu::relayup_report_ready(build, ready_error)) {
+        xiaotu::append_update_timeline(data_dir, "ready_failed", ready_error);
+        xiaotu::log_error("relayup ready 报告失败：" + ready_error);
+        return false;
+      }
+      xiaotu::append_update_timeline(data_dir, "ready_ack", "build=" + std::to_string(build));
+      xiaotu::UpdateIntentRecord intent;
+      if (xiaotu::read_update_intent(data_dir, intent)) {
+        std::string state_error;
+        if (!xiaotu::update_intent_state(data_dir, "committed", "", &state_error)) {
+          xiaotu::log_warn("更新意图状态写入失败：" + state_error);
+        }
+        xiaotu::remove_update_intent(data_dir);
+      }
+      xiaotu::append_update_timeline(data_dir, "committed", "build=" + std::to_string(build));
+      xiaotu::log_info("更新已提交，开始对外服务 build=" + std::to_string(build));
+      return true;
+    };
+
     if (!options.server) {
       const int port = http.bind("127.0.0.1", 0);
       xiaotu::log_info("监听 127.0.0.1:" + std::to_string(port));
+      if (!apply_update_handoff(db)) {
+        xiaotu::log_error("更新探针未通过，进程退出以触发 relayup 回滚");
+        xiaotu::shutdown_logging();
+        return 1;
+      }
       http.serve_async();
       xiaotu::log_info("启动耗时 阶段=就绪可访问 elapsed=" + std::to_string(stage_ms()) + "ms");
       const std::string base = "http://127.0.0.1:" + std::to_string(port);
@@ -638,6 +709,11 @@ int main(int argc, char** argv) {
 
     const int bound_port = http.bind(listen, port);
     xiaotu::log_info("监听 " + listen + ":" + std::to_string(bound_port));
+    if (!apply_update_handoff(db)) {
+      xiaotu::log_error("更新探针未通过，进程退出以触发 relayup 回滚");
+      xiaotu::shutdown_logging();
+      return 1;
+    }
     http.serve_async();
     xiaotu::log_info("启动耗时 阶段=就绪可访问 elapsed=" + std::to_string(stage_ms()) + "ms");
     std::cout << "服务地址: http://" << listen << ":" << bound_port << "/\n"

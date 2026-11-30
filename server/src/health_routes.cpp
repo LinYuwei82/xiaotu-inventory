@@ -15,6 +15,7 @@
 #include "xiaotu/migrations.h"
 #include "xiaotu/resources.h"
 #include "xiaotu/services.h"
+#include "xiaotu/update.h"
 
 namespace xiaotu {
 
@@ -24,6 +25,8 @@ void HttpServer::register_health_routes() {
     body["status"] = "ok";
     body["app"] = info_.app_name;
     body["version"] = info_.version;
+    // 构建号：更新交接后用于确认新版本确实已经接管（与清单 build 同源）。
+    body["build"] = current_build_number();
     // 轻量握手：桌面壳据此判断是否需要阻断旧客户端；未配置时为空。
     body["min_supported_version"] = info_.update_min_supported_version.empty()
                                         ? nlohmann::json(nullptr)

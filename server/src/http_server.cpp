@@ -139,6 +139,10 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
   // 失败或被权限拦下的请求不记；写审计失败只记日志，不改变已确定的响应。
   server_->set_post_routing_handler(
       [this](const httplib::Request& req, httplib::Response& res) {
+        // 先减在途计数（包括提前返回的分支）；drain 以它归零为准。
+        if (take_inflight_counted() && inflight_.fetch_sub(1) == 1) {
+          inflight_cv_.notify_all();
+        }
         if (res.status != 200 || !is_export_request(req)) {
           return;
         }
@@ -170,9 +174,15 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
     }
   });
 
-  install_auth_middleware(*server_, AuthMiddlewareContext{services_, sessions_,
-                                                          info_.mode, port_,
-                                                          maintenance_});
+  install_auth_middleware(
+      *server_,
+      AuthMiddlewareContext{services_, sessions_, info_.mode, port_, maintenance_, draining_,
+                            [this] { inflight_.fetch_add(1); },
+                            [this] {
+                              if (inflight_.fetch_sub(1) == 1) {
+                                inflight_cv_.notify_all();
+                              }
+                            }});
 
   // 路由按职责分文件注册：构造只负责传输层配置与装配顺序。
   register_health_routes();
@@ -294,6 +304,23 @@ void HttpServer::stop() {
     thread_.join();
   }
 }
+
+bool HttpServer::begin_update_drain(std::chrono::milliseconds timeout, std::string& error) {
+  // 收敛条件：已计入 inflight_ 的业务请求全部处理完（inflight_ == 0）。
+  // timeout 只是上限；超时说明存在超过该时长的请求，此时恢复接单并中止更新，
+  // 不强杀请求、不带着未完成的写在途请求继续 checkpoint/备份。
+  draining_.store(true);
+  std::unique_lock<std::mutex> lock(inflight_mutex_);
+  if (!inflight_cv_.wait_for(lock, timeout, [this] { return inflight_.load() == 0; })) {
+    error = "在途请求未在超时内归零（剩余 " + std::to_string(inflight_.load()) + "）";
+    lock.unlock();
+    draining_.store(false);
+    return false;
+  }
+  return true;
+}
+
+void HttpServer::end_update_drain() { draining_.store(false); }
 
 UpdateQuery HttpServer::self_update_query() const {
   UpdateQuery query;

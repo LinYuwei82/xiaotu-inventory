@@ -1,0 +1,288 @@
+#include "xiaotu/relayup_bridge.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+#include "xiaotu/log.h"
+#include "xiaotu/platform.h"
+#include "xiaotu/update.h"
+
+#if defined(XIAOTU_WITH_RELAYUP)
+#include "relayup/health.h"
+#include "relayup/http.h"
+#include "relayup/provider.h"
+#include "relayup/update_manager.h"
+#include "relayup/verifier.h"
+#endif
+
+#if defined(_WIN32) && defined(XIAOTU_WITH_RELAYUP)
+#include <windows.h>
+#include <softpub.h>
+#include <wintrust.h>
+#endif
+
+namespace xiaotu {
+namespace {
+
+std::string env_value(const char* name) {
+  const char* value = std::getenv(name);
+  return value == nullptr ? std::string{} : std::string(value);
+}
+
+int env_int(const char* name, int fallback) {
+  const std::string text = env_value(name);
+  if (text.empty()) {
+    return fallback;
+  }
+  try {
+    return std::stoi(text);
+  } catch (const std::exception&) {
+    return fallback;
+  }
+}
+
+bool env_flag(const char* name) {
+  const std::string text = env_value(name);
+  return text == "1" || text == "true" || text == "TRUE" || text == "yes";
+}
+
+}  // namespace
+
+bool relayup_compiled() {
+#if defined(XIAOTU_WITH_RELAYUP)
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool relayup_load_config(const std::filesystem::path& data_dir,
+                         const std::filesystem::path& executable, RelayupConfig& config,
+                         std::string& error) {
+  config = RelayupConfig{};
+  config.feed = env_value("XIAOTU_RELAYUP_FEED");
+  config.public_key = env_value("XIAOTU_RELAYUP_PUBLIC_KEY");
+  const std::string updater = env_value("XIAOTU_RELAYUP_UPDATER");
+  if (config.feed.empty() || config.public_key.empty() || updater.empty()) {
+    return false;
+  }
+  if (!relayup_compiled()) {
+    error = "当前构建未链接 relayup，但仍设置了 XIAOTU_RELAYUP_*；请使用 XIAOTU_WITH_RELAYUP 构建";
+    return false;
+  }
+  if (executable.empty()) {
+    error = "无法确定当前可执行文件路径，不能使用 relayup 更新";
+    return false;
+  }
+  config.updater_exe = path_from_utf8(updater);
+  config.bootstrap_exe = path_from_utf8(env_value("XIAOTU_RELAYUP_BOOTSTRAP"));
+  const std::string install_root = env_value("XIAOTU_RELAYUP_INSTALL_ROOT");
+  config.install_root = install_root.empty() ? executable.parent_path()
+                                             : path_from_utf8(install_root);
+  config.relaunch_exe = env_value("XIAOTU_RELAYUP_RELAUNCH_EXE");
+  if (config.relaunch_exe.empty()) {
+    config.relaunch_exe = path_to_utf8(executable.filename());
+  }
+  const std::string work = env_value("XIAOTU_RELAYUP_WORK");
+  config.work_root = work.empty() ? data_dir / "relayup" : path_from_utf8(work);
+  config.health_timeout_ms = env_int("XIAOTU_RELAYUP_HEALTH_TIMEOUT_MS", 60000);
+  config.keep_backups = env_int("XIAOTU_RELAYUP_KEEP_BACKUPS", 3);
+  const bool strict = env_flag("XIAOTU_RELAYUP_STRICT_SIGNATURE");
+  config.require_platform_signature = strict;
+  config.require_notarization = strict;
+  config.require_signing_identity = strict;
+  return true;
+}
+
+PlatformSignatureInfo relayup_probe_platform_signature(
+    const std::filesystem::path& payload) {
+  PlatformSignatureInfo info;
+#if defined(_WIN32) && defined(XIAOTU_WITH_RELAYUP)
+  WINTRUST_FILE_INFO file_info{};
+  file_info.cbStruct = sizeof(file_info);
+  const std::wstring wide_path = payload.wstring();
+  file_info.pcwszFilePath = wide_path.c_str();
+
+  WINTRUST_DATA data{};
+  data.cbStruct = sizeof(data);
+  data.dwUIChoice = WTD_UI_NONE;
+  data.fdwRevocationChecks = WTD_REVOKE_NONE;
+  data.dwUnionChoice = WTD_CHOICE_FILE;
+  data.pFile = &file_info;
+  data.dwStateAction = WTD_STATEACTION_VERIFY;
+  data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+  GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  const LONG status = ::WinVerifyTrust(nullptr, &policy, &data);
+  data.dwStateAction = WTD_STATEACTION_CLOSE;
+  (void)::WinVerifyTrust(nullptr, &policy, &data);
+
+  info.status = static_cast<long>(status);
+  if (status == ERROR_SUCCESS) {
+    info.state = "signed";
+    info.detail = "WinVerifyTrust 通过";
+  } else if (status == TRUST_E_NOSIGNATURE || status == TRUST_E_SUBJECT_FORM_UNKNOWN ||
+             status == TRUST_E_PROVIDER_UNKNOWN) {
+    info.state = "unsigned";
+    info.detail = "文件没有 Authenticode 签名（仅记录，不拒绝）";
+  } else {
+    info.state = "invalid";
+    info.detail = "WinVerifyTrust 失败，仅记录不拒绝";
+  }
+#elif defined(XIAOTU_WITH_RELAYUP)
+  (void)payload;
+  info.state = "not_checked";
+  info.detail = "非 Windows 构建，未采集 WinVerifyTrust";
+#else
+  (void)payload;
+  info.state = "not_checked";
+  info.detail = "当前构建未链接 relayup";
+#endif
+  return info;
+}
+
+bool relayup_handoff_active() {
+#if defined(XIAOTU_WITH_RELAYUP)
+  return relayup::health_handoff_active();
+#else
+  return false;
+#endif
+}
+
+bool relayup_report_ready(int build, std::string& error) {
+#if defined(XIAOTU_WITH_RELAYUP)
+  const auto ready = relayup::report_update_ready(build);
+  if (!ready) {
+    error = ready.error().message;
+    return false;
+  }
+  return true;
+#else
+  (void)build;
+  error = "当前构建未链接 relayup";
+  return false;
+#endif
+}
+
+void relayup_report_failure(int build, const std::string& reason) {
+#if defined(XIAOTU_WITH_RELAYUP)
+  const auto reported = relayup::report_update_failure(build, reason);
+  if (!reported) {
+    log_warn("relayup 失败报告未送达：" + reported.error().message);
+  }
+#else
+  (void)build;
+  (void)reason;
+#endif
+}
+
+RelayupUpdateOutcome relayup_run_update(const RelayupConfig& config,
+                                        const RelayupPrepare& prepare) {
+  RelayupUpdateOutcome outcome;
+#if !defined(XIAOTU_WITH_RELAYUP)
+  (void)config;
+  (void)prepare;
+  outcome.code = "RELAYUP_NOT_COMPILED";
+  outcome.message = "当前构建未链接 relayup";
+  return outcome;
+#else
+  const bool feed_is_http = config.feed.rfind("http://", 0) == 0 ||
+                            config.feed.rfind("https://", 0) == 0;
+  const bool strict = config.require_platform_signature || config.require_notarization ||
+                      config.require_signing_identity;
+
+  auto key = relayup::Ed25519Verifier::from_base64(config.public_key);
+  if (!key) {
+    outcome.code = "RELAYUP_KEY_INVALID";
+    outcome.message = "relayup 清单公钥非法：" + key.error().message;
+    return outcome;
+  }
+
+  relayup::UpdateOptions options;
+  options.product = "xiaotu-inventory";
+  options.work_root = config.work_root;
+  options.state_file = config.work_root / "update-state.json";
+  options.install_root = config.install_root;
+  options.updater_exe = config.updater_exe;
+  options.bootstrap_exe = config.bootstrap_exe;
+  options.relaunch_exe = config.relaunch_exe;
+  options.relaunch_args = config.relaunch_args;
+  options.health_timeout = std::chrono::milliseconds(
+      config.health_timeout_ms > 0 ? config.health_timeout_ms : 60000);
+  options.keep_backups = config.keep_backups;
+  options.manifest_public_key = config.public_key;
+  options.require_platform_signature = config.require_platform_signature;
+  options.require_notarization = config.require_notarization;
+  options.require_signing_identity = config.require_signing_identity;
+
+  std::unique_ptr<relayup::UpdateProvider> provider;
+  if (feed_is_http) {
+    relayup::HttpProviderOptions http;
+    http.manifest_url = config.feed;
+    http.cache_root = config.work_root / "http-cache";
+    // 本地测试允许 http，生产清单必须 https；这里不主动放宽。
+    http.tls.require_https = true;
+    http.tls.allow_insecure_localhost = true;
+    provider = std::make_unique<relayup::HttpProvider>(std::move(http));
+  } else {
+    provider = std::make_unique<relayup::FileSystemProvider>(path_from_utf8(config.feed));
+  }
+
+  relayup::UpdateManager manager(
+      options, std::move(provider),
+      std::make_shared<relayup::Ed25519Verifier>(key.take()));
+
+  const auto checked = manager.check(current_product_version(),
+                                     static_cast<int>(current_build_number()));
+  if (!checked) {
+    outcome.code = "RELAYUP_CHECK_FAILED";
+    outcome.message = checked.error().message;
+    return outcome;
+  }
+  if (!checked.value().available) {
+    outcome.code = "NO_UPDATE";
+    outcome.message = checked.value().unavailable_reason.empty()
+                          ? "当前已是最新版本"
+                          : checked.value().unavailable_reason;
+    return outcome;
+  }
+  const relayup::UpdateInfo& info = checked.value().info;
+  outcome.version = info.version;
+  outcome.build = info.build;
+  log_info("relayup: 清单验签通过 version=" + info.version + " build=" +
+           std::to_string(info.build) + " 平台签名=" +
+           (strict ? std::string("required") : std::string("p0-unsigned")));
+
+  const auto staged = manager.download_and_stage(info);
+  if (!staged) {
+    outcome.code = "RELAYUP_STAGE_FAILED";
+    outcome.message = staged.error().message;
+    return outcome;
+  }
+  outcome.staged = true;
+  outcome.update_id = staged.value().journal.update_id;
+
+  std::string prepare_error;
+  const bool archive = staged.value().journal.install_mode != "file";
+  if (!prepare(info.version, info.build, outcome.update_id, staged.value().payload, archive,
+               prepare_error)) {
+    outcome.code = "RELAYUP_PREPARE_FAILED";
+    outcome.message = prepare_error.empty() ? "更新准备失败" : prepare_error;
+    return outcome;
+  }
+
+  const auto receipt = manager.apply_and_relaunch(staged.value());
+  if (!receipt) {
+    outcome.code = "RELAYUP_APPLY_FAILED";
+    outcome.message = receipt.error().message;
+    return outcome;
+  }
+  outcome.ok = true;
+  outcome.updater_pid = receipt.value().updater_pid;
+  return outcome;
+#endif
+}
+
+}  // namespace xiaotu

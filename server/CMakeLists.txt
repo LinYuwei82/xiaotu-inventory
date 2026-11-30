@@ -61,6 +61,7 @@ add_library(xiaotu_server STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/system_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/system_shutdown.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_install.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_intent.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_routes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/update_service.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/user_routes.cpp"
@@ -69,6 +70,20 @@ add_library(xiaotu_server STATIC
 
 target_include_directories(xiaotu_server PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(xiaotu_server PUBLIC xiaotu_core)
+
+# relayup v2 适配层单独成库：relayup 公开头使用 std::expected（C++23），
+# 不能混进 C++20 的其余翻译单元。关闭时按 C++20 编译空实现，保持默认构建不变。
+add_library(xiaotu_relayup_bridge STATIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/relayup_bridge.cpp")
+target_include_directories(xiaotu_relayup_bridge PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(xiaotu_relayup_bridge PUBLIC xiaotu_core)
+if(XIAOTU_WITH_RELAYUP)
+  set_target_properties(xiaotu_relayup_bridge PROPERTIES
+    CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+  target_compile_definitions(xiaotu_relayup_bridge PUBLIC XIAOTU_WITH_RELAYUP=1)
+  target_link_libraries(xiaotu_relayup_bridge PUBLIC relayup_core)
+endif()
+target_link_libraries(xiaotu_server PUBLIC xiaotu_relayup_bridge)
 
 # 服务端命令行入口：不依赖 WebView 壳，Windows / 无壳构建用它在浏览器里开发。
 add_executable(xiaotu-server "${CMAKE_CURRENT_SOURCE_DIR}/src/cli_main.cpp")

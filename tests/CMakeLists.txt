@@ -81,6 +81,13 @@ target_link_libraries(xiaotu_backup_smoke PRIVATE xiaotu_core Threads::Threads)
 
 add_test(NAME backup_smoke COMMAND xiaotu_backup_smoke)
 
+# 更新意图标记、回滚恢复、丢弃库留档与业务探针。
+add_executable(xiaotu_update_intent_smoke
+               "${CMAKE_CURRENT_SOURCE_DIR}/update_intent_smoke.cpp")
+target_link_libraries(xiaotu_update_intent_smoke PRIVATE xiaotu_server Threads::Threads)
+
+add_test(NAME update_intent_smoke COMMAND xiaotu_update_intent_smoke)
+
 add_executable(xiaotu_print_paper_smoke "${CMAKE_CURRENT_SOURCE_DIR}/print_paper_smoke.cpp")
 target_include_directories(xiaotu_print_paper_smoke
                            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/mac")

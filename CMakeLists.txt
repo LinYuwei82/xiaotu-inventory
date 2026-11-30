@@ -95,6 +95,19 @@ message(STATUS "单机版壳：${XIAOTU_BUILD_SHELL}")
 
 add_subdirectory(modules/win_encoding)
 add_subdirectory(core)
+
+# 可选：链接 C++ relayup v2 作为自更新器。默认关闭，关闭时构建内容与 1.0.32 完全一致；
+# 打开时把 relayup 源码作为子目录编译，并把 relayup_core 链进 server（联调与 E2E 使用）。
+option(XIAOTU_WITH_RELAYUP "链接 C++ relayup v2 替换自更新器" OFF)
+set(XIAOTU_RELAYUP_DIR "" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）")
+if(XIAOTU_WITH_RELAYUP)
+  if(XIAOTU_RELAYUP_DIR STREQUAL "" OR NOT EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "XIAOTU_WITH_RELAYUP=ON 时必须提供 -DXIAOTU_RELAYUP_DIR=<relayup 源码目录>")
+  endif()
+  message(STATUS "relayup: ${XIAOTU_RELAYUP_DIR}")
+  add_subdirectory("${XIAOTU_RELAYUP_DIR}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
+endif()
+
 add_subdirectory(server)
 if(XIAOTU_BUILD_SHELL)
   add_subdirectory(shell)

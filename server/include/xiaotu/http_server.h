@@ -75,6 +75,12 @@ class HttpServer {
   // listen 是否仍在运行：主循环据此在服务被停止（如 /api/system/shutdown）后退出。
   bool serving() const { return serving_.load(); }
 
+  // 更新停机：立即停止接单，并等待在途业务请求归零（超时不强杀请求）。
+  // 成功返回 true；失败时自动恢复接单，调用方可继续对外服务。
+  bool begin_update_drain(std::chrono::milliseconds timeout, std::string& error);
+  void end_update_drain();
+  int inflight_requests() const { return inflight_.load(); }
+
  private:
   void register_routes();
   // 路由装配：构造只做传输层配置，具体路由按职责分文件注册。
@@ -121,6 +127,14 @@ class HttpServer {
   // 维护态：恢复向导提交后置位，其他写请求一律返回 MAINTENANCE_MODE，
   // 避免一边恢复一边下单。进程随优雅关闭退出，下次启动前完成文件替换。
   std::atomic<bool> maintenance_{false};
+  // 更新停机闸门与在途业务请求计数。draining_ 置位后新业务请求 503，
+  // 计数归零后才允许 checkpoint/备份/交接。
+  std::atomic<bool> draining_{false};
+  std::atomic<int> inflight_{0};
+  std::mutex inflight_mutex_;
+  std::condition_variable inflight_cv_;
+  // 同一进程只允许一次 relayup 交接；成功后进程随即退出。
+  std::atomic<bool> update_handoff_{false};
   // 更新下载任务：大安装包会超过 15 秒写超时，改为后台执行 + 轮询状态。
   std::mutex update_job_mutex_;
   std::condition_variable update_job_cv_;

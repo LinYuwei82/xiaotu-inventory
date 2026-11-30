@@ -13,6 +13,10 @@
 #include <system_error>
 #include <vector>
 
+#ifdef XIAOTU_HAS_OPENSSL
+#include <openssl/evp.h>
+#endif
+
 #include "nlohmann/json.hpp"
 #include "xiaotu/audit.h"
 #include "xiaotu/error.h"
@@ -383,6 +387,47 @@ void verify_database(const std::filesystem::path& path) {
   if (result != "ok") {
     throw AppError("BACKUP_INVALID", "备份完整性检查失败：" + result);
   }
+}
+
+std::string file_sha256_hex(const std::filesystem::path& path) {
+#ifdef XIAOTU_HAS_OPENSSL
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    throw AppError("FILE_NOT_READABLE", "无法读取文件：" + path_to_utf8(path));
+  }
+  EVP_MD_CTX* context = EVP_MD_CTX_new();
+  if (context == nullptr || EVP_DigestInit_ex(context, EVP_sha256(), nullptr) != 1) {
+    if (context != nullptr) EVP_MD_CTX_free(context);
+    throw AppError("HASH_FAILED", "无法初始化 SHA-256");
+  }
+  char buffer[64 * 1024];
+  while (input) {
+    input.read(buffer, sizeof(buffer));
+    const std::streamsize count = input.gcount();
+    if (count > 0 && EVP_DigestUpdate(context, buffer, static_cast<std::size_t>(count)) != 1) {
+      EVP_MD_CTX_free(context);
+      throw AppError("HASH_FAILED", "计算 SHA-256 失败：" + path_to_utf8(path));
+    }
+  }
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned int length = 0;
+  if (!input.eof() || EVP_DigestFinal_ex(context, digest, &length) != 1) {
+    EVP_MD_CTX_free(context);
+    throw AppError("HASH_FAILED", "读取或计算 SHA-256 失败：" + path_to_utf8(path));
+  }
+  EVP_MD_CTX_free(context);
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string hex;
+  hex.reserve(static_cast<std::size_t>(length) * 2);
+  for (unsigned int i = 0; i < length; ++i) {
+    hex.push_back(kHex[digest[i] >> 4]);
+    hex.push_back(kHex[digest[i] & 0x0F]);
+  }
+  return hex;
+#else
+  (void)path;
+  throw AppError("HASH_UNAVAILABLE", "当前构建没有 SHA-256 支持");
+#endif
 }
 
 BackupResult backup_database(Db& db, const std::filesystem::path& directory,
