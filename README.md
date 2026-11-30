@@ -1,4 +1,4 @@
-# 小兔进销存（1.0.28）
+# 小兔进销存（1.0.31）
 
 > 主仓库在 Gitee：`git@gitee.com:lin-yuwei168/xiaotu-inventory.git`。GitHub 的 `LinYuwei82/xiaotu-inventory` 是同源镜像：Linux 门禁在 Gitee Go；Windows 的 MSVC 构建、**未签名安装包**与 tag 发布由镜像仓库的 `.github/workflows/windows-build.yml` / `release-windows.yml` 承担；macOS 的编译与测试也在镜像里跑，但 dmg 打包、签名与公证仍在本地执行。
 >
@@ -11,7 +11,7 @@ macOS 优先的进销存软件：**一套 C++20 代码，两种运行形态**。
 - 不带参数启动 = **单机版**：内嵌服务只监听 `127.0.0.1` 的随机端口，生成一次性 token，用系统 WKWebView 打开本地页面。
 - `--server` 启动 = **网络版**：监听 `0.0.0.0`，用浏览器访问；使用用户名与口令登录（首次需先给内置管理员设置口令）。
 
-当前版本 1.0.31（唯一来源：仓库根 `VERSION.txt`；发布号用 annotated tag `v<semver>+<seq>`，构建号等于 tag 序号）。按 [docs/进销存技术方案.md](docs/进销存技术方案.md) 的里程碑口径：M1–M3 与 M5 已完成；M4 除针式套打真机验证外已完成（纸型、边距、缩放与打印列勾选已落地，真机验收仍为阻塞项）；M6 的 macOS `.dmg` 打包脚本与用户手册已完成，Windows 壳已可接入顶层构建，自研更新桥（清单拉取、Ed25519 验签、SHA256 校验、静默安装重启）与前端更新卡片均已接入，一键打包用 `tools/package/package_windows.ps1`，安装/卸载真机验收见 [docs/Windows验收清单.md](docs/Windows验收清单.md)，自动化脚本见 [tools/win/README.md](tools/win/README.md)；Windows 代码签名暂不购买证书，签名脚本与 CI 已就绪，详见 [docs/未签名分发注意事项.md](docs/未签名分发注意事项.md)。macOS `.dmg` 已用 Developer ID 签名、公证并 staple。
+当前版本 1.0.31（唯一来源：仓库根 `VERSION.txt`；发布号用 annotated tag `v<semver>+<seq>`，构建号等于 tag 序号）。按 [docs/进销存技术方案.md](docs/进销存技术方案.md) 的里程碑口径：M1–M3 与 M5 已完成；M4 除针式套打真机验证外已完成（纸型、边距、缩放与打印列勾选已落地，真机验收仍为阻塞项）；M6 的 macOS `.dmg` 打包脚本已完成，用户手册主体已完成（校对至 1.0.16，1.0.17 之后的新增功能以发行说明为准），Windows 壳已可接入顶层构建，自研更新桥（清单拉取、Ed25519 验签、SHA256 校验、静默安装重启）与前端更新卡片均已接入，一键打包用 `tools/package/package_windows.ps1`，安装/卸载真机验收见 [docs/Windows验收清单.md](docs/Windows验收清单.md)，自动化脚本见 [tools/win/README.md](tools/win/README.md)；Windows 代码签名暂不购买证书，签名脚本与 CI 已就绪，详见 [docs/未签名分发注意事项.md](docs/未签名分发注意事项.md)。macOS `.dmg` 已用 Developer ID 签名、公证并 staple。
 
 已打通：**商品（分类 / 条码 / 税率）/ 单位 / 仓库 / 职员 / 客户 / 供应商档案（支持 Excel 批量导入导出，客户供应商已合表到 partner 并支持合并与撤销）→ 库存、应收、应付、资金账户四类期初导入 → 采购入库、销售出库、采购退货、销售退货、其他入库、其他出库、调拨、盘点、成本调整（草稿与反审核）→ 销售订单确认与转出库（可记录业务员）→ 库存余额与流水 → 应收应付台账与核销（按 partner 维度归集）→ 收付款单与资金账户 → 往来对账单 → 15 个报表接口（14 类输出）的导出与打印 → 自定义打印模板**，并具备内置 `admin` 用户、三角色权限、审计日志（含来源 IP 与请求号）、单据幂等与乐观锁、登录失败锁定与强制改密、成本口径参数（含税价 / 不含税净额，可切换并标注切换日）、前端离线提示与表单草稿、打印纸型 / 边距 / 缩放与 Cmd+P、报表导出流式化（不再有 10 万行上限）与 macOS `.dmg` 打包。桌面壳提供撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选编辑菜单；单据录入时商品下拉显示编码、名称与规格，数量框旁显示单位；桌面版支持直接「导出 PDF」。成本重算保持只读核对，差异通过成本调整单落账。
 
@@ -379,7 +379,8 @@ xiaotu-inventory/
 │   │   ├── user_service.h         # 用户 CRUD
 │   │   ├── gen/                   # ← 生成物（DAO / Service / 版本能力表）
 │   │   └── ...
-│   └── src/                       # 手写实现 + src/gen/（生成物）
+│   ├── migrations/                # vNNN_*.sql，构建期由 core/cmake/embed_migrations.cmake 嵌入
+│   └── src/                       # 手写实现（含 migrations.cpp 加载器）+ src/gen/（生成物）
 ├── server/                        # HTTP 层
 │   ├── include/xiaotu/
 │   │   ├── services.h             # 服务组合根
@@ -388,18 +389,20 @@ xiaotu-inventory/
 │   │   ├── http_json.h / session_store.h
 │   │   └── gen/                   # ← 生成物（路由声明）
 │   └── src/                       # 手写路由（含 print_routes.cpp）+ cli_main.cpp + src/gen/（生成物）
+├── modules/win_encoding/          # UTF-8 / 宽字符边界（POSIX 与 Win32 同语义实现）
 ├── shell/                         # 平台代码（可关闭）
-│   ├── common/                    # 壳公共代码预留目录（当前无跟踪文件）
+│   ├── common/                    # 壳与服务的启动握手、endpoint 契约（endpoint.h / host_contract.h）
 │   ├── mac/icon/                  # 应用图标 xiaotu.icns（shell/CMakeLists.txt 与 Info.plist 引用）
 │   ├── mac/webview.mm             # WKWebView 宿主
+│   ├── mac/updater.mm             # Sparkle 更新桥
 │   └── win/                       # Win32 + WebView2 壳工程（可用 XIAOTU_BUILD_WIN_SHELL 接入顶层，默认关闭）
 ├── web/                           # 前端（无构建步骤）
 │   ├── index.html / app.js / styles.css   # app.js 仅入口，加载 app/ 下的模块
 │   ├── app/                       # ES modules（基础层、单据、订单、报表、打印、更新等）
 │   └── gen/                       # ← 生成物（列表页/表单页 + pages.json）
 ├── tests/                         # ctest 目标：core/config/session/platform_paths/xlsx/masterdata/opening/report/api/backup/print_paper/update_* 等
-├── packaging/                     # Windows 分发打包（win/：Inno Setup 脚本、make-zip.ps1、sign.ps1）
-├── deploy/                        # config.toml 示例与 systemd 单元
+├── packaging/                     # Windows 分发打包（win/：Inno Setup 脚本、make-zip.ps1、sign.ps1、首次安装验证）
+├── deploy/                        # config.toml 示例、systemd 单元、nginx 与备份/更新 cron
 ├── docs/                          # 用户手册、技术方案、部署与配置、并发压测等
 └── tools/
     ├── codegen/                   # 代码生成器（Python + Jinja2）
@@ -410,6 +413,7 @@ xiaotu-inventory/
     ├── ci/                        # check.sh 与平台代码泄漏检查
     ├── loadtest/mixed_load.py     # 并发压测脚本
     ├── nightly/                   # 定时任务（nightly.sh 与 launchd plist）
+    ├── win/                       # Windows 构建/校验辅助（build.ps1、verify.ps1、ui-checks.ps1 等）
     ├── release/                   # 发布：publish_macos.sh（macOS 完整发布）、publish_windows.sh / .ps1（Windows 发布）+ 三仓库共享的 manifest_v2.py / guard.py / gen_build.py / release_tag.py / check_version_bump.py / update_compare_vectors.json 及 .sha256
     └── package/                   # 打包 + selftest：package_macos.sh（dmg）、package_windows.ps1（zip + setup.exe）、cleanup_oss_versions.sh、rollout_oss.sh、test_release_scripts.py、test_update_manifest.py
 ```
@@ -478,7 +482,7 @@ tools/codegen/.venv/bin/python tools/codegen/generate.py --check
    ```
 
 2. **重新生成**：`tools/codegen/.venv/bin/python tools/codegen/generate.py`。DAO、服务、路由、前端页面、CMake 清单一次到位，`web/gen/pages.json` 自动追加该页（含 `permission` 与 `group`，schema 里写 `nav_group`），前端导航按 `group` 自动归组，无需手改。
-3. **加迁移**：在 `core/src/migrations.cpp` 新增一版脚本（`all_migrations()` 里追加，v2 起已有用户与角色表），建表必须包含生成器依赖的列：
+3. **加迁移**：在 `core/migrations/` 新增 `vNNN_<主题>.sql`（三位序号，按文件名排序执行；构建期由 `core/cmake/embed_migrations.cmake` 嵌入，`core/src/migrations.cpp` 只负责加载与校验），建表必须包含生成器依赖的列：
    `id INTEGER PRIMARY KEY`、业务字段、`is_deleted INTEGER NOT NULL DEFAULT 0`、
    `created_at/created_by/updated_at/updated_by TEXT NOT NULL`，唯一列建唯一索引。
    **已发布的迁移脚本不允许修改**（启动时会校验 checksum）。
@@ -748,7 +752,7 @@ macOS：`BUILD=<seq> PRODUCT=xiaotu tools/release/publish_macos.sh`；Windows：
 - `main` 是可运行的主干，双方都向 `main` 提交；个人主题分支命名为 `macmini/<主题>` 或 `macbook/<主题>`，完成后合回 `main`。
 - 每次动手前先 `git fetch && git pull --ff-only`；提交前再确认远端没有新提交，避免长驻未提交改动。
 - 冲突当场本地解决，不使用 `--force`，不 rebase 改写别人已经推上去的提交。
-- 热点文件（`README.md`、`web/app/`、`core/src/migrations.cpp`、`core/src/document.cpp`）的改动尽量集中在一笔提交内，缩短并行窗口。
+- 热点文件（`README.md`、`web/app/`、`core/migrations/`、`core/src/document.cpp`）的改动尽量集中在一笔提交内，缩短并行窗口。
 
 每次提交前至少通过：
 
@@ -824,7 +828,7 @@ Linux 上该脚本等价于 CI：使用 `linux-ci` preset（`XIAOTU_BUILD_SHELL=
 
 - 用户手册（面向使用者）：`docs/用户手册.md`
 - 技术方案：`docs/进销存技术方案.md`
-- 数据库结构：`core/src/migrations.cpp`（v39）
+- 数据库结构：`core/migrations/`（当前 v40；`core/src/migrations.cpp` 为加载器）
 - API：`/api/health`、`/api/session`、`/api/items`、`/api/items/import`、`/api/items/export`、`/api/items/template`、`/api/warehouses`、`/api/suppliers`、`/api/suppliers/import`、`/api/suppliers/export`、`/api/suppliers/template`、`/api/customers`、`/api/customers/import`、`/api/customers/export`、`/api/customers/template`、`/api/units`、`/api/users`、`/api/audit-logs`、`/api/ar-ap`、`/api/settlements`、`/api/settlements/{id}/reverse`、`/api/reports/stock-balance`、`/api/reports/stock-ledger`、`/api/reports/goods-flow`、`/api/reports/inventory-summary`、`/api/reports/sales-profit`、`/api/reports/ar-ap-aging`、`/api/reports/fund-ledger`、`/api/reports/fund-balances`、`/api/reports/statement`（报表接口加 `?format=csv` 或 `?format=xlsx` 导出）、`/api/documents`、`/api/documents/page`、`/api/documents/{id}`、`/api/documents/{id}/approve`、`/api/documents/{id}/reverse`、`/api/documents/{id}/convert`、`/api/documents/{id}/close`、`/api/cost-adjustments/drafts`、`/api/fund-accounts`、`/api/print-templates`、`/api/print-templates/{id}/default`、`/api/print/targets`、`/api/print/render`、`/api/stock/balances`、`/api/stock/ledger`、`/api/stock/cost-recalc`
 
 `GET /api/documents` 的两种返回形态：不带 `keyword`、`date_from`、`date_to`、`status`、`amount_min`、`amount_max`、`page`、`page_size` 中任一参数时，仍返回原来的 JSON 数组（兼容旧调用）；带任一参数时返回 `{rows, total_count, total_amount_cents, page, page_size}`。关键字覆盖单号 / 往来单位 / 业务员 / 备注四项，日期与金额均为闭区间，`status` 取 `draft` / `approved` / `reversed`，`page_size` 上限 100（默认 20），合计与列表使用同一套 WHERE、不受分页影响。新前端可直接用 `GET /api/documents/page`：参数同上，但始终返回 `{rows, total_count, total_amount_cents, page, page_size}` 对象，不随参数有无切换形态。
