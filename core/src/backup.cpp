@@ -391,13 +391,27 @@ BackupResult backup_database(Db& db, const std::filesystem::path& directory,
   const std::string name = "app-" + timestamp_tag() + "-" + std::string(tag);
   const std::filesystem::path target = unique_path(directory, name);
   const std::string target_text = path_to_utf8(target);
-  db.write_raw([&](Conn& connection) {
-    Stmt stmt(connection, "VACUUM INTO ?;");
-    stmt.bind(1, target_text);
-    stmt.run();
-  });
-  verify_database(target);
-  verify_backup_schema(target, db.schema_version());
+  try {
+    db.write_raw([&](Conn& connection) {
+      Stmt stmt(connection, "VACUUM INTO ?;");
+      stmt.bind(1, target_text);
+      stmt.run();
+    });
+    verify_database(target);
+    verify_backup_schema(target, db.schema_version());
+  } catch (...) {
+    // VACUUM 或校验失败时可能留下半截文件；不清理会被每日备份误判为
+    // “今天已备份”，导致当天不再重试。
+    std::error_code ignored;
+    std::filesystem::remove(target, ignored);
+    std::filesystem::path sidecar = target;
+    sidecar += "-wal";
+    std::filesystem::remove(sidecar, ignored);
+    sidecar = target;
+    sidecar += "-shm";
+    std::filesystem::remove(sidecar, ignored);
+    throw;
+  }
   return BackupResult{.path = target, .bytes = std::filesystem::file_size(target)};
 }
 
