@@ -4,13 +4,17 @@ name: Windows build
 # 安装包默认未签名：只有配置了证书 secret 才会调用 signtool，并在 SIGNING.txt 里如实记录；
 # 未配置时明确打印「未签名」，不会把未签名产物当成已签名。
 # 安装/卸载的真实行为仍需在 Windows 机器上人工跑一次，CI 只保证能编出包。
-# 只接 push / tag / 手动触发。公共仓库不接 pull_request：
-# 任何人都能提 PR，等于让陌生代码在自托管 runner（H255）上执行。
+# 主流程只接 push / tag / 手动触发。
+# pull_request 只用于 relayup 集成作业，且必须由维护者打 label 才会跑：
+# 公共仓库任何人都能提 PR，陌生代码不能在自托管 runner（H255）上执行，
+# 所以 PR 事件里的 windows-relayup 固定跑在 GitHub 托管 runner，其余作业跳过 PR 事件。
 on:
   push:
     branches: [main]
     tags:
       - 'v*'
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +23,8 @@ permissions:
 jobs:
   release-guard:
     name: 发布门禁自检
+    # 打 label 的 PR 只跑 windows-relayup，门禁自检不需要重复跑。
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +42,7 @@ jobs:
           done
 
   windows:
+    if: github.event_name != 'pull_request'
     runs-on: [self-hosted, windows-xiaotu]
     steps:
       - uses: actions/checkout@v4
@@ -202,6 +209,7 @@ jobs:
           retention-days: 14
 
   macos:
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -230,3 +238,121 @@ jobs:
       # 只做校验，不打包、不签名、不公证。
       - name: Repository checks
         run: bash tools/ci/check.sh --quick
+
+  # relayup 集成构建：从 LinYuwei82/relayup 拉源码（ref 由仓库变量 RELAYUP_REF 指定，
+  # release-windows.yml 共用同一个变量），按 windows-app 预设的同一组开关接入构建，
+  # 并显式补建 relayup_app / relayup_helper。上面的 windows 作业保持原样做快速回归，
+  # 这个作业负责在 relayup 换版本时尽早暴露集成问题。
+  windows-relayup:
+    name: relayup 集成构建
+    # push 只接 main；tag 发布走 release-windows.yml。PR 必须由维护者打 relayup-ci 标签。
+    # PR 事件固定跑 GitHub 托管 runner：公共仓库的陌生代码不能落到自托管 H255 上。
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'relayup-ci'))
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["self-hosted","windows-xiaotu"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验 RELAYUP_REF 仓库变量
+        shell: bash
+        run: |
+          if [ -z "${{ vars.RELAYUP_REF }}" ]; then
+            echo "仓库变量 RELAYUP_REF 未设置（Settings → Variables），例如设为 v0.3.2" >&2
+            exit 2
+          fi
+          echo "relayup ref：${{ vars.RELAYUP_REF }}"
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install OpenSSL 3 / 4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-OpenSsl {
+            $cands = @("$env:ProgramFiles\OpenSSL-Win64", "$env:ProgramFiles\OpenSSL")
+            # 自托管 H255 用 slproweb 的 "OpenSSL Library\openssl-4.x" 布局；其余预装版本一并兜底。
+            $cands += @(Get-ChildItem "$env:ProgramFiles\OpenSSL Library" -Directory -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.FullName })
+            $cands += @(Get-ChildItem "$env:ProgramFiles" -Directory -Filter 'OpenSSL*' -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.FullName })
+            foreach ($p in $cands) {
+              $exe = Join-Path $p 'bin\openssl.exe'
+              if ((Test-Path (Join-Path $p 'include\openssl\evp.h')) -and (Test-Path $exe)) {
+                $v = (& $exe version) -join ' '
+                # CMake 侧只要求 >= 3.0；4.x 兼容（H255 装机就是 4.1）。
+                if ($v -match '^OpenSSL [34]\.') { return [pscustomobject]@{ Root = $p; Ver = $v } }
+              }
+            }
+            return $null
+          }
+          # windows-latest 已预装 OpenSSL 3.x。choco 的 openssl 包指向 slproweb 的安装文件，
+          # 上游随时会删旧版（2026-11-21 的 3.6.2 就 404），所以先找预装，找不到才装。
+          $found = Find-OpenSsl
+          if (-not $found) {
+            foreach ($ver in @('3.6.2', '3.5.4', '3.4.1')) {
+              choco install openssl --version=$ver --allow-downgrade --yes --no-progress
+              # choco 失败时 $LASTEXITCODE=1 会被 Actions 的 pwsh 包装器当步骤退出码，必须清零
+              $global:LASTEXITCODE = 0
+              $found = Find-OpenSsl
+              if ($found) { break }
+            }
+          }
+          if (-not $found) { throw '未找到可用的 OpenSSL 3.x/4.x（预装与 choco 均失败）' }
+          "OPENSSL_ROOT_DIR=$($found.Root)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Join-Path $found.Root 'bin' | Out-File -FilePath $env:GITHUB_PATH -Append
+          Write-Host "OpenSSL：$($found.Ver)（$($found.Root)）"
+          exit 0
+
+      - name: 计算构建号
+        shell: bash
+        run: echo "XIAOTU_BUILD=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+
+      # 壳随 windows-app 预设一起构建，WebView2 SDK 必须在 configure 前就位。
+      - name: Fetch WebView2 SDK
+        shell: pwsh
+        run: ./shell/win/fetch-webview2.ps1
+
+      - name: Checkout relayup（更新器源码）
+        uses: actions/checkout@v4
+        with:
+          repository: LinYuwei82/relayup
+          ref: ${{ vars.RELAYUP_REF }}
+          path: relayup
+          fetch-depth: 1
+
+      - name: 构建（接入 relayup）
+        shell: pwsh
+        env:
+          XIAOTU_RELAYUP_DIR: ${{ github.workspace }}/relayup
+        run: |
+          # 用独立构建目录，避免与 windows / 发布作业共用 build/windows 的 CMakeCache
+          # （自托管 runner 上前后作业的工作区是同一个，缓存里会残留 relayup 路径）。
+          cmake -S . -B build/relayup-ci -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DXIAOTU_RELEASE_BUILD=ON `
+            -DXIAOTU_BUILD=${{ env.XIAOTU_BUILD }} `
+            -DXIAOTU_BUILD_SHELL=OFF `
+            -DXIAOTU_BUILD_WIN_SHELL=ON `
+            -DXIAOTU_DEV_WEB=OFF `
+            -DXIAOTU_RELAYUP_DIR="${{ github.workspace }}/relayup"
+          cmake --build build/relayup-ci
+          # relayup 以 EXCLUDE_FROM_ALL 引入，默认只带出壳依赖的 relayup_app；
+          # 打包还要 relayup_helper.exe，这里把两个目标都显式构建一遍。
+          cmake --build build/relayup-ci --target relayup_app relayup_helper
+
+      - name: 校验 relayup 构建产物
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('relayup_app.exe', 'relayup_helper.exe')) {
+            $hit = Get-ChildItem -Path build/relayup-ci -Recurse -Filter $name -File |
+              Select-Object -First 1
+            if (-not $hit) { throw "构建产物缺少 $name：relayup 未接入或目标未构建" }
+            Write-Host ("  OK {0} -> {1}" -f $name, $hit.FullName)
+          }

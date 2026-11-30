@@ -121,11 +121,21 @@ jobs:
       # 壳与服务端共用一份 relayup 源码（壳单文件自更新、服务端替换）。
       # 不拉取时 CMake 会把 XIAOTU_WITH_RELAYUP / XIAOTU_SHELL_WITH_RELAYUP 静默关掉，
       # 壳编成 stub 回落 Inno/绿色包，且 make-zip.ps1 会因为缺 relayup\relayup_app.exe 失败。
+      # 版本由仓库变量 RELAYUP_REF 指定，与 windows-build.yml 的 relayup 集成作业共用。
+      - name: 校验 RELAYUP_REF 仓库变量
+        shell: bash
+        run: |
+          if [ -z "${{ vars.RELAYUP_REF }}" ]; then
+            echo "仓库变量 RELAYUP_REF 未设置（Settings → Variables），例如设为 v0.3.2" >&2
+            exit 2
+          fi
+          echo "relayup ref：${{ vars.RELAYUP_REF }}"
+
       - name: Checkout relayup（更新器源码）
         uses: actions/checkout@v4
         with:
           repository: LinYuwei82/relayup
-          ref: v0.3.2
+          ref: ${{ vars.RELAYUP_REF }}
           path: relayup
           fetch-depth: 1
 
@@ -219,6 +229,51 @@ jobs:
           $localBin | Out-File -FilePath $env:GITHUB_PATH -Append
           & $exe 2>&1 | Select-Object -First 1
           Write-Host "innounp 已部署到 $localBin"
+
+      # xiaotu-inventory.iss 用 #if FileExists 包住 relayup 组件：缺文件时不报错、
+      # 直接出一个没有更新器的包。这里在打包后硬校验绿色包与安装包，缺失即失败。
+      - name: 校验包内 relayup 组件
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ env.VERSION }}'
+          $components = @('relayup_app.exe', 'relayup_helper.exe')
+
+          $zipPath = "dist/xiaotu-inventory-$v-win64.zip"
+          if (-not (Test-Path -LiteralPath $zipPath)) { throw "未找到绿色包：$zipPath" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zipPath).Path)
+          try {
+            # 绿色包内还有一层 xiaotu-inventory-<版本>-win64\ 根目录，按后缀匹配。
+            $names = @($archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+          } finally {
+            $archive.Dispose()
+          }
+          foreach ($name in $components) {
+            $hit = $names | Where-Object { $_ -match "(^|/)relayup/$([regex]::Escape($name))$" }
+            if (-not $hit) {
+              throw "绿色包缺少 relayup\$name（包内文件：$($names -join ', ')）"
+            }
+          }
+          Write-Host "绿色包含 relayup 组件：$($components -join '、')"
+
+          $setupPath = "dist/xiaotu-inventory-$v-win64-setup.exe"
+          if (-not (Test-Path -LiteralPath $setupPath)) { throw "未找到安装包：$setupPath" }
+          $out = Join-Path $env:RUNNER_TEMP 'setup-relayup-check'
+          Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & innounp -x -y "-d$out" (Resolve-Path -LiteralPath $setupPath).Path | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "innounp 解包安装包失败（退出码 $LASTEXITCODE）" }
+          foreach ($name in $components) {
+            $hit = Get-ChildItem -LiteralPath $out -Recurse -Filter $name -File |
+              Where-Object { $_.FullName -match '\\relayup\\' } |
+              Select-Object -First 1
+            if (-not $hit) {
+              throw "安装包缺少 relayup\$name（.iss 的 #if FileExists 已静默跳过，产物不可用）"
+            }
+          }
+          Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host '安装包含 relayup 组件：relayup\relayup_app.exe、relayup\relayup_helper.exe'
 
       - name: 生成并签名 manifest.json（v2）
         shell: pwsh
