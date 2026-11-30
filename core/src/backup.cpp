@@ -390,7 +390,7 @@ BackupResult backup_database(Db& db, const std::filesystem::path& directory,
   ensure_backup_directory(directory);
   const std::string name = "app-" + timestamp_tag() + "-" + std::string(tag);
   const std::filesystem::path target = unique_path(directory, name);
-  const std::string target_text = target.string();
+  const std::string target_text = path_to_utf8(target);
   db.write_raw([&](Conn& connection) {
     Stmt stmt(connection, "VACUUM INTO ?;");
     stmt.bind(1, target_text);
