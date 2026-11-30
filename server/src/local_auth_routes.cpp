@@ -40,11 +40,17 @@ void HttpServer::register_local_auth_routes() {
                   json_ok(res, nlohmann::json{{"ok", true}});
                 });
 
-  // 跳过首次设置提示：记下「已询问」，之后保持一次性 token 自动登录的现状。
+  // 跳过首次设置提示：仅在尚未设置本机口令时可用；已设置口令后不允许再关掉门禁。
   server_->Post("/api/local/password/skip",
                 [this](const httplib::Request&, httplib::Response& res) {
                   if (info_.mode != "local") {
                     json_error(res, 403, "FORBIDDEN", "仅单机版支持本机口令");
+                    return;
+                  }
+                  const UserRow admin = services_.users.find_by_username("admin");
+                  if (admin.active && services_.users.has_password(admin.id)) {
+                    json_error(res, 409, "LOCAL_PASSWORD_ALREADY_SET",
+                               "本机口令已设置，不能跳过");
                     return;
                   }
                   save_local_password_choice(/*enabled=*/false);
