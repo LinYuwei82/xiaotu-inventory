@@ -1,6 +1,7 @@
 # relayup 壳更新可行性评估（Windows 桌面壳）
 
-> 状态：P0 已提交；P1 绿色版整树更新已实现（预检 + 用户文件保护），待 Windows 真机回归。
+> 状态：P0 已提交；P1 绿色版整树更新已实现（预检 + 用户文件保护），archive 解压替换与整树
+> ready/回滚已在 H255 真机实测（2026-12-01）。
 > 范围：只评估把 Windows 桌面壳（`xiaotu-shell.exe`）的自动更新从 mote/Inno 换成 relayup 的可行性，并给出 P0 落地口径。服务端 relayup 链路（`xiaotu-server.exe`）不在改造范围内。
 
 ## 结论
@@ -121,7 +122,26 @@ relayup 的语义是“宿主决定更新 → 调 `apply_and_relaunch` → 宿�
 - Windows 构建：`xiaotu-shell.exe`、`xiaotu-server.exe`、core 与预检测试全部通过。
 - 真机角色冒烟：同一份壳清单含 `shell` + `shell-tree` 时，安装版选 `shell`，
   绿色版（临时移除再恢复卸载键）选 `shell-tree`，状态里的 URL/字节数与树产物一致。
-- 未验证：archive 实际解压替换、整树 ready 提交与回滚（需要 https 产物源或正式发布）。
+- H255 真机联动（2026-12-01，`192.168.2.125`，Win11 + VS2022）：从 relayup 源码
+  （0.3.2）现编 `relayup_app.exe` / `relayup_sign.exe`，用仓库 `shell/win/shell_relayup.cpp`
+  编无界面驱动，直接调用与壳相同的 `shell_relayup_run_update(..., tree_mode=true)`；
+  feed 用本机文件目录（`FileSystemProvider`），树归档 46,374 B、展开 105,010 B。
+  - 成功链路（ready）：归档解压到 staging payload 且哈希与预期一致 → 整树 rename
+    换入 → 新树中的进程调用 relayup `report_update_ready` → journal `committed`、
+    `health_passed=true`；安装根 `xiaotu-shell.exe` 为新树哈希、`server.txt`/`version.txt`
+    已替换、新增 `lib/added.txt` 存在；旧树完整保留在事务备份目录（旧 exe 哈希一致）。
+  - 回滚链路（failure）：新树进程调用 `report_update_failure` → journal `rolled_back`；
+    安装根恢复旧树（旧 exe 哈希一致、`server.txt` 恢复、`lib/added.txt` 消失），
+    被拒绝的新树留在 `rejected/`，relayup 重启旧 exe（驱动日志第二次启动）。
+  - 清理：H255 上的 `C:\xiaotu-tree-e2e`（源码、构建、feed、运行目录、进程）已全部删除；
+    12600K 未参与本次验证。
+- 本次未覆盖（如实标注）：
+  1. H255 无 OpenSSL 开发库，未编 `xiaotu-shell.exe` 本体；新树里的“壳”是直接调用
+     relayup 健康协议的测试桩，因此“WebView2 页面加载成功后才 ready”的壳内门槛
+     仍只由代码保证，未在真机跑过（`shell/win/main.cpp` 的 `start_handoff_ready_watch`）。
+  2. 未走 GUI 的 `installUpdate()` 与 v2 壳清单真实下载链路，属于 Relayup 桥以上的入口。
+  3. 生产 https feed 未覆盖（本次用本机文件 feed，`HttpProvider` 分支未跑）。
+  4. 安装版 `file` 模式回归不在本次范围（P0 既有路径）。
 
 ## 验收矩阵
 
