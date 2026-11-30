@@ -1,0 +1,23 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}h1{border-bottom:2px solid #eee;padding-bottom:8px}h2{margin-top:1.5em;color:#111}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}th{background:#f6f8fa}code{background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:.9em}pre{background:#f6f8fa;padding:12px 16px;border-radius:6px;overflow-x:auto}pre code{background:none;padding:0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:0 16px;color:#666}</style></head><body><h2 id="小兔进销存-1.0.33">小兔进销存 1.0.33</h2>
+<h3 id="本次更新">本次更新</h3>
+<ul>
+<li>Windows 安装包与绿色包开始包含 relayup 更新器与 helper（<code>relayup\</code> 子目录），
+为后续切换做准备。</li>
+<li>新增 <code>[update] engine</code> 配置，默认 <code>legacy</code>，仍走原有更新机制；
+只有显式配置为 <code>relayup</code>（或联调时设置 <code>XIAOTU_UPDATE_ENGINE=relayup</code>）
+才会启用新更新路径。</li>
+<li>发布流水线同时生成旧格式清单和 relayup 清单。旧更新器安装 1.0.33 后，
+新版本已带 relayup 组件，可继续从新清单拉取后续版本。</li>
+<li>relayup 路径包含停接单、WAL checkpoint、更新前备份、启动探针和数据库回滚；
+本次默认不启用，不影响现有更新行为。</li>
+</ul>
+<h3 id="构建与分发">构建与分发</h3>
+<ul>
+<li>Windows 与 macOS 同步更新到 1.0.33，构建号 <code>29</code>。</li>
+<li>macOS 安装包使用 Developer ID 签名并完成公证；Windows 安装包仍为未签名分发，
+首次运行可能出现 SmartScreen 提示。</li>
+<li>Windows 包内已含 relayup 组件，但默认关闭；开启方式见安装目录
+<code>config.toml.example</code> 的 <code>[update] engine</code> 说明。</li>
+</ul>
+<blockquote>本版是“埋进去但不开”：默认行为与 1.0.32 一致。切换默认更新路径在后续版本进行。</blockquote>
+</body></html>

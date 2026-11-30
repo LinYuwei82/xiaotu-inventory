@@ -62,21 +62,44 @@ bool relayup_load_config(const std::filesystem::path& data_dir,
                          const std::filesystem::path& executable, RelayupConfig& config,
                          std::string& error) {
   config = RelayupConfig{};
-  config.feed = env_value("XIAOTU_RELAYUP_FEED");
-  config.public_key = env_value("XIAOTU_RELAYUP_PUBLIC_KEY");
-  const std::string updater = env_value("XIAOTU_RELAYUP_UPDATER");
-  if (config.feed.empty() || config.public_key.empty() || updater.empty()) {
-    return false;
-  }
   if (!relayup_compiled()) {
-    error = "当前构建未链接 relayup，但仍设置了 XIAOTU_RELAYUP_*；请使用 XIAOTU_WITH_RELAYUP 构建";
+    error = "当前构建未链接 relayup；请使用 XIAOTU_WITH_RELAYUP=ON 构建后再启用";
     return false;
   }
   if (executable.empty()) {
     error = "无法确定当前可执行文件路径，不能使用 relayup 更新";
     return false;
   }
-  config.updater_exe = path_from_utf8(updater);
+
+  // 随包分发的默认值；环境变量只用于联调/灰度覆盖。
+  constexpr const char* kDefaultFeed =
+      "https://dl.xiaotu.online/xiaotu/updates/stable/relayup/manifest.json";
+  config.feed = env_value("XIAOTU_RELAYUP_FEED");
+  if (config.feed.empty()) {
+    config.feed = kDefaultFeed;
+  }
+  config.public_key = env_value("XIAOTU_RELAYUP_PUBLIC_KEY");
+#if defined(XIAOTU_RELAYUP_PUBKEY_BASE64)
+  if (config.public_key.empty()) {
+    config.public_key = XIAOTU_RELAYUP_PUBKEY_BASE64;
+  }
+#endif
+  if (config.public_key.empty()) {
+    error = "缺少 relayup 清单公钥（XIAOTU_RELAYUP_PUBLIC_KEY 或构建期 XIAOTU_RELAYUP_PUBKEY）";
+    return false;
+  }
+
+  std::filesystem::path updater;
+  const std::string updater_env = env_value("XIAOTU_RELAYUP_UPDATER");
+  updater = updater_env.empty()
+                ? executable.parent_path() / "relayup" / "relayup_app.exe"
+                : path_from_utf8(updater_env);
+  if (!std::filesystem::is_regular_file(updater)) {
+    error = "找不到 relayup 更新器：" + path_to_utf8(updater) +
+            "（安装包应包含 relayup\\relayup_app.exe）";
+    return false;
+  }
+  config.updater_exe = updater;
   config.bootstrap_exe = path_from_utf8(env_value("XIAOTU_RELAYUP_BOOTSTRAP"));
   const std::string install_root = env_value("XIAOTU_RELAYUP_INSTALL_ROOT");
   config.install_root = install_root.empty() ? executable.parent_path()

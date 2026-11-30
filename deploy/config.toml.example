@@ -26,6 +26,9 @@ dir = "/var/log/xiaotu"
 credit_limit_mode = "warn"
 
 [update]
+# 更新引擎：legacy（默认，沿用旧替换脚本）/ relayup（随包分发的 relayup 更新器）。
+# 1.0.33 起安装包已带 relayup 组件，但默认仍走 legacy；确认稳定后再改为 relayup。
+# engine = "legacy"
 # 网络版更新源：manifest_url 直接拉厂商清单；manifest_file 用于内网/离线部署的本地清单。
 # 清单是 v2 统一清单（两平台同一份），服务端按 /api/update/check 的 platform 取对应段。
 # 两者都为空表示不启用自动检查。

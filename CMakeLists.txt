@@ -100,6 +100,9 @@ add_subdirectory(core)
 # 打开时把 relayup 源码作为子目录编译，并把 relayup_core 链进 server（联调与 E2E 使用）。
 option(XIAOTU_WITH_RELAYUP "链接 C++ relayup v2 替换自更新器" OFF)
 set(XIAOTU_RELAYUP_DIR "" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）")
+# 与 shell/win 的 XIAOTU_UPDATE_PUBKEY 同源；重新生成密钥时两处一起换。
+set(XIAOTU_RELAYUP_PUBKEY "HgCDvW0MQ32HFguQ/jW5fVtQh74lBsXMsyfo0sRLH1Y="
+    CACHE STRING "relayup 清单 Ed25519 信任锚公钥（base64，32 字节）")
 if(XIAOTU_WITH_RELAYUP)
   if(XIAOTU_RELAYUP_DIR STREQUAL "" OR NOT EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "XIAOTU_WITH_RELAYUP=ON 时必须提供 -DXIAOTU_RELAYUP_DIR=<relayup 源码目录>")

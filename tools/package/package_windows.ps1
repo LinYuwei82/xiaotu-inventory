@@ -25,7 +25,9 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$Build = ""
+  [string]$Build = "",
+  # relayup 源码目录；默认取 XIAOTU_RELAYUP_DIR，再退回 D:\projects\relayup。
+  [string]$RelayupDir = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,13 +101,21 @@ Write-Host "提示：构建号必须大于线上 manifest.json 里 platforms.win
 
 $env:XIAOTU_BUILD = $Build
 
+# relayup 源码目录：Windows 包需要同时编进服务端并打包更新器/helper。
+if (-not $RelayupDir) { $RelayupDir = $env:XIAOTU_RELAYUP_DIR }
+if (-not $RelayupDir) { $RelayupDir = 'D:\projects\relayup' }
+if (-not (Test-Path -LiteralPath (Join-Path $RelayupDir 'CMakeLists.txt'))) {
+  Fail "找不到 relayup 源码：$RelayupDir（用 -RelayupDir 指定）"
+}
+
 Step "1/5 取 WebView2 SDK"
 & (Join-Path $root 'shell\win\fetch-webview2.ps1')
 
 Step "2/5 构建服务端与桌面壳（单次 configure）"
 # 单一入口：windows-app 预设同时产出 xiaotu-server.exe 与 xiaotu-shell.exe，
 # 两者共用同一次 configure 的构建号与编译选项，避免分别配置导致壳/服务端版本错位。
-Invoke-Native 'cmake' @('--preset', 'windows-app', '-DXIAOTU_RELEASE_BUILD=ON', "-DXIAOTU_BUILD=$Build")
+Invoke-Native 'cmake' @('--preset', 'windows-app', '-DXIAOTU_RELEASE_BUILD=ON',
+  "-DXIAOTU_BUILD=$Build", '-DXIAOTU_WITH_RELAYUP=ON', "-DXIAOTU_RELAYUP_DIR=$RelayupDir")
 Invoke-Native 'cmake' @('--build', '--preset', 'windows-app')
 
 $serverExe = Join-Path $root 'build\windows\server\xiaotu-server.exe'
@@ -113,6 +123,27 @@ if (-not (Test-Path -LiteralPath $serverExe)) { Fail "未找到服务端产物�
 
 $shellExe = Join-Path $root 'build\windows\shell\win\xiaotu-shell.exe'
 if (-not (Test-Path -LiteralPath $shellExe)) { Fail "未找到壳产物：$shellExe" }
+
+Step "2b/5 构建 relayup 更新器与 helper（随包分发，默认不启用）"
+if (-not $RelayupDir) { $RelayupDir = $env:XIAOTU_RELAYUP_DIR }
+if (-not $RelayupDir) { $RelayupDir = 'D:\projects\relayup' }
+if (-not (Test-Path -LiteralPath (Join-Path $RelayupDir 'CMakeLists.txt'))) {
+  Fail "找不到 relayup 源码：$RelayupDir（用 -RelayupDir 指定）"
+}
+$relayupBuild = Join-Path $RelayupDir 'build-xiaotu'
+Invoke-Native 'cmake' @('-S', $RelayupDir, '-B', $relayupBuild, '-G', 'Ninja',
+  '-DCMAKE_BUILD_TYPE=Release')
+Invoke-Native 'cmake' @('--build', $relayupBuild, '--target', 'relayup_app', 'relayup_helper',
+  '-j', '8')
+$relayupStage = Join-Path $root 'build\windows\relayup'
+New-Item -ItemType Directory -Force -Path $relayupStage | Out-Null
+foreach ($name in @('relayup_app.exe', 'relayup_helper.exe')) {
+  $found = Get-ChildItem -LiteralPath $relayupBuild -Recurse -Filter $name -File |
+    Select-Object -First 1
+  if (-not $found) { Fail "relayup 构建产物缺失：$name" }
+  Copy-Item -LiteralPath $found.FullName -Destination (Join-Path $relayupStage $name) -Force
+  Write-Host ("  ✓ {0} ({1:N0} 字节)" -f $name, $found.Length)
+}
 
 Step "3/5 产物自检"
 # 壳动态链接 OpenSSL 3，运行时必须在 exe 同目录找到 libcrypto-3-x64.dll 等；
@@ -139,7 +170,8 @@ Write-Host "  ✓ 壳内清单地址正确"
 Step "4/5 打绿色包"
 # 显式指定构建目录与刚构建的壳，避免 make-zip 回退到旧独立构建目录里的壳。
 & (Join-Path $root 'packaging\win\make-zip.ps1') `
-  -BuildDir (Join-Path $root 'build\windows') -ShellExe $shellExe
+  -BuildDir (Join-Path $root 'build\windows') -ShellExe $shellExe `
+  -RelayupDir $relayupStage
 
 $zip = Join-Path $root "dist\xiaotu-inventory-$version-win64.zip"
 if (-not (Test-Path -LiteralPath $zip)) { Fail "未找到绿色包：$zip" }
@@ -154,7 +186,8 @@ foreach ($candidate in @(
 if (-not $iscc) { Fail "未找到 ISCC.exe（Inno Setup 6），请先安装" }
 
 New-Item -ItemType Directory -Force (Join-Path $root 'dist') | Out-Null
-Invoke-Native $iscc @("/DAppVersion=$version", (Join-Path $root 'packaging\win\xiaotu-inventory.iss'))
+Invoke-Native $iscc @("/DAppVersion=$version", "/DRelayupDir=$relayupStage",
+  (Join-Path $root 'packaging\win\xiaotu-inventory.iss'))
 
 $setup = Join-Path $root "dist\xiaotu-inventory-$version-win64-setup.exe"
 if (-not (Test-Path -LiteralPath $setup)) { Fail "未找到安装包：$setup" }

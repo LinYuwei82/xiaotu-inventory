@@ -566,6 +566,18 @@ int main(int argc, char** argv) {
     DailyBackupScheduler backup_scheduler(db, data_dir, backup_dir);
     backup_scheduler.start();
 
+    // 更新引擎：默认旧路径。XIAOTU_UPDATE_ENGINE 仅用于联调/灰度临时覆盖，
+    // 正式切换仍以 config.toml 的 [update] engine 为准。
+    std::string update_engine = file_config.update_engine.value_or("legacy");
+    if (const char* engine_env = std::getenv("XIAOTU_UPDATE_ENGINE");
+        engine_env != nullptr && *engine_env != '\0') {
+      update_engine = engine_env;
+    }
+    if (update_engine != "legacy" && update_engine != "relayup") {
+      throw xiaotu::AppError("BAD_CONFIG",
+                             "update.engine / XIAOTU_UPDATE_ENGINE 只能是 legacy 或 relayup");
+    }
+
     const std::string token = xiaotu::random_hex(32);
     std::vector<std::string> launch_args;
     launch_args.reserve(static_cast<std::size_t>(argc));
@@ -583,6 +595,7 @@ int main(int argc, char** argv) {
         .backup_dir = backup_dir.string(),
         .backup_dir_custom =
             file_config.backup_dir.has_value() && !file_config.backup_dir->empty(),
+        .update_engine = update_engine,
         .update_manifest_file = file_config.update_manifest_file.value_or(""),
         .update_manifest_url = file_config.update_manifest_url.value_or(""),
         .update_channel = file_config.update_channel.value_or("stable"),

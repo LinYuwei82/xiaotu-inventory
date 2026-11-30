@@ -54,6 +54,12 @@
   #define OutputDir RepoRoot + "dist"
 #endif
 
+; relayup 更新器与 helper：随包分发到 {app}\relayup，默认更新引擎仍是 legacy。
+#ifndef RelayupDir
+  #define RelayupDir RepoRoot + "build\windows\relayup"
+#endif
+#define RelayupDirSlash AddBackslash(RelayupDir)
+
 #define AppName "小兔进销存"
 #define AppPublisher "小兔在线"
 #define AppCopyright "Copyright © 2026 小兔在线"
@@ -122,6 +128,12 @@ Source: "{#ShellDir}libcrypto-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion
 #if FileExists(ShellDir + "libssl-3-x64.dll")
 Source: "{#ShellDir}libssl-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion
 #endif
+#endif
+#if FileExists(RelayupDirSlash + "relayup_app.exe")
+Source: "{#RelayupDirSlash}relayup_app.exe"; DestDir: "{app}\relayup"; Flags: ignoreversion
+#endif
+#if FileExists(RelayupDirSlash + "relayup_helper.exe")
+Source: "{#RelayupDirSlash}relayup_helper.exe"; DestDir: "{app}\relayup"; Flags: ignoreversion
 #endif
 Source: "..\..\deploy\config.toml.example"; DestDir: "{app}"; Flags: ignoreversion; DestName: "config.toml.example"
 Source: "package-readme.md"; DestDir: "{app}"; Flags: ignoreversion; DestName: "README.md"

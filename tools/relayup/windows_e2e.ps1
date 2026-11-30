@@ -15,13 +15,19 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\relayup\windows_e2e.ps1 -Mode failure
 #>
 param(
-  [ValidateSet('success', 'failure')][string]$Mode = 'success',
+  [ValidateSet('success', 'failure', 'legacy')][string]$Mode = 'success',
+  [ValidateSet('legacy', 'relayup')][string]$Engine = 'relayup',
   [string]$Repo = 'D:\projects\xiaotu-inventory',
   [string]$RelayupDir = 'D:\projects\relayup',
   [string]$Root = 'D:\xiaotu-relayup',
   [int]$Port = 18080,
   [int]$BuildOld = 28,
   [int]$BuildNew = 29,
+  # legacy 模式：生产密钥签好的 v2 清单与公钥，由调用方提前放到本机。
+  [string]$LegacyManifest = '',
+  [string]$LegacyPub = '',
+  [string]$VerifierScript = 'D:\projects\xiaotu-inventory\tools\release\manifest_v2.py',
+  [string]$VerifierPython = 'C:\Users\Lin\AppData\Local\Programs\Python\Python311\python.exe',
   [switch]$SkipBuild,
   [switch]$KeepRunning
 )
@@ -91,32 +97,59 @@ if (-not $SkipBuild) {
   Copy-Item -Force $updater.FullName "$Root\tools\relayup_app.exe"
 }
 
-# Ed25519 清单密钥与签名产物。
-$sign = Join-Path $RelayupDir 'build\Release\relayup_sign.exe'
-if (-not (Test-Path $sign)) { throw "找不到 relayup_sign.exe：$sign" }
-if (-not (Test-Path "$Root\keys\e2e.secret")) {
-  & $sign keygen --out "$Root\keys\e2e" | Out-Null
-  Assert-Ok 'relayup_sign keygen'
-}
 $newExe = "$Root\builds\new-$BuildNew\xiaotu-server.exe"
 $oldExe = "$Root\builds\old-$BuildOld\xiaotu-server.exe"
 if (-not (Test-Path $newExe) -or -not (Test-Path $oldExe)) {
   throw '缺少 old/new 构建产物；去掉 -SkipBuild 或先完成构建'
 }
 Copy-Item -Force $oldExe "$Root\app\xiaotu-server.exe"
-Copy-Item -Force $newExe "$Root\feed\xiaotu-server.exe"
-$hash = (Get-FileHash -Algorithm SHA256 $newExe).Hash.ToLower()
-$size = (Get-Item $newExe).Length
-$manifest = [ordered]@{
-  version = '1.0.32'; build = $BuildNew; channel = 'stable'
-  signature_url = 'manifest.json.sig'
-  artifact = [ordered]@{ url = 'xiaotu-server.exe'; sha256 = $hash; size = $size; archive = $false }
+
+if ($Engine -eq 'relayup') {
+  # relayup 清单密钥与签名产物。
+  $sign = Join-Path $RelayupDir 'build\Release\relayup_sign.exe'
+  if (-not (Test-Path $sign)) { throw "找不到 relayup_sign.exe：$sign" }
+  if (-not (Test-Path "$Root\keys\e2e.secret")) {
+    & $sign keygen --out "$Root\keys\e2e" | Out-Null
+    Assert-Ok 'relayup_sign keygen'
+  }
+  Copy-Item -Force $newExe "$Root\feed\xiaotu-server.exe"
+  $hash = (Get-FileHash -Algorithm SHA256 $newExe).Hash.ToLower()
+  $size = (Get-Item $newExe).Length
+  $manifest = [ordered]@{
+    version = '1.0.34'; build = $BuildNew; channel = 'stable'
+    signature_url = 'manifest.json.sig'
+    artifact = [ordered]@{ url = 'xiaotu-server.exe'; sha256 = $hash; size = $size; archive = $false }
+  }
+  [IO.File]::WriteAllText("$Root\feed\manifest.json", ($manifest | ConvertTo-Json -Depth 6),
+                          (New-Object System.Text.UTF8Encoding($false)))
+  & $sign sign --key "$Root\keys\e2e.secret" --input "$Root\feed\manifest.json" `
+    --output "$Root\feed\manifest.json.sig" | Out-Null
+  Assert-Ok 'relayup_sign sign'
+} else {
+  # legacy：使用生产密钥签好的 v2 清单；包由服务端从清单 URL 下载。
+  if (-not $LegacyManifest -or -not (Test-Path $LegacyManifest)) {
+    throw "legacy 模式需要 -LegacyManifest 指向已签名的 v2 清单"
+  }
+  if (-not $LegacyPub -or -not (Test-Path $LegacyPub)) {
+    throw "legacy 模式需要 -LegacyPub 指向验签公钥"
+  }
+  Copy-Item -Force $LegacyManifest "$Root\feed\legacy-manifest.json"
+  Copy-Item -Force $LegacyPub "$Root\feed\pub.pem"
+  # TOML 字符串里反斜杠是转义符，路径统一换成 /。
+  $feedPath = "$Root\feed" -replace '\\', '/'
+  $verifierScriptToml = $VerifierScript -replace '\\', '/'
+  $verifierPythonToml = $VerifierPython -replace '\\', '/'
+  $config = @"
+[update]
+engine = "legacy"
+manifest_file = "$feedPath/legacy-manifest.json"
+public_key_file = "$feedPath/pub.pem"
+verifier_python = "$verifierPythonToml"
+verifier_script = "$verifierScriptToml"
+"@
+  [IO.File]::WriteAllText("$Root\data\config.toml", $config,
+                          (New-Object System.Text.UTF8Encoding($false)))
 }
-[IO.File]::WriteAllText("$Root\feed\manifest.json", ($manifest | ConvertTo-Json -Depth 6),
-                        (New-Object System.Text.UTF8Encoding($false)))
-& $sign sign --key "$Root\keys\e2e.secret" --input "$Root\feed\manifest.json" `
-  --output "$Root\feed\manifest.json.sig" | Out-Null
-Assert-Ok 'relayup_sign sign'
 
 # admin 首次设置会置 must_change_password；第二次设置才会清掉。
 $env:XIAOTU_PASSWORD = 'testpass'
@@ -134,20 +167,31 @@ Remove-Item -Force "$Root\data\update-timeline.jsonl", "$Root\data\update-intent
 Remove-Item -Recurse -Force "$Root\data\backups" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$Root\work" | Out-Null
 
-$env:XIAOTU_RELAYUP_FEED = "$Root\feed"
-$env:XIAOTU_RELAYUP_PUBLIC_KEY = [IO.File]::ReadAllText("$Root\keys\e2e.public").Trim()
-$env:XIAOTU_RELAYUP_UPDATER = "$Root\tools\relayup_app.exe"
-$env:XIAOTU_RELAYUP_INSTALL_ROOT = "$Root\app"
-$env:XIAOTU_RELAYUP_RELAUNCH_EXE = 'xiaotu-server.exe'
-$env:XIAOTU_RELAYUP_WORK = "$Root\work"
-$env:XIAOTU_RELAYUP_KEEP_BACKUPS = '3'
-$env:XIAOTU_RELAYUP_HEALTH_TIMEOUT_MS = '60000'
-$env:PYTHONIOENCODING = 'utf-8'
-if ($Mode -eq 'failure') {
-  $env:XIAOTU_RELAYUP_PROBE_FAIL = '1'
-} else {
-  Remove-Item Env:XIAOTU_RELAYUP_PROBE_FAIL -ErrorAction SilentlyContinue
+# 优先用安装包内随包分发的更新器，验证默认布局；没有时才退回 tools。
+$env:XIAOTU_UPDATE_ENGINE = $Engine
+if ($Engine -eq 'relayup') {
+  $updaterPath = "$Root\tools\relayup_app.exe"
+  if (-not (Test-Path $updaterPath) -and (Test-Path "$Root\app\relayup\relayup_app.exe")) {
+    $updaterPath = "$Root\app\relayup\relayup_app.exe"
+  }
+  $env:XIAOTU_RELAYUP_FEED = "$Root\feed"
+  $env:XIAOTU_RELAYUP_PUBLIC_KEY = [IO.File]::ReadAllText("$Root\keys\e2e.public").Trim()
+  $env:XIAOTU_RELAYUP_UPDATER = $updaterPath
+  $env:XIAOTU_RELAYUP_INSTALL_ROOT = "$Root\app"
+  $env:XIAOTU_RELAYUP_RELAUNCH_EXE = 'xiaotu-server.exe'
+  $env:XIAOTU_RELAYUP_WORK = "$Root\work"
+  $env:XIAOTU_RELAYUP_KEEP_BACKUPS = '3'
+  $env:XIAOTU_RELAYUP_HEALTH_TIMEOUT_MS = '60000'
+  if ($Mode -eq 'failure') {
+    $env:XIAOTU_RELAYUP_PROBE_FAIL = '1'
+  } else {
+    Remove-Item Env:XIAOTU_RELAYUP_PROBE_FAIL -ErrorAction SilentlyContinue
+  }
 }
+$env:XIAOTU_E2E_ROOT = $Root
+$env:XIAOTU_E2E_OLD_BUILD = "$BuildOld"
+$env:XIAOTU_E2E_NEW_BUILD = "$BuildNew"
+$env:PYTHONIOENCODING = 'utf-8'
 
 Write-Output ("START_AT=" + (Get-Date -Format o))
 $server = Start-Process -FilePath "$Root\app\xiaotu-server.exe" `

@@ -275,16 +275,22 @@ void HttpServer::register_update_routes() {
                     return;
                   }
 
-                  // relayup v2 路径：仅在链接了 relayup 且环境变量配置齐全时启用。
-                  // 未配置时完全保持 1.0.32 的下载/替换脚本行为。
+                  // 更新引擎默认 legacy；只有 config.toml 的 [update] engine=relayup
+                  // （或联调用的 XIAOTU_UPDATE_ENGINE=relayup）才走 relayup。
                   RelayupConfig relayup_config;
                   std::string relayup_config_error;
-                  const bool relayup_mode = relayup_load_config(
-                      std::filesystem::path(info_.data_dir), current_executable_path(),
-                      relayup_config, relayup_config_error);
-                  if (!relayup_config_error.empty()) {
-                    json_error(res, 400, "RELAYUP_CONFIG_INVALID", relayup_config_error);
-                    return;
+                  bool relayup_mode = false;
+                  if (info_.update_engine == "relayup") {
+                    relayup_mode = relayup_load_config(
+                        std::filesystem::path(info_.data_dir), current_executable_path(),
+                        relayup_config, relayup_config_error);
+                    if (!relayup_mode) {
+                      json_error(res, 503, "RELAYUP_UNAVAILABLE",
+                                 relayup_config_error.empty()
+                                     ? "已启用 relayup，但更新器或签名配置不完整"
+                                     : relayup_config_error);
+                      return;
+                    }
                   }
                   if (relayup_mode) {
                     // 新进程按原参数重启（含 --server/--listen/--port/--data），

@@ -174,6 +174,63 @@ SIGNING_KEY="${SIGNING_KEY:-$DEFAULT_KEY}"
 SIGNING_PUB="${SIGNING_KEY%.pem}.pub.pem"
 [ -f "$SIGNING_PUB" ] || { echo "公钥不存在：$SIGNING_PUB" >&2; exit 1; }
 
+# ---- relayup 清单：旧清单继续给旧更新器，新清单给 1.0.33 起随包分发的 relayup ----
+RELAYUP_ENABLE="${RELAYUP_ENABLE:-auto}"
+RELAYUP_ARTIFACT_LOCAL=""
+RELAYUP_MANIFEST_LOCAL=""
+RELAYUP_SIG_LOCAL=""
+RELAYUP_ARTIFACT_KEY=""
+RELAYUP_MANIFEST_KEY=""
+RELAYUP_SIG_KEY=""
+if [ "$RELAYUP_ENABLE" != "false" ] && [ "$NOTES_ONLY" != "true" ]; then
+  RELAYUP_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-server-${VERSION}-win64.exe"
+  RELAYUP_READY=0
+  if [ -n "${RELAYUP_ARTIFACT:-}" ]; then
+    cp -f "$RELAYUP_ARTIFACT" "$RELAYUP_ARTIFACT_LOCAL"
+    RELAYUP_READY=1
+  elif [ -f "$ZIP_PATH" ]; then
+    python3 - "$ZIP_PATH" "$RELAYUP_ARTIFACT_LOCAL" <<'PY_RELAYUP_EXTRACT'
+import sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(src) as zf:
+    names = [n for n in zf.namelist() if n.replace("\\", "/").endswith("/xiaotu-server.exe")]
+    if not names:
+        names = [n for n in zf.namelist() if n.replace("\\", "/") == "xiaotu-server.exe"]
+    if len(names) != 1:
+        raise SystemExit(f"绿色包内应恰好有一个 xiaotu-server.exe，实际 {names}")
+    with zf.open(names[0]) as fin, open(dst, "wb") as fout:
+        fout.write(fin.read())
+PY_RELAYUP_EXTRACT
+    RELAYUP_READY=1
+  elif [ -f "$REPO_ROOT/build/windows/server/xiaotu-server.exe" ]; then
+    cp -f "$REPO_ROOT/build/windows/server/xiaotu-server.exe" "$RELAYUP_ARTIFACT_LOCAL"
+    RELAYUP_READY=1
+  elif [ "$RELAYUP_ENABLE" = "true" ]; then
+    echo "启用 relayup 清单但找不到 xiaotu-server.exe：请提供 RELAYUP_ARTIFACT 或绿色包。" >&2
+    exit 1
+  else
+    echo "[relayup] 未提供绿色包 / RELAYUP_ARTIFACT，跳过新清单（RELAYUP_ENABLE=auto）"
+  fi
+  if [ "$RELAYUP_READY" = "1" ]; then
+    [ -f "$RELAYUP_ARTIFACT_LOCAL" ] || { echo "relayup 产物不存在：$RELAYUP_ARTIFACT_LOCAL" >&2; exit 1; }
+    RELAYUP_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-server-${VERSION}-win64.exe"
+    RELAYUP_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/relayup/manifest.json"
+    RELAYUP_SIG_KEY="$PRODUCT_DIR/updates/$CHANNEL/relayup/manifest.json.sig"
+    RELAYUP_MANIFEST_LOCAL="$DIST_DIR/relayup/manifest.json"
+    RELAYUP_SIG_LOCAL="$DIST_DIR/relayup/manifest.json.sig"
+    python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
+      --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
+      --artifact "$RELAYUP_ARTIFACT_LOCAL" \
+      --artifact-url "$CDN_DOMAIN/$RELAYUP_ARTIFACT_KEY" \
+      --signature-url "manifest.json.sig" \
+      --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
+      --out-dir "$DIST_DIR/relayup"
+    python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
+      --manifest "$RELAYUP_MANIFEST_LOCAL" --signature "$RELAYUP_SIG_LOCAL" \
+      --pub "$SIGNING_PUB" --artifact "$RELAYUP_ARTIFACT_LOCAL"
+  fi
+fi
+
 KEY_ID="${KEY_ID:-2026-11}"
 MIN_OS="${MIN_OS:-10.0}"
 RELEASE_NOTES_URL="${RELEASE_NOTES_URL:-}"
@@ -452,6 +509,15 @@ if [ "$OSS_SKIP" != "true" ]; then
   echo "===== ④ 上传 manifest.json → $MANIFEST_KEY"
   oss_upload "$MANIFEST_LOCAL" "$MANIFEST_KEY" \
     "no-cache, max-age=60" "application/json"
+  if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
+    echo "===== ④c 上传 relayup 清单 → $RELAYUP_MANIFEST_KEY"
+    oss_upload "$RELAYUP_ARTIFACT_LOCAL" "$RELAYUP_ARTIFACT_KEY" \
+      "public, max-age=31536000, immutable" "application/octet-stream"
+    oss_upload "$RELAYUP_MANIFEST_LOCAL" "$RELAYUP_MANIFEST_KEY" \
+      "no-cache, max-age=60" "application/json"
+    oss_upload "$RELAYUP_SIG_LOCAL" "$RELAYUP_SIG_KEY" \
+      "no-cache, max-age=60" "text/plain; charset=utf-8"
+  fi
   echo ""
   echo "===== ④b 线上门禁"
   python3 "$GUARD_PY" verify-live "${GUARD_ARGS[@]}"
@@ -460,6 +526,9 @@ else
   echo "===== ④ [dry-run] 将上传 $SETUP_KEY + $MANIFEST_KEY"
   [ -n "$ZIP_KEY" ] && echo "===== ④ [dry-run] 将上传 $ZIP_KEY"
   [ -n "$RELEASE_NOTES_FILE" ] && echo "===== ④ [dry-run] 将上传 $NOTES_KEY"
+  if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
+    echo "===== ④ [dry-run] 将上传 $RELAYUP_ARTIFACT_KEY + $RELAYUP_MANIFEST_KEY"
+  fi
 fi
 
 # ---- ⑤ purge CDN ----
@@ -496,10 +565,17 @@ echo "  sha256 / size：         $SETUP_SHA256 / $SETUP_SIZE 字节"
 [ -n "$ZIP_KEY" ] && echo "绿色包下载地址：          $ZIP_PUBLIC_URL
   sha256 / size：         $ZIP_SHA256 / $ZIP_SIZE 字节"
 echo "manifest.json：            $MANIFEST_PUBLIC"
+if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
+  echo "relayup 清单：              $CDN_DOMAIN/$RELAYUP_MANIFEST_KEY"
+  echo "  产物：                    $CDN_DOMAIN/$RELAYUP_ARTIFACT_KEY"
+fi
 echo ""
 echo "→ 立即验证："
 if [ "$OSS_SKIP" = "true" ]; then
   echo "  python3 tools/release/manifest_v2.py verify --manifest $MANIFEST_LOCAL --pub $SIGNING_PUB --artifact setup=$SETUP_PATH"
+  if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
+    echo "  python3 tools/release/relayup_manifest.py verify --manifest $RELAYUP_MANIFEST_LOCAL --signature $RELAYUP_SIG_LOCAL --pub $SIGNING_PUB --artifact $RELAYUP_ARTIFACT_LOCAL"
+  fi
 else
   echo "  curl -s $MANIFEST_PUBLIC | python3 -m json.tool | head -15"
   echo "  python3 tools/release/guard.py verify-live ${GUARD_ARGS[*]}"

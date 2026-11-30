@@ -30,6 +30,7 @@ param(
   [string]$OutDir = "",
   [string]$Name = "",
   [string]$ShellExe = "",
+  [string]$RelayupDir = "",
   [switch]$NoShell,
   [switch]$NoArchive
 )
@@ -125,6 +126,19 @@ if ($includeShell) {
   foreach ($dll in $runtimeDlls) {
     Copy-Item -LiteralPath $dll.FullName -Destination $stage
   }
+}
+
+# relayup 更新器与 helper：放在包的 relayup\ 子目录，默认更新引擎仍是 legacy。
+# 不放进安装根之外，是为了让绿色包解压即用；relayup 清单的产物只替换主程序文件。
+if (-not $RelayupDir) { $RelayupDir = Join-Path $BuildDir 'relayup' }
+foreach ($name in @('relayup_app.exe', 'relayup_helper.exe')) {
+  $source = Join-Path $RelayupDir $name
+  if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+    throw "缺少 relayup 组件：$source（先由 package_windows.ps1 构建 relayup_app / relayup_helper）"
+  }
+  $targetDir = Join-Path $stage 'relayup'
+  New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+  Copy-Item -LiteralPath $source -Destination $targetDir
 }
 
 $configExample = Join-Path $root 'deploy\config.toml.example'

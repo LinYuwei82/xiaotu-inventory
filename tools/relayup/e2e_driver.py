@@ -9,8 +9,10 @@ import urllib.parse
 
 HOST = "127.0.0.1"
 PORT = 18080
-ROOT = r"D:\xiaotu-relayup"
+ROOT = os.environ.get("XIAOTU_E2E_ROOT", r"D:\xiaotu-relayup")
 DATA = os.path.join(ROOT, "data")
+OLD_BUILD = int(os.environ.get("XIAOTU_E2E_OLD_BUILD", "28"))
+NEW_BUILD = int(os.environ.get("XIAOTU_E2E_NEW_BUILD", "29"))
 
 
 def request(method, path, body=None, headers=None, timeout=30):
@@ -167,6 +169,41 @@ def main():
     thread.start()
     time.sleep(1.0)
 
+    # legacy 模式先触发后台下载，等下载任务收敛后再安装；relayup 模式由安装接口内部拉取。
+    if mode == "legacy":
+        status, _, raw = request(
+            "POST", "/api/update/download", {},
+            auth_headers(cookie, csrf), timeout=30)
+        result["download_start_status"] = status
+        try:
+            result["download_start_response"] = json.loads(raw)
+        except Exception:
+            result["download_start_response"] = raw.decode("utf-8", "replace")
+        download_state = "unknown"
+        download_body = None
+        deadline = time.time() + 240
+        while time.time() < deadline:
+            s, _, r = request("GET", "/api/update/status",
+                              headers={"Cookie": cookie}, timeout=15)
+            if s == 200:
+                try:
+                    download_body = json.loads(r)
+                except Exception:
+                    download_body = None
+                if download_body:
+                    download_state = (download_body.get("download") or {}).get("state", "")
+                    if download_state and download_state != "running":
+                        break
+            time.sleep(0.5)
+        result["download_final_state"] = download_state
+        result["download_final"] = (download_body or {}).get("download")
+        if status != 200 or download_state != "done":
+            result["fatal"] = "legacy download did not finish"
+            result["timeline"] = read_timeline()
+            result["backups"] = list_dir(os.path.join(DATA, "backups"))
+            write_result(result)
+            return
+
     started = time.time()
     install_status, _, install_raw = request(
         "POST", "/api/update/install", {"confirm": True},
@@ -186,7 +223,7 @@ def main():
         write_result(result)
         return
 
-    want = 29 if mode == "success" else 28
+    want = OLD_BUILD if mode == "failure" else NEW_BUILD
     saw_down = False
     rollback_seen = False
     final_health = None
@@ -227,9 +264,11 @@ def main():
     result["backups"] = list_dir(os.path.join(DATA, "backups"))
     result["data_files"] = list_dir(DATA)
     result["app_exe_sha256"] = sha256(os.path.join(ROOT, "app", "xiaotu-server.exe"))
-    result["new_exe_sha256"] = sha256(os.path.join(ROOT, "builds", "new-29", "xiaotu-server.exe"))
-    result["old_exe_sha256"] = sha256(os.path.join(ROOT, "builds", "old-28", "xiaotu-server.exe"))
-    expected = result["new_exe_sha256"] if mode == "success" else result["old_exe_sha256"]
+    result["new_exe_sha256"] = sha256(os.path.join(
+        ROOT, "builds", f"new-{NEW_BUILD}", "xiaotu-server.exe"))
+    result["old_exe_sha256"] = sha256(os.path.join(
+        ROOT, "builds", f"old-{OLD_BUILD}", "xiaotu-server.exe"))
+    expected = result["old_exe_sha256"] if mode == "failure" else result["new_exe_sha256"]
     result["expected_exe_sha256"] = expected
     result["app_hash_matches_expected"] = result["app_exe_sha256"] == expected
     logs = os.path.join(DATA, "logs")

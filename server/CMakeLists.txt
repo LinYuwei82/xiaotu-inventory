@@ -81,6 +81,10 @@ if(XIAOTU_WITH_RELAYUP)
   set_target_properties(xiaotu_relayup_bridge PROPERTIES
     CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
   target_compile_definitions(xiaotu_relayup_bridge PUBLIC XIAOTU_WITH_RELAYUP=1)
+  if(XIAOTU_RELAYUP_PUBKEY)
+    target_compile_definitions(xiaotu_relayup_bridge PRIVATE
+      "XIAOTU_RELAYUP_PUBKEY_BASE64=\"${XIAOTU_RELAYUP_PUBKEY}\"")
+  endif()
   target_link_libraries(xiaotu_relayup_bridge PUBLIC relayup_core)
 endif()
 target_link_libraries(xiaotu_server PUBLIC xiaotu_relayup_bridge)
