@@ -4,7 +4,7 @@
 <li><strong>服务端更新只保留 relayup 一条路径</strong>：删除旧的就地替换脚本（原 <code>stage_update_package</code> / <code>schedule_update_replace</code> 及生成的 <code>apply-update.cmd</code> / <code>.sh</code>），<code>POST /api/update/install</code> 固定调用随包分发的 relayup。</li>
 <li>停服 drain、WAL checkpoint、更新前备份与更新意图标记均保留，仍是 relayup 依赖的交接契约；失败时由 relayup 回滚二进制，旧版本按意图标记用更新前备份恢复数据库。</li>
 <li><strong>移除就地回退开关</strong>：<code>[update] engine</code> 配置项、<code>XIAOTU_UPDATE_ENGINE</code> 环境变量与 <code>GET /api/update/status</code> 的 <code>engine</code> 字段已删除，不再保留“能写但没作用”的开关。</li>
-<li>如果 1.0.34 曾在 <code>&lt;数据目录&gt;/config.toml</code> 写过 <code>[update] engine = "legacy"</code>，<strong>升级前请删除该行</strong>；1.0.35 不再识别该配置项，保留会导致启动失败（<code>未知配置项：update.engine</code>）。</li>
+<li>如果 1.0.34 曾在 <code>&lt;数据目录&gt;/config.toml</code> 写过 <code>[update] engine = "legacy"</code>，1.0.35 <strong>会识别并忽略该键，同时在 <code>logs/app.log</code> 写一条告警</strong>，不会导致启动失败；建议升级后从配置中删除该行（后续版本将移除兼容）。</li>
 </ul>
 <blockquote>
 <p>本版起不再支持在应用内就地切回旧更新引擎。需要回到旧路径时，只能重装 1.0.34，步骤见下方「回退到 1.0.34」。</p>
@@ -52,10 +52,10 @@
 <h3>回退到 1.0.34</h3>
 <ol>
 <li>停止正在运行的 <code>xiaotu-server</code>（或退出小兔进销存应用），先复制一份数据目录备份。</li>
-<li>从以下任一位置获取 1.0.34 安装包：
-   - OSS：<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-win64-setup.exe</code>、<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-win64-portable.zip</code>、<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-macos-arm64.dmg</code>
-   - GitHub Release：<code>https://github.com/LinYuwei82/xiaotu-inventory/releases/tag/v1.0.34+30</code>
-   - Gitee Release：<code>https://gitee.com/lin-yuwei168/xiaotu-inventory/releases/tag/v1.0.34+30</code></li>
+<li>从以下任一位置获取 1.0.34 安装包：</li>
+<li>OSS：<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-win64-setup.exe</code>、<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-win64-portable.zip</code>、<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-macos-arm64.dmg</code></li>
+<li>GitHub Release：<code>https://github.com/LinYuwei82/xiaotu-inventory/releases/tag/v1.0.34+30</code></li>
+<li>Gitee Release：<code>https://gitee.com/lin-yuwei168/xiaotu-inventory/releases/tag/v1.0.34+30</code></li>
 <li>Windows：运行 <code>xiaotu-1.0.34-win64-setup.exe</code> 覆盖安装；绿色版则用 <code>xiaotu-1.0.34-win64-portable.zip</code> 覆盖程序文件。</li>
 <li>macOS：下载 <code>xiaotu-1.0.34-macos-arm64.dmg</code>，打开后把「小兔进销存」拖入「应用程序」覆盖安装。</li>
 <li>如数据目录下的 <code>config.toml</code> 仍有 <code>[update] engine</code> 行，1.0.34 可正常识别；确认启动后 <code>/api/health</code> 的 <code>version</code> 为 <code>1.0.34</code>、<code>build</code> 为 <code>30</code>。</li>
