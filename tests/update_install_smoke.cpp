@@ -191,7 +191,8 @@ int main(int argc, char** argv) {
   check(!script.empty(), "生成替换脚本");
 #if defined(_WIN32)
   check(contains(script, "move /y \"%EXE%\" \"%OLD%\""), "先备份旧程序再覆盖");
-  check(contains(script, "copy /y \"%NEW%\" \"%EXE%\""), "把新程序复制到原位置");
+  check(contains(script, "copy /y \"%NEW%\" \"%EXE%.new\""), "先复制到临时文件");
+  check(contains(script, "move /y \"%EXE%.new\" \"%EXE%\""), "临时文件原子替换原程序");
   check(contains(script, "move /y \"%OLD%\" \"%EXE%\""), "覆盖失败时回滚旧程序");
   check(contains(script, "\"%EXE%\""), "替换完成后重启");
   check(contains(script, "Get-Process -Id %PID%"), "等待旧进程退出后才替换");
@@ -200,6 +201,8 @@ int main(int argc, char** argv) {
 #else
   check(contains(script, "PID=4321"), "等待当前进程退出");
   check(contains(script, "mv -f \"$EXE\" \"$OLD\""), "先备份旧程序再覆盖");
+  check(contains(script, "cp -f \"$NEW\" \"$EXE.new\""), "先复制到临时文件");
+  check(contains(script, "mv -f \"$EXE.new\" \"$EXE\""), "临时文件原子替换原程序");
   check(contains(script, "mv -f \"$OLD\" \"$EXE\""), "覆盖失败时回滚旧程序");
   check(contains(script, "nohup \"$EXE\""), "替换完成后重启");
   check(contains(script, "--config"), "重启沿用原启动参数");
