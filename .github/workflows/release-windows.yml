@@ -107,6 +107,17 @@ jobs:
         shell: pwsh
         run: ./shell/win/fetch-webview2.ps1
 
+      # 壳与服务端共用一份 relayup 源码（壳单文件自更新、服务端替换）。
+      # 不拉取时 CMake 会把 XIAOTU_WITH_RELAYUP / XIAOTU_SHELL_WITH_RELAYUP 静默关掉，
+      # 壳编成 stub 回落 Inno/绿色包，且 make-zip.ps1 会因为缺 relayup\relayup_app.exe 失败。
+      - name: Checkout relayup（更新器源码）
+        uses: actions/checkout@v4
+        with:
+          repository: LinYuwei82/relayup
+          ref: v0.3.2
+          path: relayup
+          fetch-depth: 1
+
       - name: 读版本与构建号
         shell: bash
         run: |
@@ -137,6 +148,8 @@ jobs:
 
       # 单一入口：一次 configure 同时产出服务端与桌面壳，构建号/编译选项天然一致。
       - name: 构建服务端与桌面壳
+        env:
+          XIAOTU_RELAYUP_DIR: ${{ github.workspace }}/relayup
         run: |
           cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.BUILD }}
           cmake --build --preset windows-app

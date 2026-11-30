@@ -1,7 +1,7 @@
 # relayup 壳更新可行性评估（Windows 桌面壳）
 
-> 状态：P0 已提交；P1 绿色版整树更新已实现（预检 + 用户文件保护），archive 解压替换与整树
-> ready/回滚已在 H255 真机实测（2026-12-01）。
+> 状态：P0 已提交；P1 绿色版整树更新已实现（预检 + 用户文件保护），archive 解压替换、整树
+> ready/回滚、真实壳 GUI `installUpdate()` + https v2 清单下载均已在 H255 真机实测（2026-12-01）。
 > 范围：只评估把 Windows 桌面壳（`xiaotu-shell.exe`）的自动更新从 mote/Inno 换成 relayup 的可行性，并给出 P0 落地口径。服务端 relayup 链路（`xiaotu-server.exe`）不在改造范围内。
 
 ## 结论
@@ -135,13 +135,25 @@ relayup 的语义是“宿主决定更新 → 调 `apply_and_relaunch` → 宿�
     被拒绝的新树留在 `rejected/`，relayup 重启旧 exe（驱动日志第二次启动）。
   - 清理：H255 上的 `C:\xiaotu-tree-e2e`（源码、构建、feed、运行目录、进程）已全部删除；
     12600K 未参与本次验证。
-- 本次未覆盖（如实标注）：
-  1. H255 无 OpenSSL 开发库，未编 `xiaotu-shell.exe` 本体；新树里的“壳”是直接调用
-     relayup 健康协议的测试桩，因此“WebView2 页面加载成功后才 ready”的壳内门槛
-     仍只由代码保证，未在真机跑过（`shell/win/main.cpp` 的 `start_handoff_ready_watch`）。
-  2. 未走 GUI 的 `installUpdate()` 与 v2 壳清单真实下载链路，属于 Relayup 桥以上的入口。
-  3. 生产 https feed 未覆盖（本次用本机文件 feed，`HttpProvider` 分支未跑）。
-  4. 安装版 `file` 模式回归不在本次范围（P0 既有路径）。
+- H255 完整真壳链路（同日第二轮）：在 H255 装 OpenSSL 4.1 后，从 HEAD 编出真实
+  `xiaotu-shell.exe`（build 99/100，链接 relayup + WebView2），绿色版布局运行，并在注册表
+  伪造“本机装了正式版”的卸载键（`InstallLocation` 指向别处）。本机自签名证书导入
+  Root 后起 https 静态源，v2 壳清单同时含 `shell` 与 `shell-tree`。
+  - 实测：通过 WebView2 DevTools 协议调宿主对象 `updater_win.checkNow()` → 壳内引擎
+    下载 https v2 清单与树产物（`pending_path` 就绪）→ 调 `installUpdate()` → 壳退出、
+    relayup 完成整树替换 → 新壳启动、WebView2 导航完成后 `report_update_ready` →
+    journal `committed`、`health_passed=true`；安装根为新壳哈希，server 由新壳拉起。
+    自动化入口是壳新增的 `XIAOTU_SHELL_WEBVIEW2_ARGS`（仅诊断用，未设置时行为不变）。
+  - 同时验证两处缺陷修复：① 预置 2 个历史事务目录，更新后只剩 1 个（启动时按 mtime 收敛）；
+    ② 存在安装版卸载键但当前目录与 `InstallLocation` 不一致时，绿色版仍选 `shell-tree`
+    （journal `install_mode=tree`），不再误走单文件。
+  - 清理：`C:\xiaotu-e2e`、计划任务、自签名证书、伪造卸载键与残留进程均已清除；
+    12600K 未参与。
+- 仍未覆盖（如实标注）：
+  1. 生产域名 + 正式证书的 https 产物源（本次用本机自签名证书，已临时导入 Root）。
+  2. 安装版 `file` 模式真实 Inno 升级（本次实跑的是绿色版 `shell-tree`）。
+  3. 用真实 WebView2 壳制造 ready 失败/超时的回滚（回滚协议已由上一轮 relayup 健康协议覆盖）。
+  4. 多轮连续升级后的长期备份收敛（本轮只验证一轮；逻辑按 mtime 阈值收敛）。
 
 ## 验收矩阵
 

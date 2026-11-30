@@ -1,10 +1,12 @@
 #include "shell_relayup.h"
 #include "shell_tree_precheck.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <vector>
 
 #if defined(XIAOTU_SHELL_WITH_RELAYUP)
 #include "relayup/health.h"
@@ -40,6 +42,55 @@ int env_int(const char* name, int fallback) {
 std::filesystem::path path_from_utf8(const std::string& text) {
   return std::filesystem::path(
       std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
+// relayup 每次整树更新会在安装根旁建一个 .relayup-<product>-<update_id> 事务目录，
+// keep_backups>0 时提交后把旧树留在 old/ 里。relayup 只按单次事务决定删/留，
+// 不会清理历史事务目录，长时间多次升级就会累积多份整树副本（每份几十 MB）。
+// 这里在壳启动时收敛：只保留最近 keep 个完成的事务目录，其余整目录删除。
+// 更新进行中（apply.lock 存在）时，只清理 10 分钟前的历史事务目录，
+// 刚创建、正在换树的事务目录不会被误删。
+void prune_stale_tree_backups(const std::filesystem::path& install_root,
+                              const std::filesystem::path& work_root, int keep) {
+  std::error_code ec;
+  // 更新进行中（apply.lock 存在）时，事务目录可能正被更新器使用。
+  // 这时只清理“明显旧”的目录：正在换树的事务目录是刚创建的，不会被误删；
+  // 历史事务目录通常相隔数天，仍会被收敛掉。
+  const bool apply_in_progress = std::filesystem::exists(work_root / "apply.lock", ec);
+  const auto now = std::filesystem::file_time_type::clock::now();
+  constexpr auto kActiveWindow = std::chrono::minutes(10);
+  const auto parent = install_root.parent_path();
+  if (parent.empty()) return;
+  const std::wstring prefix = L".relayup-xiaotu-shell-";
+  std::vector<std::filesystem::directory_entry> stale;
+  for (std::filesystem::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
+    if (!it->is_directory(ec)) continue;
+    if (it->path().filename().wstring().rfind(prefix, 0) != 0) continue;
+    if (apply_in_progress) {
+      std::error_code te;
+      const auto mtime = it->last_write_time(te);
+      if (te || now - mtime < kActiveWindow) continue;
+    }
+    stale.push_back(*it);
+  }
+  if (ec || stale.empty()) return;
+  // 更新进行中时，正在使用的事务目录没有被计入 stale（隐含保留 1 份），
+  // 因此历史目录能保留的数量要相应减 1，否则旧目录会一直留下。
+  const int retain = apply_in_progress ? std::max(keep - 1, 0) : std::max(keep, 0);
+  if (stale.size() <= static_cast<std::size_t>(retain)) return;
+  std::sort(stale.begin(), stale.end(), [](const auto& a, const auto& b) {
+    std::error_code ea, eb;
+    const auto ta = a.last_write_time(ea);
+    const auto tb = b.last_write_time(eb);
+    if (ea || eb) return a.path().filename() < b.path().filename();
+    if (ta != tb) return ta > tb;
+    return a.path().filename() < b.path().filename();
+  });
+  const std::size_t retain_count = static_cast<std::size_t>(retain);
+  for (std::size_t i = retain_count; i < stale.size(); ++i) {
+    std::filesystem::remove_all(stale[i].path(), ec);
+    ec.clear();
+  }
 }
 
 }  // namespace
@@ -95,6 +146,7 @@ bool shell_relayup_configure(const std::filesystem::path& app_dir,
   config.work_root = work.empty() ? data_dir / "relayup-shell" : path_from_utf8(work);
   config.health_timeout_ms = env_int("XIAOTU_SHELL_RELAYUP_HEALTH_TIMEOUT_MS", 60000);
   config.keep_backups = env_int("XIAOTU_SHELL_RELAYUP_KEEP_BACKUPS", 1);
+  prune_stale_tree_backups(config.install_root, config.work_root, config.keep_backups);
   return true;
 }
 

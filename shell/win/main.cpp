@@ -32,8 +32,12 @@
 #include <thread>
 #include <vector>
 #include <functional>
+#include <iterator>
+
+#include <wrl.h>
 
 #include "WebView2.h"
+#include "WebView2EnvironmentOptions.h"
 #include "endpoint.h"
 #include "host_contract.h"
 #include "shell_log.h"
@@ -1345,8 +1349,18 @@ std::wstring webview_user_data_dir() {
 
 bool init_webview() {
   std::wstring user_data = webview_user_data_dir();
+  // 诊断/自动化用：允许通过环境变量追加 WebView2 浏览器参数（如 --remote-debugging-port），
+  // 默认不设置时行为与之前完全一致。
+  Microsoft::WRL::ComPtr<CoreWebView2EnvironmentOptions> options;
+  wchar_t extra_args[1024] = {};
+  const DWORD extra_len =
+      GetEnvironmentVariableW(L"XIAOTU_SHELL_WEBVIEW2_ARGS", extra_args, static_cast<DWORD>(std::size(extra_args)));
+  if (extra_len > 0 && extra_len < std::size(extra_args)) {
+    options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    options->put_AdditionalBrowserArguments(extra_args);
+  }
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      nullptr, user_data.c_str(), nullptr, new EnvironmentCompleted(&g_app));
+      nullptr, user_data.c_str(), options.Get(), new EnvironmentCompleted(&g_app));
   if (FAILED(hr)) {
     show_error(L"无法创建 WebView2 环境（HRESULT 0x" + hresult_hex(hr) +
                L"）。\n\n本机需要 WebView2 Runtime：\n"

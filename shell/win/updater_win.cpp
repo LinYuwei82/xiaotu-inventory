@@ -74,16 +74,49 @@ static std::wstring downloadDir() {
   return dir;
 }
 
+// 归一化目录：去尾部斜杠、解析相对路径；用于和卸载键里的 InstallLocation 比对。
+static std::wstring normalizedDirectory(const std::wstring& path) {
+  std::error_code ec;
+  std::filesystem::path normalized = std::filesystem::weakly_canonical(path, ec);
+  if (ec) normalized = std::filesystem::absolute(path, ec);
+  std::wstring text = normalized.wstring();
+  while (!text.empty() && (text.back() == L'\\' || text.back() == L'/')) text.pop_back();
+  return text;
+}
+
 // 安装版/绿色版判定：Inno 安装必写 HKCU\...\Uninstall\{AppId}_is1，
 // 绿色版没有卸载键。AppId 与 packaging/win/xiaotu-inventory.iss 同源。
+//
+// 只看“键存在”会在“装了正式版、又解压一份绿色包运行”时把绿色包误判成安装版：
+// 绿色版就会去换安装目录里的单文件，而不是整树更新。所以还要看当前 exe 目录：
+//   1) 安装目录里有 Inno 卸载器 unins000.exe → 安装版；
+//   2) 卸载键的 InstallLocation 与当前 exe 目录一致 → 安装版；否则按绿色版处理。
 static bool isInstalledEdition() {
+  const std::wstring dir = xiaotu::shell::exe_directory();
+  if (dir.empty()) return false;
+
+  const std::wstring uninstaller = dir + L"\\unins000.exe";
+  if (GetFileAttributesW(uninstaller.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+
   HKEY key = nullptr;
   const std::wstring sub =
       L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
       L"{6E2A9B4D-5C1F-4F3B-9D2E-7A8B1C3D5E6F}_is1";
-  const LONG rc = RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, KEY_READ, &key);
-  if (rc == ERROR_SUCCESS) RegCloseKey(key);
-  return rc == ERROR_SUCCESS;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) {
+    return false;
+  }
+  wchar_t location[MAX_PATH * 4] = {};
+  DWORD type = 0;
+  DWORD bytes = static_cast<DWORD>(sizeof(location));
+  const LONG rc = RegQueryValueExW(key, L"InstallLocation", nullptr, &type,
+                                   reinterpret_cast<LPBYTE>(location), &bytes);
+  RegCloseKey(key);
+  if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || location[0] == L'\0') {
+    // 旧安装包没有写 InstallLocation：无法区分时保守按安装版处理。
+    return true;
+  }
+  return _wcsicmp(normalizedDirectory(dir).c_str(),
+                  normalizedDirectory(location).c_str()) == 0;
 }
 
 // 读 UTF-8 文件到字符串；失败返回空串（调用方按「无结果」处理）。

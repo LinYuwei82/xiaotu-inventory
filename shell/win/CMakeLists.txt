@@ -123,6 +123,7 @@ else()
     "${_repo_root}/core/src/update.cpp"
     "${_repo_root}/core/src/update_engine.cpp"
     "${_repo_root}/core/src/update_signature.cpp"
+    "${_repo_root}/core/src/update_state.cpp"
     "${_repo_root}/core/src/log.cpp")
   target_include_directories(xiaotu_core_updater PUBLIC
     "${_core_include}"
