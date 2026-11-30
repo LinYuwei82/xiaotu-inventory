@@ -1,0 +1,173 @@
+name: Shell feed rollback
+
+# 壳更新清单/feed 的应急回退：只重写清单（可变对象），不动任何产物。
+# 用途：当某个壳版本存在阻断性缺陷（例如 relayup 在非 ASCII 安装路径下
+# spawn 失败）时，把 shell / shell-relayup / shell-relayup-tree 三条清单
+# 回退到指定的旧版本，阻止客户端继续被引导到问题版本。
+# 1.0.37+ 的客户端 build 更高，不会因回退被降级；1.0.36 客户端看到同版本
+# build 后不再提示更新。主清单（server 更新）不在此工作流范围内。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 回退到的版本（必须已有线上壳产物）
+        required: true
+        default: "1.0.36"
+      build:
+        description: 回退到的构建号
+        required: true
+        default: "33"
+      channel:
+        description: 发布通道
+        required: true
+        default: stable
+
+concurrency:
+  group: shell-feed-rollback-${{ inputs.channel }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: [self-hosted, windows-xiaotu]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载目标版本壳产物
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ inputs.version }}'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $files = @(
+            @{ url = "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64.exe"; out = "dist/xiaotu-shell-$v-win64.exe" },
+            @{ url = "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64-tree.zip"; out = "dist/xiaotu-shell-$v-win64-tree.zip" }
+          )
+          foreach ($f in $files) {
+            Write-Host "下载 $($f.url)"
+            Invoke-WebRequest -Uri $f.url -OutFile $f.out -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache' }
+            $item = Get-Item -LiteralPath $f.out
+            Write-Host ("  OK {0} bytes sha256={1}" -f $item.Length, (Get-FileHash $f.out -Algorithm SHA256).Hash)
+          }
+
+      - name: 重新生成并签名三条清单
+        shell: pwsh
+        env:
+          XIAOTU_UPDATE_SIGNING_KEY: ${{ secrets.XIAOTU_UPDATE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keyPath = Join-Path $env:RUNNER_TEMP 'update_signing.pem'
+          [IO.File]::WriteAllText($keyPath, $env:XIAOTU_UPDATE_SIGNING_KEY.Replace("`n", "`r`n"))
+          $v = '${{ inputs.version }}'; $b = '${{ inputs.build }}'; $ch = '${{ inputs.channel }}'
+          $notesUrl = "https://dl.xiaotu.online/xiaotu/release-notes-$v.html"
+          $notesArgs = @()
+          if ((Invoke-WebRequest -Uri $notesUrl -Method Head -UseBasicParsing).StatusCode -eq 200) {
+            $notesArgs = @('--notes-url', $notesUrl)
+          }
+
+          python tools/release/relayup_manifest.py generate `
+            --version $v --build $b --channel $ch `
+            --artifact "dist/xiaotu-shell-$v-win64.exe" `
+            --artifact-url "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64.exe" `
+            --key $keyPath --out-dir dist/shell-relayup
+          python tools/release/relayup_manifest.py generate `
+            --version $v --build $b --channel $ch `
+            --artifact "dist/xiaotu-shell-$v-win64-tree.zip" --archive `
+            --artifact-url "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64-tree.zip" `
+            --key $keyPath --out-dir dist/shell-relayup-tree
+          python tools/release/manifest_v2.py generate `
+            --product xiaotu --channel $ch --platform windows `
+            --version $v --build $b --min-os 10.0 --key-id 2026-11 `
+            --artifact "shell=dist/xiaotu-shell-$v-win64.exe" `
+            --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip" `
+            --key $keyPath --out dist/shell/manifest.json @notesArgs
+          python tools/release/manifest_v2.py verify `
+            --manifest dist/shell/manifest.json --key $keyPath `
+            --artifact "shell=dist/xiaotu-shell-$v-win64.exe" `
+            --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
+
+      - name: 上传清单（覆盖可变对象）
+        shell: pwsh
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_BUCKET: ${{ vars.OSS_BUCKET || 'xiaotu-update-sz' }}
+          OSS_REGION: ${{ vars.OSS_REGION || 'cn-shenzhen' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet oss2
+          $env:CHANNEL = '${{ inputs.channel }}'
+          $env:UPLOAD_SHELL_MANIFEST = 'dist/shell/manifest.json'
+          $env:UPLOAD_SHELL_RELAYUP_MANIFEST = 'dist/shell-relayup/manifest.json'
+          $env:UPLOAD_SHELL_RELAYUP_SIG = 'dist/shell-relayup/manifest.json.sig'
+          $env:UPLOAD_SHELL_TREE_RELAYUP_MANIFEST = 'dist/shell-relayup-tree/manifest.json'
+          $env:UPLOAD_SHELL_TREE_RELAYUP_SIG = 'dist/shell-relayup-tree/manifest.json.sig'
+          $py = @'
+          import os, oss2
+          ak, sk = os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"]
+          endpoint = f"https://oss-{os.environ.get('OSS_REGION', 'cn-shenzhen')}.aliyuncs.com"
+          bkt = oss2.Bucket(oss2.Auth(ak, sk), endpoint, os.environ.get('OSS_BUCKET', 'xiaotu-update-sz'))
+          ch = os.environ["CHANNEL"]
+          jobs = [
+              ("UPLOAD_SHELL_MANIFEST", f"xiaotu/updates/{ch}/shell/manifest.json",
+               "application/json", "no-cache, max-age=60"),
+              ("UPLOAD_SHELL_RELAYUP_MANIFEST", f"xiaotu/updates/{ch}/shell-relayup/manifest.json",
+               "application/json", "no-cache, max-age=60"),
+              ("UPLOAD_SHELL_RELAYUP_SIG", f"xiaotu/updates/{ch}/shell-relayup/manifest.json.sig",
+               "text/plain; charset=utf-8", "no-cache, max-age=60"),
+              ("UPLOAD_SHELL_TREE_RELAYUP_MANIFEST", f"xiaotu/updates/{ch}/shell-relayup-tree/manifest.json",
+               "application/json", "no-cache, max-age=60"),
+              ("UPLOAD_SHELL_TREE_RELAYUP_SIG", f"xiaotu/updates/{ch}/shell-relayup-tree/manifest.json.sig",
+               "text/plain; charset=utf-8", "no-cache, max-age=60"),
+          ]
+          for env_key, key, ct, cc in jobs:
+              with open(os.environ[env_key], "rb") as f:
+                  bkt.put_object(key, f, headers={"Cache-Control": cc, "Content-Type": ct})
+              print(f"  OK {key}")
+          '@
+          $py | Out-File "$env:RUNNER_TEMP\rollback_upload.py" -Encoding utf8
+          python "$env:RUNNER_TEMP\rollback_upload.py"
+
+      - name: 验证线上清单与签名
+        shell: pwsh
+        env:
+          XIAOTU_UPDATE_SIGNING_KEY: ${{ secrets.XIAOTU_UPDATE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ inputs.version }}'; $b = '${{ inputs.build }}'; $ch = '${{ inputs.channel }}'
+          $base = "https://dl.xiaotu.online/xiaotu/updates/$ch"
+          foreach ($name in @('shell', 'shell-relayup', 'shell-relayup-tree')) {
+            $url = "$base/$name/manifest.json"
+            $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache' }
+            $j = $resp.Content | ConvertFrom-Json
+            $gotV = if ($name -eq 'shell') { $j.platforms.windows.version } else { $j.version }
+            $gotB = if ($name -eq 'shell') { $j.platforms.windows.build } else { $j.build }
+            if ($gotV -ne $v -or [int]$gotB -ne [int]$b) {
+              throw "$name 回退失败：线上 version=$gotV build=$gotB，期望 $v/$b"
+            }
+            Write-Host "  OK $name version=$gotV build=$gotB"
+          }
+          $keyPath = Join-Path $env:RUNNER_TEMP 'update_signing.pem'
+          [IO.File]::WriteAllText($keyPath, $env:XIAOTU_UPDATE_SIGNING_KEY.Replace("`n", "`r`n"))
+          $py = @'
+          import base64, json, os, sys, urllib.request
+          sys.path.insert(0, "tools/release")
+          import manifest_v2
+          from pathlib import Path
+          seed = manifest_v2.load_seed(Path(sys.argv[1]))
+          pub = manifest_v2.ed25519_pubkey(seed)
+          for name in ("shell-relayup", "shell-relayup-tree"):
+              base = f"https://dl.xiaotu.online/xiaotu/updates/{sys.argv[2]}/{name}/manifest.json"
+              req = urllib.request.Request(base, headers={"Cache-Control": "no-cache"})
+              data = urllib.request.urlopen(req, timeout=30).read()
+              sig = base64.b64decode(urllib.request.urlopen(req.url + ".sig", timeout=30).read().strip())
+              if not manifest_v2.ed25519_verify(pub, data, sig):
+                  raise SystemExit(f"{name} 线上验签失败")
+              body = json.loads(data)
+              print(f"  OK {name} 验签通过 version={body.get('version')} build={body.get('build')}")
+          '@
+          $py | Out-File "$env:RUNNER_TEMP\rollback_verify.py" -Encoding utf8
+          python "$env:RUNNER_TEMP\rollback_verify.py" $keyPath $ch
