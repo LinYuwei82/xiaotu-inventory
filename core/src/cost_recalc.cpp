@@ -58,8 +58,15 @@ CostRecalcResult CostRecalcService::recalculate(std::int64_t item_id,
   std::map<std::int64_t, LineAmounts> line_amounts;
   std::map<std::int64_t, std::pair<std::string, std::string>> item_names;
   std::map<std::int64_t, std::string> warehouse_names;
+  bool cost_basis_net = false;
 
   db_.read([&](Conn& conn) {
+    {
+      Stmt stmt(conn, "SELECT value FROM app_setting WHERE key = 'cost_basis';");
+      if (stmt.step()) {
+        cost_basis_net = stmt.text(0) == "NET";
+      }
+    }
     {
       Stmt stmt(conn, "SELECT id, code, name FROM item;");
       while (stmt.step()) {
@@ -85,7 +92,7 @@ CostRecalcResult CostRecalcService::recalculate(std::int64_t item_id,
     {
       const std::string sql =
           "SELECT l.warehouse_id, l.item_id, l.qty, l.amount_cents, l.biz_type,"
-          " l.doc_line_id, COALESCE(d.price_cents, 0)"
+          " l.doc_line_id, COALESCE(d.price_cents, 0), COALESCE(d.net_cents, 0)"
           " FROM stock_ledger l LEFT JOIN doc_line d ON d.id = l.doc_line_id"
           " WHERE 1 = 1" +
           where_clause(item_id, warehouse_id, "l.") + " ORDER BY l.id;";
@@ -99,6 +106,7 @@ CostRecalcResult CostRecalcService::recalculate(std::int64_t item_id,
         const std::string biz_type = stmt.text(4);
         const std::int64_t line_id = stmt.i64(5);
         const std::int64_t price = stmt.i64(6);
+        const std::int64_t net_cents = stmt.i64(7);
 
         BalanceState& state = replay[std::make_pair(wh, item)];
         LineAmounts& line = line_amounts[line_id];
@@ -112,7 +120,8 @@ CostRecalcResult CostRecalcService::recalculate(std::int64_t item_id,
             line.regular = amount;
             line.has_regular = true;
           } else if (biz_type == "PUR_IN") {
-            amount = mul_qty_price(qty, price);
+            // 与 document.cpp 的 cost_hook 一致：NET 口径按行净额入账。
+            amount = cost_basis_net ? net_cents : mul_qty_price(qty, price);
             line.regular = amount;
             line.has_regular = true;
           } else if (biz_type == "SAL_RET") {
@@ -137,7 +146,8 @@ CostRecalcResult CostRecalcService::recalculate(std::int64_t item_id,
           } else if (ends_with(biz_type, "REVERSE")) {
             amount = line.has_regular ? -line.regular : stored_amount;
           } else if (biz_type == "PUR_RET") {
-            amount = mul_qty_price(qty, price);
+            // 采购退货同样走 amount_by_unit_price：NET 口径取净额的反向金额。
+            amount = cost_basis_net ? -net_cents : mul_qty_price(qty, price);
             line.regular = amount;
             line.has_regular = true;
           } else {
