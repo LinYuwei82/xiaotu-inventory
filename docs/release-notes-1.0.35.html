@@ -1,0 +1,77 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}h1{border-bottom:2px solid #eee;padding-bottom:8px}h2{margin-top:1.5em;color:#111}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}th{background:#f6f8fa}code{background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:.9em}pre{background:#f6f8fa;padding:12px 16px;border-radius:6px;overflow-x:auto}pre code{background:none;padding:0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:0 16px;color:#666}</style></head><body><h2>小兔进销存 1.0.35</h2>
+<h3>本次更新</h3>
+<ul>
+<li><strong>服务端更新只保留 relayup 一条路径</strong>：删除旧的就地替换脚本（原 <code>stage_update_package</code> / <code>schedule_update_replace</code> 及生成的 <code>apply-update.cmd</code> / <code>.sh</code>），<code>POST /api/update/install</code> 固定调用随包分发的 relayup。</li>
+<li>停服 drain、WAL checkpoint、更新前备份与更新意图标记均保留，仍是 relayup 依赖的交接契约；失败时由 relayup 回滚二进制，旧版本按意图标记用更新前备份恢复数据库。</li>
+<li><strong>移除就地回退开关</strong>：<code>[update] engine</code> 配置项、<code>XIAOTU_UPDATE_ENGINE</code> 环境变量与 <code>GET /api/update/status</code> 的 <code>engine</code> 字段已删除，不再保留“能写但没作用”的开关。</li>
+<li>如果 1.0.34 曾在 <code>&lt;数据目录&gt;/config.toml</code> 写过 <code>[update] engine = "legacy"</code>，<strong>升级前请删除该行</strong>；1.0.35 不再识别该配置项，保留会导致启动失败（<code>未知配置项：update.engine</code>）。</li>
+</ul>
+<blockquote>
+<p>本版起不再支持在应用内就地切回旧更新引擎。需要回到旧路径时，只能重装 1.0.34，步骤见下方「回退到 1.0.34」。</p>
+</blockquote>
+<h3>构建与分发</h3>
+<ul>
+<li>Windows 与 macOS 同步更新到 1.0.35，构建号 <code>31</code>。</li>
+<li>macOS 安装包使用 Developer ID 签名并完成公证。</li>
+<li>Windows 安装包与绿色包仍为<strong>未签名分发</strong>。首次运行安装包或绿色包时，SmartScreen 可能提示「已保护你的电脑」；这是没有购买 Windows 代码签名证书导致的预期提示，<strong>不是病毒或更新器故障</strong>。选择「更多信息 → 仍要运行」即可。</li>
+<li>更新清单继续强制校验 Ed25519 签名；<code>WinVerifyTrust</code> 只记录签名状态，不阻断更新。</li>
+<li>1.0.35 未改动数据库 schema（仍为 v40），1.0.35 与 1.0.34 可共用同一数据目录。</li>
+</ul>
+<h3>下载</h3>
+<table>
+<thead>
+<tr>
+<th>平台</th>
+<th>文件</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.35-win64-setup.exe</code></td>
+<td>Inno Setup 安装包</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.35-win64-portable.zip</code></td>
+<td>绿色版</td>
+</tr>
+<tr>
+<td>macOS</td>
+<td><code>xiaotu-1.0.35-macos-arm64.dmg</code></td>
+<td>Apple Silicon，已签名并公证</td>
+</tr>
+</tbody>
+</table>
+<h3>校验</h3>
+<pre><code class="language-bash"># SHA256 见线上清单 platforms.macos.artifacts.dmg.sha256
+# 以及 platforms.windows.artifacts.setup.sha256 / portable.sha256
+# https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json
+</code></pre>
+<h3>回退到 1.0.34</h3>
+<ol>
+<li>停止正在运行的 <code>xiaotu-server</code>（或退出小兔进销存应用），先复制一份数据目录备份。</li>
+<li>从以下任一位置获取 1.0.34 安装包：
+   - OSS：<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-win64-setup.exe</code>、<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-win64-portable.zip</code>、<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.34-macos-arm64.dmg</code>
+   - GitHub Release：<code>https://github.com/LinYuwei82/xiaotu-inventory/releases/tag/v1.0.34+30</code>
+   - Gitee Release：<code>https://gitee.com/lin-yuwei168/xiaotu-inventory/releases/tag/v1.0.34+30</code></li>
+<li>Windows：运行 <code>xiaotu-1.0.34-win64-setup.exe</code> 覆盖安装；绿色版则用 <code>xiaotu-1.0.34-win64-portable.zip</code> 覆盖程序文件。</li>
+<li>macOS：下载 <code>xiaotu-1.0.34-macos-arm64.dmg</code>，打开后把「小兔进销存」拖入「应用程序」覆盖安装。</li>
+<li>如数据目录下的 <code>config.toml</code> 仍有 <code>[update] engine</code> 行，1.0.34 可正常识别；确认启动后 <code>/api/health</code> 的 <code>version</code> 为 <code>1.0.34</code>、<code>build</code> 为 <code>30</code>。</li>
+<li>1.0.35 已完成过更新时，若需回到更新前数据，可使用 <code>&lt;数据目录&gt;/backups/</code> 下的 <code>pre-update-30-to-31</code> 备份；普通手动回退不需要恢复数据库。</li>
+</ol>
+<blockquote>
+<p>回退只针对需要旧更新引擎的现场。若只是日常升级失败，relayup 会自动回滚二进制并恢复数据库，不需要手工重装。</p>
+</blockquote>
+<h3>升级说明</h3>
+<ul>
+<li>1.0.26 及更新的 Windows 用户，可在应用内「检查更新」→「安装更新」完成升级；升级前请先备份。</li>
+<li>macOS 用户可在应用内「检查更新」获取 1.0.35；也可直接下载上方 dmg 覆盖安装。</li>
+<li>如果更新入口报 <code>RELAYUP_UNAVAILABLE</code>，说明安装包缺少 relayup 组件或签名配置不完整；请重新下载完整安装包，或按上方步骤回退到 1.0.34。</li>
+</ul>
+<h3>系统要求</h3>
+<ul>
+<li>macOS 13 及以上（Apple Silicon）</li>
+<li>Windows 10/11 64 位；桌面窗口需要 WebView2 Runtime（安装包可自动安装）</li>
+</ul></body></html>

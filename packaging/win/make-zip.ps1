@@ -128,7 +128,7 @@ if ($includeShell) {
   }
 }
 
-# relayup 更新器与 helper：放在包的 relayup\ 子目录，默认更新引擎仍是 legacy。
+# relayup 更新器与 helper：放在包的 relayup\ 子目录，1.0.35 起服务端更新固定使用它。
 # 不放进安装根之外，是为了让绿色包解压即用；relayup 清单的产物只替换主程序文件。
 if (-not $RelayupDir) { $RelayupDir = Join-Path $BuildDir 'relayup' }
 foreach ($name in @('relayup_app.exe', 'relayup_helper.exe')) {

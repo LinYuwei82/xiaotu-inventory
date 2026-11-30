@@ -566,19 +566,7 @@ int main(int argc, char** argv) {
     DailyBackupScheduler backup_scheduler(db, data_dir, backup_dir);
     backup_scheduler.start();
 
-    // 更新引擎：1.0.34 起默认 relayup。现场需要退回旧路径时，在
-    // <数据目录>/config.toml 写 [update] engine = "legacy" 并重启即可；
-    // XIAOTU_UPDATE_ENGINE 只用于联调/临时覆盖，优先级高于配置文件。
-    std::string update_engine = file_config.update_engine.value_or("relayup");
-    if (const char* engine_env = std::getenv("XIAOTU_UPDATE_ENGINE");
-        engine_env != nullptr && *engine_env != '\0') {
-      update_engine = engine_env;
-    }
-    if (update_engine != "legacy" && update_engine != "relayup") {
-      throw xiaotu::AppError("BAD_CONFIG",
-                             "update.engine / XIAOTU_UPDATE_ENGINE 只能是 legacy 或 relayup");
-    }
-
+    // 更新固定走 relayup：公开配置不再提供引擎切换开关。
     const std::string token = xiaotu::random_hex(32);
     std::vector<std::string> launch_args;
     launch_args.reserve(static_cast<std::size_t>(argc));
@@ -596,7 +584,6 @@ int main(int argc, char** argv) {
         .backup_dir = backup_dir.string(),
         .backup_dir_custom =
             file_config.backup_dir.has_value() && !file_config.backup_dir->empty(),
-        .update_engine = update_engine,
         .update_manifest_file = file_config.update_manifest_file.value_or(""),
         .update_manifest_url = file_config.update_manifest_url.value_or(""),
         .update_channel = file_config.update_channel.value_or("stable"),

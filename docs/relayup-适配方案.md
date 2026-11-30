@@ -1,6 +1,6 @@
 # xiaotu 服务侧 relayup 适配方案
 
-> 状态：已实现并通过 macOS 构建与 32 项 ctest；Windows 已用真实 relayup v2 跑通成功链路（见第 7 节），失败回滚链路与可照抄剧本见 `docs/relayup-Windows实跑剧本.md`。目标是在不改变已发布 1.0.32 更新路径的前提下，补齐优雅停服、DB checkpoint、更新前备份和真实业务健康探针。1.0.34 起 `[update] engine` 已默认 `relayup`，1.0.32 路径保留为 `legacy` 回退。
+> 状态：已实现并通过 macOS 构建与 32 项 ctest；Windows 已用真实 relayup v2 跑通成功与失败回滚链路（见 `docs/relayup-Windows实跑剧本.md`）。目标是在不改变已发布 1.0.32 更新路径的前提下，补齐优雅停服、DB checkpoint、更新前备份和真实业务健康探针。1.0.34 起 `relayup` 成为默认更新路径；1.0.35 起旧引擎与就地回退开关全部删除，更新固定走 relayup。
 
 ## 0. 已确认决策
 
@@ -80,11 +80,11 @@ relayup v2 的约束（`/Users/lin/Projects/relayup/docs/v2-protocol.md`、`incl
 - **数据边界**：更新开始后到探针失败之间的新写入会随备份恢复丢失；这是跨 schema 回滚的必要代价，需在 UI 明确提示。若目标版本不改 schema，可选择只回滚二进制、不恢复 DB，由标记中的 `schema_changed` 决定。
 - 现有 `DATABASE_TOO_NEW` 保护保留：即使恢复流程异常，旧版本也不会打开更高版本库继续写。
 
-## 6. 与 1.0.32 更新路径的隔离
+## 6. 与旧更新路径的隔离（1.0.34，1.0.35 已收口）
 
-- 新增 `server/src/relayup_bridge.cpp`（C++23 独立静态库）与 `server/src/update_intent.cpp`（C++20），不改现有替换脚本。
-- 1.0.34 起 `[update] engine` 默认 `relayup`；Windows 构建默认链接 relayup，并自动查找仓库同级 `../relayup`（也可用 `-DXIAOTU_RELAYUP_DIR` 指定），不再要求显式 `XIAOTU_WITH_RELAYUP=ON`。
-- 现场退回旧路径：在 `<数据目录>/config.toml` 写 `[update] engine = "legacy"` 并重启；临时联调可用 `XIAOTU_UPDATE_ENGINE=legacy`。`/api/update/status` 会返回当前生效的 `engine`。
+- 新增 `server/src/relayup_bridge.cpp`（C++23 独立静态库）与 `server/src/update_intent.cpp`（C++20）；1.0.34 曾保留旧替换脚本作为 `legacy` 回退。
+- Windows 构建默认链接 relayup，并自动查找仓库同级 `../relayup`（也可用 `-DXIAOTU_RELAYUP_DIR` 指定），不再要求显式 `XIAOTU_WITH_RELAYUP=ON`。
+- 1.0.35 起旧替换脚本、`[update] engine` 与 `XIAOTU_UPDATE_ENGINE` 已删除，`/api/update/status` 不再返回 `engine`；更新固定走 relayup，回退只能重装 1.0.34。
 - 不新增公网停机接口；停服由安装请求内部触发。
 - 探针写事务使用 `app_setting` 的临时键并 `ROLLBACK`，不新增表、不升级 schema；因此 1.0.32 与测试 build 29 的 schema 都是 v40。
 - Windows 平台签名：`require_platform_signature/notarization/signing_identity` 默认 false（P0 降级模式）；xiaotu 自己调用 `WinVerifyTrust` 并把 `state`/HRESULT 写入 `update-intent.json` 与日志，只记录不拒绝。严格模式开关为 `XIAOTU_RELAYUP_STRICT_SIGNATURE=1`。

@@ -152,12 +152,6 @@ def main():
     result = {"mode": mode, "code": code, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     cookie, csrf = login()
     result["before"] = health()
-    status, _, raw = request("GET", "/api/update/status", headers={"Cookie": cookie})
-    if status == 200:
-        try:
-            result["engine"] = json.loads(raw).get("engine")
-        except Exception:
-            result["engine"] = None
     status, raw = create_item(cookie, csrf, code, "更新前业务数据")
     result["create_item_status"] = status
     result["created_item"] = find_item(cookie, code)
@@ -174,41 +168,6 @@ def main():
     thread = threading.Thread(target=run_slow, daemon=True)
     thread.start()
     time.sleep(1.0)
-
-    # legacy 模式先触发后台下载，等下载任务收敛后再安装；relayup 模式由安装接口内部拉取。
-    if mode == "legacy":
-        status, _, raw = request(
-            "POST", "/api/update/download", {},
-            auth_headers(cookie, csrf), timeout=30)
-        result["download_start_status"] = status
-        try:
-            result["download_start_response"] = json.loads(raw)
-        except Exception:
-            result["download_start_response"] = raw.decode("utf-8", "replace")
-        download_state = "unknown"
-        download_body = None
-        deadline = time.time() + 240
-        while time.time() < deadline:
-            s, _, r = request("GET", "/api/update/status",
-                              headers={"Cookie": cookie}, timeout=15)
-            if s == 200:
-                try:
-                    download_body = json.loads(r)
-                except Exception:
-                    download_body = None
-                if download_body:
-                    download_state = (download_body.get("download") or {}).get("state", "")
-                    if download_state and download_state != "running":
-                        break
-            time.sleep(0.5)
-        result["download_final_state"] = download_state
-        result["download_final"] = (download_body or {}).get("download")
-        if status != 200 or download_state != "done":
-            result["fatal"] = "legacy download did not finish"
-            result["timeline"] = read_timeline()
-            result["backups"] = list_dir(os.path.join(DATA, "backups"))
-            write_result(result)
-            return
 
     started = time.time()
     install_status, _, install_raw = request(

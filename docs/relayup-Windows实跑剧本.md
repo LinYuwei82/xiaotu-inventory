@@ -41,13 +41,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\relayup\windows_e2e.ps
 
 默认行为：
 
-1. 编译 old（build 28）与 new（build 29）两份 `xiaotu-server.exe`，都链接 relayup。
+1. 编译 old（build 30）与 new（build 31）两份 `xiaotu-server.exe`，都链接 relayup。
 2. 构建 v2 `relayup_app.exe` 并复制到 `tools`。
 3. 生成/复用 Ed25519 密钥，写 `feed\manifest.json`、`manifest.json.sig`。
 4. 连续执行两次 `--set-password admin`（第二次才清掉 `must_change_password`）。
-5. 清空上次的 timeline/intent/backups/work，启动 old 并等待 `/api/health` 返回 build 28。
+5. 清空上次的 timeline/intent/backups/work，启动 old 并等待 `/api/health` 返回 build 30。
 6. 调用 `e2e_driver.py`：登录、造商品、起一个约 7 秒的慢上传、同时触发 `POST /api/update/install`。
-7. 等待新进程（成功 build 29）或回滚后的 old（失败 build 28），把结果写入 `D:\xiaotu-relayup\logs\driver-<mode>.json`。
+7. 等待新进程（成功 build 31）或回滚后的 old（失败 build 30），把结果写入 `D:\xiaotu-relayup\logs\driver-<mode>.json`。
 8. 默认结束时停掉测试服务；加 `-KeepRunning` 可保留现场。
 
 ## 3. 成功链路核对
@@ -240,11 +240,11 @@ git checkout v0.3.1   # 以实际 tag 为准
 | --- | --- | --- | --- |
 | relayup 成功 | 不写 `engine`、不设环境变量，走代码默认 | 通过 | `engine=relayup`；install 200；drain 6878ms；WAL 82432→0；backup `1ebdadb1…`；build 30→31；`probe_passed`/`ready_ack`/`committed`；intent 已清；两条业务数据都在 |
 | relayup 失败回滚 | 同上，`XIAOTU_RELAYUP_PROBE_FAIL=1` | 通过 | install 200；drain 6904ms；WAL 90672→0；build 30→31→30；`probe_failed`→`rollback_restored`；丢弃库 `rollback-20261130-191932.db`；intent 已清；两条业务数据都在 |
-| legacy 回退 | `config.toml` 写 `[update] engine = "legacy"`，不设环境变量 | 通过 | `engine=legacy`；install 200；build 30→31；替换 312ms；慢上传完成后才退出；`app_hash_matches_expected=true`；两条业务数据都在 |
+
+> 1.0.34 当时还跑过一条 `legacy` 回退链路（`[update] engine = "legacy"`）；该路径与配置在 1.0.35 已删除，历史记录不再作为可用能力。
 
 说明：
 
 - relayup 成功链路的驱动 `install_elapsed_ms=7124`、`restart_elapsed_ms=8547`；失败链路分别为 7052ms、8525ms。drain 的 6.9s 来自 8 秒慢上传先跑了 1 秒，收敛条件是 `inflight==0`，不是 30 秒上限。
-- legacy 链路的驱动 `install_elapsed_ms=312` 只覆盖“准备替换”，`restart_elapsed_ms=7142` 才包含旧进程退出、替换和重启；它没有更新前备份与探针回滚，这是旧路径的既有行为，回退只作为退路，不作为新默认。
-- 本次实跑发现并修复了 legacy 验签兼容问题：服务端按旧参数 `--file <下载文件>` 调用，`manifest_v2.py` 原先只认 `--artifact role=path`，导致 1.0.33 及更早的 legacy 更新在“下载并校验”阶段报 `UPDATE_SIGNATURE_INVALID`。现已让 `verify` 同时接受 `--file`（按哈希/大小命中清单任一产物），并加入 selftest。
+- 1.0.34 实跑发现并修复了旧 `legacy` 验签兼容问题（`manifest_v2.py` 接受 `--file`）；1.0.35 删除旧替换脚本后该入口仅保留给历史客户端，不影响 relayup 主路径。
 - Windows 产物仍未签名；`platform_signature=unsigned`、`winverifytrust=-2146762496` 只记录不拒绝，与既定策略一致。

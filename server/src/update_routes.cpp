@@ -147,8 +147,6 @@ void HttpServer::register_update_routes() {
                  // 后台策略只读展示：由 config.toml 的 [update] 段决定，运行中不提供切换。
                  body["auto_check"] = info_.update_auto_check;
                  body["prefetch"] = info_.update_prefetch;
-                 // 现场排障用：显示当前实际生效的更新引擎（relayup / legacy）。
-                 body["engine"] = info_.update_engine;
                  body["current"] = {{"version", info_.version},
                                     {"build", current_build_number()},
                                     {"schema_version", services_.db.schema_version()},
@@ -277,30 +275,22 @@ void HttpServer::register_update_routes() {
                     return;
                   }
 
-                  // 1.0.34 起默认 relayup；现场可在 config.toml 写
-                  // [update] engine = "legacy" 退回旧替换脚本，无需重装。
+                  // 服务端更新固定走 relayup。停服、WAL checkpoint 与更新前备份
+                  // 是 relayup 依赖的交接契约，必须先于 apply_and_relaunch 完成。
                   RelayupConfig relayup_config;
                   std::string relayup_config_error;
-                  bool relayup_mode = false;
-                  if (info_.update_engine == "relayup") {
-                    relayup_mode = relayup_load_config(
-                        std::filesystem::path(info_.data_dir), current_executable_path(),
-                        relayup_config, relayup_config_error);
-                    if (!relayup_mode) {
-                      std::string message =
-                          relayup_config_error.empty()
-                              ? "已启用 relayup，但更新器或签名配置不完整"
-                              : relayup_config_error;
-                      message +=
-                          "；如需临时退回旧路径，请在 config.toml 设置 "
-                          "[update] engine = \"legacy\" 后重启";
-                      json_error(res, 503, "RELAYUP_UNAVAILABLE", message);
-                      return;
-                    }
+                  if (!relayup_load_config(std::filesystem::path(info_.data_dir),
+                                           current_executable_path(), relayup_config,
+                                           relayup_config_error)) {
+                    const std::string message =
+                        relayup_config_error.empty()
+                            ? "更新器或签名配置不完整"
+                            : relayup_config_error;
+                    json_error(res, 503, "RELAYUP_UNAVAILABLE", message);
+                    return;
                   }
-                  if (relayup_mode) {
-                    // 新进程按原参数重启（含 --server/--listen/--port/--data），
-                    // 与 1.0.32 替换脚本使用同一份 launch_args。
+                  {
+                    // 新进程按原参数重启（含 --server/--listen/--port/--data）。
                     if (info_.launch_args.size() > 1) {
                       relayup_config.relaunch_args.assign(info_.launch_args.begin() + 1,
                                                           info_.launch_args.end());
@@ -497,84 +487,6 @@ void HttpServer::register_update_routes() {
                       });
                     }
                     return;
-                  }
-
-                  const UpdateSettings settings = update_settings();
-                  const UpdateCheckResult result = check_for_update(
-                      settings, self_update_query(), static_cast<std::int64_t>(std::time(nullptr)));
-                  if (!result.manifest_ok) {
-                    json_error(res, result.configured ? 503 : 400, result.error_code,
-                               result.error_message);
-                    return;
-                  }
-                  if (!result.decision.update_available) {
-                    json_error(res, 409, "NO_UPDATE_AVAILABLE", "当前已是最新版本");
-                    return;
-                  }
-                  const std::filesystem::path package =
-                      update_package_path(update_download_dir(), result.manifest);
-                  // 解包/复验后准备替换：真正的替换由脚本在本进程退出后完成，
-                  // 避免覆盖正在运行的二进制；失败时不改动当前程序。
-                  const std::filesystem::path staging =
-                      update_download_dir() /
-                      ("staging-" + result.manifest.version + "-" +
-                       std::to_string(result.manifest.build));
-                  const std::filesystem::path executable = current_executable_path();
-                  const UpdatePackageResult staged = stage_update_package(
-                      settings, result.manifest_path, package, staging, executable);
-                  if (!staged.ok) {
-                    int status = 500;
-                    if (staged.error_code == "UPDATE_PACKAGE_MISSING" ||
-                        staged.error_code == "UPDATE_PACKAGE_PAYLOAD_MISSING" ||
-                        staged.error_code == "UPDATE_PACKAGE_UNSUPPORTED" ||
-                        staged.error_code == "UPDATE_EXTRACT_FAILED" ||
-                        staged.error_code == "UPDATE_SIGNATURE_INVALID") {
-                      status = 409;
-                    } else if (staged.error_code == "UPDATE_UNVERIFIED" ||
-                               staged.error_code == "UPDATE_VERIFY_UNAVAILABLE") {
-                      status = 503;
-                    }
-                    json_error(res, status, staged.error_code, staged.error_message);
-                    return;
-                  }
-                  UpdateApplyOptions options;
-                  options.executable = executable;
-                  if (info_.launch_args.size() > 1) {
-                    options.args.assign(info_.launch_args.begin() + 1, info_.launch_args.end());
-                  }
-                  std::error_code cwd_error;
-                  options.working_dir = std::filesystem::current_path(cwd_error);
-                  if (cwd_error) {
-                    options.working_dir = executable.parent_path();
-                  }
-                  options.log_file = staging / "update-apply.log";
-                  const UpdatePackageResult scheduled =
-                      schedule_update_replace(staged.path, options, staging);
-                  if (!scheduled.ok) {
-                    json_error(res, 500, scheduled.error_code, scheduled.error_message);
-                    return;
-                  }
-                  try {
-                    services_.db.write([&](Conn& conn) {
-                      audit_write(conn, "update_install", "system", 0, result.manifest.version,
-                                  "自动替换: " + package.filename().string());
-                    });
-                  } catch (const std::exception& error) {
-                    log_warn(std::string("更新安装审计写入失败: ") + error.what());
-                  }
-                  json_ok(res, nlohmann::json{{"ok", true},
-                                              {"mode", scheduled.mode},
-                                              {"restarting", true},
-                                              {"file", package.filename().string()},
-                                              {"message", scheduled.error_message}});
-                  // 先让响应写出，再停止监听：主循环退出后替换脚本接管。
-                  // 置维护态，避免退出前的几百毫秒里再接受新的写请求。
-                  maintenance_ = true;
-                  if (!shutdown_started_.exchange(true)) {
-                    shutdown_thread_ = std::thread([this] {
-                      std::this_thread::sleep_for(std::chrono::milliseconds(800));
-                      server_->stop();
-                    });
                   }
                 }));
 }

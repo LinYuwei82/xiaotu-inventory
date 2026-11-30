@@ -228,14 +228,6 @@ void assign(ConfigValues& values, const std::string& section, const std::string&
     values.update_rollout_percent = static_cast<int>(value);
     return;
   }
-  if (section == "update" && key == "engine") {
-    const std::string value = parse_string(raw, path, line_no);
-    if (value != "legacy" && value != "relayup") {
-      fail(path, line_no, "update.engine 只能是 legacy 或 relayup");
-    }
-    values.update_engine = value;
-    return;
-  }
   if (section == "update" && key == "public_key_file") {
     values.update_public_key_file = parse_string(raw, path, line_no);
     return;

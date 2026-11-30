@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -221,10 +222,13 @@ class TestPublishWindows(unittest.TestCase):
 
     def test_build_must_be_numeric(self):
         """BUILD 可省略（自动 gen_build）；显式传入时必须纯数字，1 位也合法（tag 序号）。"""
-        setup, _ = self._make_fake_artifacts()
+        build = self._live_macos_build()
+        setup, zipp = self._make_fake_artifacts(build)
         self.r.run(self.script, env_override={
-            "BUILD": self._live_macos_build(),
+            "BUILD": build,
             "SETUP_PATH": str(setup),
+            "ZIP_PATH": str(zipp),
+            "RELAYUP_ENABLE": "false",
             "OSS_SKIP": "true",
         }, expect_code=0)
         self.r.run(self.script, env_override={"BUILD": "20261119xx"},
@@ -234,10 +238,13 @@ class TestPublishWindows(unittest.TestCase):
 
     def test_build_allows_valid_numeric(self):
         """BUILD 合法纯数字时通过校验（后续校验 setup.exe 文件名）。"""
-        setup, _ = self._make_fake_artifacts()
+        build = self._live_macos_build()
+        setup, zipp = self._make_fake_artifacts(build)
         self.r.run(self.script, env_override={
-            "BUILD": self._live_macos_build(),
+            "BUILD": build,
             "SETUP_PATH": str(setup),
+            "ZIP_PATH": str(zipp),
+            "RELAYUP_ENABLE": "false",
             "OSS_SKIP": "true",
         }, expect_code=0)
 
@@ -293,12 +300,17 @@ class TestPublishWindows(unittest.TestCase):
 
     # ---- helpers ----
 
-    def _make_fake_artifacts(self) -> tuple[Path, Path]:
+    def _make_fake_artifacts(self, build: str) -> tuple[Path, Path]:
         out = Path(tempfile.mkdtemp())
         setup = out / f"xiaotu-inventory-{VERSION}-win64-setup.exe"
         zipp = out / f"xiaotu-inventory-{VERSION}-win64.zip"
         setup.write_bytes(b"MZ-fake")
-        zipp.write_bytes(b"PK\x03\x04")
+        # guard 会扫描绿色包内的壳 EXE：必须含清单地址与 XIAOTU_BUILD=<build>，
+        # 不能拿 dist/ 里的真实包当夹具，否则测试会随本机残留产物漂移。
+        with zipfile.ZipFile(zipp, "w") as archive:
+            archive.writestr(
+                "xiaotu/xiaotu-shell.exe",
+                f"XIAOTU_BUILD={build}\n{self.MANIFEST_URL}\n")
         return setup, zipp
 
 
