@@ -326,14 +326,15 @@ int main(int argc, char** argv) {
       xiaotu::log_warn(data_dir_warning);
     }
 
-    // 单实例锁：同一数据目录只允许一个实例写库。--backup 允许运行中执行，
-    // --set-password 是停机维护命令，两者不参与锁；--restore 必须在停服时执行，
-    // 因此照常抢锁，抢不到就提示已有实例在运行。
+    // 单实例锁：同一数据目录只允许一个实例写库。--backup/--backup-daily 允许
+    // 运行中执行（只读快照），不参与锁；--set-password 会迁移并写库，必须抢锁，
+    // 避免旧实例运行期间并发改 schema 或写口令。--restore 必须在停服时执行，
+    // 照常抢锁，抢不到就提示已有实例在运行。
     const bool maintenance_only = options.backup || options.backup_daily ||
-                                  !options.set_password_user.empty() || options.partner_preview;
+                                  options.partner_preview;
     // --restore 必须在停服时执行，抢不到锁属于失败；--backup/--backup-daily 可与
-    // 运行中的实例并存（VACUUM INTO 是只读快照），--set-password/--partner-preview
-    // 是停机维护命令，它们不参与锁，也不存在「抢锁失败」。
+    // 运行中的实例并存（VACUUM INTO 是只读快照），--partner-preview 是只读预览，
+    // 它们不参与锁，也不存在「抢锁失败」。
     const bool exclusive_action = !options.restore_from.empty();
     xiaotu::InstanceLock instance_lock;
     if (!maintenance_only && !instance_lock.acquire(data_dir)) {
