@@ -142,6 +142,11 @@ HttpServer::HttpServer(Services& services, ServerInfo info, std::string bootstra
         if (res.status != 200 || !is_export_request(req)) {
           return;
         }
+        // 只记录已登录用户的导出；未登录的 /api/health 或静态资源即使带
+        // format=csv 也不会产生审计写入。
+        if (current_context().user.empty()) {
+          return;
+        }
         try {
           const std::string detail = query_text(req);
           services_.db.write([&](Conn& conn) {
