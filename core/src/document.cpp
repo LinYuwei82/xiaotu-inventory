@@ -275,8 +275,13 @@ void DocumentEngine::update_draft(std::int64_t doc_id, const DocInput& input) {
     }
     ensure_doc_version(doc_id, header.version, input.version, "update_draft");
 
-    const ValidatedDoc validated = validate_document(conn, input, *definition, false, false);
-    DocumentRepository::update_draft_header(conn, doc_id, input, validated,
+    // 成本调整单的表头仓库由明细行决定（与 save_draft 共用同一规则），
+    // 前端表头传 0 时不能直接写库，否则违反 warehouse 外键。
+    DocInput effective = input;
+    effective.warehouse_id = header_warehouse_id(*definition, input);
+
+    const ValidatedDoc validated = validate_document(conn, effective, *definition, false, false);
+    DocumentRepository::update_draft_header(conn, doc_id, effective, validated,
                                             definition->partner_kind);
     DocumentRepository::delete_doc_lines(conn, doc_id);
     std::vector<DocLineInput> lines = input.lines;
