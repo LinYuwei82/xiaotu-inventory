@@ -11,7 +11,8 @@
 </blockquote>
 <h3>构建与分发</h3>
 <ul>
-<li>Windows 与 macOS 同步更新到 1.0.35，构建号 <code>31</code>。</li>
+<li>Windows 与 macOS 同步更新到 1.0.35，构建号 <code>32</code>。</li>
+<li>构建号 <code>31</code>（tag <code>v1.0.35+31</code>，指向 <code>919ba65</code>）为未发布候选：未创建 Release、未上传更新清单；最终发布构建为 <code>32</code>（tag <code>v1.0.35+32</code>，指向 <code>4c9b636</code>），<code>v1.0.35+31</code> 标签已删除。</li>
 <li>macOS 安装包使用 Developer ID 签名并完成公证。</li>
 <li>Windows 安装包与绿色包仍为<strong>未签名分发</strong>。首次运行安装包或绿色包时，SmartScreen 可能提示「已保护你的电脑」；这是没有购买 Windows 代码签名证书导致的预期提示，<strong>不是病毒或更新器故障</strong>。选择「更多信息 → 仍要运行」即可。</li>
 <li>更新清单继续强制校验 Ed25519 签名；<code>WinVerifyTrust</code> 只记录签名状态，不阻断更新。</li>
@@ -59,7 +60,7 @@
 <li>Windows：运行 <code>xiaotu-1.0.34-win64-setup.exe</code> 覆盖安装；绿色版则用 <code>xiaotu-1.0.34-win64-portable.zip</code> 覆盖程序文件。</li>
 <li>macOS：下载 <code>xiaotu-1.0.34-macos-arm64.dmg</code>，打开后把「小兔进销存」拖入「应用程序」覆盖安装。</li>
 <li>如数据目录下的 <code>config.toml</code> 仍有 <code>[update] engine</code> 行，1.0.34 可正常识别；确认启动后 <code>/api/health</code> 的 <code>version</code> 为 <code>1.0.34</code>、<code>build</code> 为 <code>30</code>。</li>
-<li>1.0.35 已完成过更新时，若需回到更新前数据，可使用 <code>&lt;数据目录&gt;/backups/</code> 下的 <code>pre-update-30-to-31</code> 备份；普通手动回退不需要恢复数据库。</li>
+<li>1.0.35 已完成过更新时，若需回到更新前数据，可使用 <code>&lt;数据目录&gt;/backups/</code> 下的 <code>pre-update-30-to-32</code> 备份；普通手动回退不需要恢复数据库。</li>
 </ol>
 <blockquote>
 <p>回退只针对需要旧更新引擎的现场。若只是日常升级失败，relayup 会自动回滚二进制并恢复数据库，不需要手工重装。</p>
