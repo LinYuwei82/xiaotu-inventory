@@ -122,3 +122,13 @@ relayup v2 的约束（`/Users/lin/Projects/relayup/docs/v2-protocol.md`、`incl
 - relayup 0.3.1 的“签名降级开关”未发布；当前用 0.3.1 之前的 v2 源码重编 updater，xiaotu 侧自行记录 `WinVerifyTrust`，不依赖该开关。0.3.1 发布后按其 tag 重编 `relayup_app.exe` 再跑一遍剧本即可。
 - Windows 代码签名证书不采购（已确认）；安装/发布说明需补 SmartScreen 提示；内网自签+GPO 只作为受管客户端可选缓解。
 - 真实 relayup helper 提权安装未测，因为 P0 不走 helper；若未来改为 `Program Files` 安装，需要单独验证 helper 身份与提权。
+
+## 9. 已知限制
+
+**增量清单里的中文目标路径（relayup ≤ v0.3.7）**
+
+- 现象：清单 `deltas[].files[].path` / `deletes[]` 含中文时，Windows 上 `install_delta_file` 用 `payload / file.path` 直接由 UTF-8 `std::string` 构造 `path`，按 ANSI（CP936）解释，staging 里出现乱码文件（例如 `中文目录/说明.txt` 变成 `涓枃鐩綍/璇存槑.txt`），最终树哈希不匹配 `HashMismatch`。v0.3.3 与 v0.3.7 行为一致。
+- 证据：2026-12-01 在 12600K 上用同一用例对照，v0.3.3 与 v0.3.7 均复现；同时确认树哈希本身已对齐——v0.3.7 对含中文名的目标树算出 `bfd7ce08…`，与 UTF-8 发布侧一致，v0.3.3 算出 `0f082839…`（GBK 字节）。
+- 当前影响：xiaotu 安装树没有中文文件名，且 Windows 更新未启用增量（走整包 archive / setup），所以现网不受影响。
+- 约束：在 relayup 修复（`install_delta_file` / `apply_delta_deletes` 改用 `path_from_utf8`）前，不要给增量清单引入中文目标路径；发布工具生成 delta 时保持 `path`/`deletes` 全 ASCII。
+
