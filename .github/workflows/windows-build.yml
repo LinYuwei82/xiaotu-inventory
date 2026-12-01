@@ -143,7 +143,13 @@ jobs:
       # 单一入口：windows-app 同时产出服务端与桌面壳，共用同一次 configure 的
       # 构建号/编译选项；不再单独配置 shell/win，避免壳与服务端版本错位。
       - name: Configure
-        run: cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.XIAOTU_BUILD }} -DXIAOTU_REQUIRE_WEB_TESTS=ON
+        shell: bash
+        run: |
+          # 主作业只做快速回归，不构建 relayup；集成构建由下面的 windows-relayup 作业覆盖。
+          # 发布态默认 required，这里显式声明 off：既不静默关闭，也不会把主作业判红。
+          echo "::notice::主作业按 XIAOTU_RELAYUP_POLICY=off 构建，更新能力由 relayup 集成作业验证"
+          cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.XIAOTU_BUILD }} \
+            -DXIAOTU_RELAYUP_POLICY=off -DXIAOTU_REQUIRE_WEB_TESTS=ON
 
       - name: Build
         run: cmake --build --preset windows-app

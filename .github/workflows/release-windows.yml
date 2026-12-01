@@ -205,7 +205,9 @@ jobs:
         env:
           XIAOTU_RELAYUP_DIR: ${{ github.workspace }}/relayup
         run: |
-          cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.BUILD }} -DXIAOTU_REQUIRE_WEB_TESTS=ON
+          # 显式传 -D 而不是只靠环境变量：自托管 runner 复用工作区时 CMakeCache 里
+          # 可能残留旧的 relayup 路径，-D 每次覆盖，配合 required 策略保证不会静默缺失。
+          cmake --preset windows-app -DXIAOTU_RELEASE_BUILD=ON -DXIAOTU_BUILD=${{ env.BUILD }} -DXIAOTU_RELAYUP_POLICY=required -DXIAOTU_RELAYUP_DIR="${{ github.workspace }}/relayup" -DXIAOTU_REQUIRE_WEB_TESTS=ON
           cmake --build --preset windows-app
           # relayup 以 EXCLUDE_FROM_ALL 引入，默认只构建壳依赖的 relayup_app。
           # 打包还要 relayup_helper.exe，这里显式补一次（与 package_windows.ps1 一致）。
