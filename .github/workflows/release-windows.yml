@@ -19,7 +19,7 @@ name: Windows 发布
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["xiaotu-v*"]
   workflow_dispatch:
     inputs:
       build:
