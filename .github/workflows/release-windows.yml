@@ -598,5 +598,10 @@ jobs:
             dist/*.exe
             dist/*.zip
             dist/manifest.json
+            dist/shell/manifest.json
+            dist/shell-relayup/manifest.json
+            dist/shell-relayup/manifest.json.sig
+            dist/shell-relayup-tree/manifest.json
+            dist/shell-relayup-tree/manifest.json.sig
           if-no-files-found: warn
           retention-days: 14
