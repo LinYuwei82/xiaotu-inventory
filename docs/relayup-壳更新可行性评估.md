@@ -1,5 +1,7 @@
 # relayup 壳更新可行性评估（Windows 桌面壳）
 
+> **历史说明（2026-12-01）**：本文第 1 节「壳目前是 mote 模式」描述的是 1.0.24–1.0.35 的基线。1.0.36 起已按本方案落地：安装版 `file` 模式只替换壳 exe，绿色版 `archive` 模式整树替换；1.0.38 起 relayup 0.3.3 修复非 ASCII 安装路径并加壳侧看门狗。落地后的现网口径见 [release-notes-1.0.38.md](release-notes-1.0.38.md) 与 [relayup-1.0.38-发版清单.md](relayup-1.0.38-发版清单.md)。
+
 > 状态：P0 已提交；P1 绿色版整树更新已实现（预检 + 用户文件保护），archive 解压替换、整树
 > ready/回滚、真实壳 GUI `installUpdate()` + https v2 清单下载均已在 H255 真机实测（2026-12-01）。
 > 范围：只评估把 Windows 桌面壳（`xiaotu-shell.exe`）的自动更新从 mote/Inno 换成 relayup 的可行性，并给出 P0 落地口径。服务端 relayup 链路（`xiaotu-server.exe`）不在改造范围内。
@@ -16,7 +18,7 @@ P0 采用：**独立 `xiaotu-shell` relayup 源 + `file` 模式只换壳 exe + �
 
 ## 现状（代码事实）
 
-- 壳目前是 mote 模式：安装版 `CreateProcess setup.exe /VERYSILENT /CLOSEAPPLICATIONS /RELAUNCH=1`，替换与重启交给 Inno；绿色版 `explorer /select` 打开更新包目录，用户手动覆盖（`shell/win/updater_win.cpp` 的 `IInstaller::install`）。
+- 壳当时是 mote 模式（1.0.24–1.0.35）：安装版 `CreateProcess setup.exe /VERYSILENT /CLOSEAPPLICATIONS /RELAUNCH=1`，替换与重启交给 Inno；绿色版 `explorer /select` 打开更新包目录，用户手动覆盖（`shell/win/updater_win.cpp` 的 `IInstaller::install`）。
 - 安装版/绿色版由 HKCU 卸载键 `{AppId}_is1` 判定，壳按形态选择 setup 或 portable artifact（`shell/win/updater_win.cpp`）。
 - 壳拉起同目录 `xiaotu-server.exe`，并把它挂在 Job Object 上；`WM_CLOSE` 会带走 server 进程树（`shell/win/main.cpp`）。
 - 服务端是“v2 清单做判定 + relayup feed 做安装”的两段式，relayup 只替换 `xiaotu-server.exe`，并在启动后做业务探针与 `report_update_ready`（`server/src/relayup_bridge.cpp`、`docs/relayup-适配方案.md`）。

@@ -24,13 +24,13 @@
 ```powershell
 # 最简：在仓库内直接跑，-Repo 默认按脚本位置定位仓库根（tools\win 的上两级）
 .\tools\win\verify.ps1 `
-  -Installer C:\Users\me\Downloads\xiaotu-1.0.28-win64-setup.exe `
+  -Installer C:\Users\me\Downloads\xiaotu-1.0.38-win64-setup.exe `
   -DataDir C:\Users\me\AppData\Local\com.simem.xiaotu `
-  -ExpectedVersion 1.0.28
+  -ExpectedVersion 1.0.38
 
 # 脚本被拷到仓库外时，用 -Repo 显式指定
 .\tools\win\verify.ps1 -Repo C:\src\xiaotu-inventory `
-  -Installer C:\Users\me\Downloads\xiaotu-1.0.28-win64-setup.exe -ExpectedVersion 1.0.28
+  -Installer C:\Users\me\Downloads\xiaotu-1.0.38-win64-setup.exe -ExpectedVersion 1.0.38
 ```
 
 常用参数：
@@ -133,7 +133,7 @@ C7560 指「指定初始化器（designated initializer）顺序与结构体成�
 ```powershell
 ssh pc@192.168.2.200
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\xiaotu-inventory\tools\win\verify.ps1 `
-  -Installer C:\dev\xiaotu-inventory\dist\xiaotu-inventory-1.0.28-win64-setup.exe -ExpectedVersion 1.0.28 -Yes
+  -Installer C:\dev\xiaotu-inventory\dist\xiaotu-inventory-1.0.38-win64-setup.exe -ExpectedVersion 1.0.38 -Yes
 ```
 
 `-Repo` 会按脚本位置自动解析；只有脚本被拷到仓库外才需要显式传。

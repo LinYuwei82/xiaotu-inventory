@@ -115,17 +115,19 @@ $env:XIAOTU_SHELL_STARTUP_TIMEOUT = '60'; .\xiaotu-shell.exe
 
 `updater_win.cpp` / `updater_win.h` 是 `core/update_engine` 的平台端口（端口划分与状态机见 `core/update_engine.h`）：状态机、清单判定与进度聚合都在引擎侧，壳只提供 WinHTTP / BCrypt / ShellExecute 与旧文件迁移，**零新增第三方依赖**。版本比较（`version` 优先、同版本比 `build`）、通道/灰度/强制更新判定只在 `core/update` 纯函数里实现；`updater_win.cpp` 只做平台 IO 与引擎状态/返回码映射，不重复判定，避免两端语义漂移。
 
+**当前默认路径（1.0.36 起）**：壳更新由随包 `relayup` 接管，`updater_win` 保留为回落。安装版走 `file` 模式，只替换 `xiaotu-shell.exe`，安装目录其它文件与数据目录不变；绿色版走 `archive` 模式，整树替换程序目录。新壳完成 WebView2 页面导航后才 `report_update_ready`，失败由 relayup 回滚；1.0.38 起 relayup 0.3.3 修复非 ASCII 安装路径并增加壳侧看门狗。`updater_win` 在 relayup 未编译、未随包或清单只提供 setup/portable 时继续工作。
+
 | 环节 | 实现 |
 | --- | --- |
 | 拉清单 | WinHTTP GET `manifest.json`（Schema v2 统一清单，只取 `platforms.windows`） |
 | 验签 | 引擎调 `xiaotu::verify_manifest_signature`（OpenSSL Ed25519，trust anchor 编译期注入） |
 | 判定 | 引擎复用 `core/update` 纯函数：先比 `version`、同版本再比 `build`；通道匹配、灰度分桶、`mandatory` |
 | 校验包 | BCrypt 计算 SHA256，与清单逐字节比对；安装前引擎强制重校验 |
-| 安装 | `ShellExecute` 跑 Inno Setup `/VERYSILENT /RESTARTAPPLICATIONS`，自动关壳、覆盖、启新壳 |
+| 安装（回落路径） | `ShellExecute` 跑 Inno Setup `/VERYSILENT /RESTARTAPPLICATIONS`，自动关壳、覆盖、启新壳；绿色版打开更新包目录由用户手动覆盖。1.0.36 起默认走上方 relayup 路径 |
 | 定时 | 启动 30 秒后首查，之后 24h±2h；失败按 1 分钟 / 10 分钟 / 1 小时退避 |
 | 持久化 | `%LOCALAPPDATA%\com.simem.xiaotu\updater_win.json`（旧格式键启动时一次性迁移） |
 | 握手 | `checkMinSupportedVersion` 读服务端 `/api/health` 的 `min_supported_version` |
 
 对外暴露：`main.cpp` 用 `AddHostObjectToScript("updater_win", ...)` 把 `UpdaterWin` 挂到 `window.chrome.webview.hostObjects.updater_win`，可用 `checkNow()` / `downloadUpdate()` / `installUpdate()` / `cancelPrefetch()` / `setOptions(auto, prefetch)` / `statusJson()`。
 
-**当前状态**（2026-11-21 核对）：`web/app.js` 已接入 `chrome.webview.hostObjects.updater_win` 前端卡片；1.0.6 已在 12600K 完成真机验收（检查 → 下载 → ISCC 静默安装 → 重启 → 版本核对，结论见 [发行与安装说明.md](../../docs/发行与安装说明.md) §1/§4）。安装包仍未签名，首次运行需手动放行 SmartScreen；正式分发仍以客户从下载页获取安装包为主。
+**当前状态**（2026-12-01 核对）：`web/app.js` 已接入 `chrome.webview.hostObjects.updater_win` 前端卡片；1.0.6 已在 12600K 完成真机验收（检查 → 下载 → ISCC 静默安装 → 重启 → 版本核对，结论见 [发行与安装说明.md](../../docs/发行与安装说明.md) §1/§4）。1.0.36 起默认壳更新改由 relayup 执行；1.0.38 修复非 ASCII 安装路径并加看门狗，1.0.35 及更早、1.0.36/1.0.37 用户建议手动安装一次 1.0.38。安装包仍未签名，首次运行需手动放行 SmartScreen；正式分发仍以客户从下载页获取安装包为主。

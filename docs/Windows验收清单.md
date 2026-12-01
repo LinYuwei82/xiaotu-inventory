@@ -1,6 +1,6 @@
 # Windows 验收清单（12600k 实机）
 
-适用版本：1.0.35。目标：确认 MSVC 构建、未签名安装包、安装/启动/业务/升级/卸载全链路在真实 Windows 上可用。
+适用版本：1.0.38。目标：确认 MSVC 构建、未签名安装包、安装/启动/业务/升级/卸载全链路在真实 Windows 上可用。
 
 > 本清单此前的实机核对记录在 1.0.28–1.0.34；再次执行时按当前版本号填写，不要沿用旧记录。
 
@@ -61,7 +61,7 @@
 - [ ] 从 CI artifact `xiaotu-win-installer`（`windows-build.yml`）或 `xiaotu-windows-release`（`release-windows.yml`）下载，记录完整文件名与大小。
 - [ ] 打开包内 `SIGNING.txt`，记录全文。
 - [ ] 确认它与安装包实际签名状态一致：未签名包应写「未签名」，已签名包应写「已签名」且 `Get-AuthenticodeSignature` 为 `Valid`，不能两者矛盾。
-- [ ] 右键包内 `xiaotu-server.exe` → 属性 → 详细信息，`文件版本`应为 1.0.35（与仓库根 `VERSION.txt` 一致，不能为空）；`xiaotu-shell.exe` 同样有值。
+- [ ] 右键包内 `xiaotu-server.exe` → 属性 → 详细信息，`文件版本`应为 1.0.38（与仓库根 `VERSION.txt` 一致，不能为空）；`xiaotu-shell.exe` 同样有值。
 
 文件名：______；大小：______；`SIGNING.txt`：______。
 
@@ -84,7 +84,7 @@
 - [ ] 双击桌面/开始菜单入口，单机版能打开并显示登录或首屏。
 - [ ] 首次使用按提示设置管理员口令，能登录。
 - [ ] `%LOCALAPPDATA%\com.simem.xiaotu\app.db` 生成。
-- [ ] `%LOCALAPPDATA%\com.simem.xiaotu\shell-boot.log` 首行为 `--- <本地时间> shell boot version=1.0.35 build=<构建号> pid=<pid> ---`，后续含 `server已拉起`、`拿到访问地址`、`导航开始`；文件超过 256 KB 时会轮转为 `shell-boot.log.1`。
+- [ ] `%LOCALAPPDATA%\com.simem.xiaotu\shell-boot.log` 首行为 `--- <本地时间> shell boot version=1.0.38 build=<构建号> pid=<pid> ---`，后续含 `server已拉起`、`拿到访问地址`、`导航开始`；文件超过 256 KB 时会轮转为 `shell-boot.log.1`。
 - [ ] WebView2 缺失场景（虚拟机里先卸载 WebView2）：双击壳应给出明确提示，而不是白屏或闪退；按提示装回 WebView2 后可正常打开。
 - [ ] 浏览器模式：`xiaotu-server.exe --server --port 8080` 能启动，浏览器打开 `http://localhost:8080/` 可登录。
 
@@ -110,7 +110,10 @@
 - [ ] 覆盖安装前，在数据目录放一条可见数据（如新建商品「升级前测试」）。
 - [ ] 覆盖安装完成后，数据目录未被清空，「升级前测试」仍在。
 - [ ] 启动后数据库正常迁移（日志无迁移错误），`/api/health` 返回的 `schema_version` 为 v40。
-- [ ] 关于/诊断处显示的版本号为新版本 1.0.35。
+- [ ] 关于/诊断处显示的版本号为新版本 1.0.38。
+- [ ] relayup 更新：安装版从 1.0.38 起自动更新只替换 `xiaotu-shell.exe`，安装目录其它文件与数据目录不变；绿色版按 `archive` 模式整树替换程序目录。
+- [ ] 1.0.35 及更早、1.0.36/1.0.37 客户端按发行说明手动安装一次 1.0.38；1.0.38 起应用内更新恢复可用。
+- [ ] 更新失败或新壳未就绪时，relayup 回滚二进制；1.0.38 起壳侧看门狗重新拉起程序并提示手动安装。
 
 结果：______；`schema_version`：______。
 
