@@ -567,7 +567,7 @@ jobs:
       # 附件优先取 dist/ 里本次构建的包，缺 macOS 包时从 OSS 回源（单平台发版则跳过）。
       - name: 创建 GitHub / Gitee Release
         if: ${{ inputs.dry_run != true }}
-        shell: bash
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -576,7 +576,18 @@ jobs:
           SKIP_TAG_PUSH: "true"
           TAG: v${{ env.VERSION }}+${{ env.BUILD }}
           NOTES_FILE: docs/release-notes-${{ env.VERSION }}.md
-        run: bash tools/release/publish_release.sh
+        run: |
+          # 自托管 runner 以 LocalSystem 运行，PATH 里没有用户级安装的 gh；
+          # 12600K 的 gh 在用户目录、H255 在 Program Files，这里都补上再调用脚本。
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+            foreach ($dir in @('C:\Program Files\GitHub CLI', 'C:\Users\Lin\AppData\Local\Programs\gh\bin')) {
+              if (Test-Path (Join-Path $dir 'gh.exe')) { $env:PATH = "$dir;$env:PATH"; break }
+            }
+          }
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+            throw '未找到 gh CLI：请安装 GitHub CLI 或把 gh.exe 所在目录加入 PATH'
+          }
+          bash tools/release/publish_release.sh
 
       - name: 上传构建产物（留档）
         if: always()
