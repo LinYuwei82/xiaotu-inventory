@@ -32,7 +32,7 @@ cmake --build --preset windows-release
 ### 0. 先定版本与构建号
 
 - 版本：改仓库根 `VERSION.txt`（如 `1.0.7`）。它是唯一真值，CMake、壳、安装包、清单都从这里取。
-- 构建号：发布时等于 annotated tag 序号（`v<semver>+<seq>`，`build = seq`），先用 `python3 tools/release/release_tag.py create --push` 取下一个序号；不要再手拍日期型构建号。
+- 构建号：发布时等于本项目 `BUILD.txt` 的值。先递增 `BUILD.txt`，用 `python3 tools/release/release_tag.py create --dry-run` 确认（来源在项目根内、build 大于本项目历史最大值），再 `--push` 推送 `xiaotu-v<ver>+<build>`；不要再手拍日期型构建号。
 - 同一个构建号必须同时传给服务端和壳，并且发布时用同一个 `BUILD=`。
 
 ### 1. Windows：编译与打包
@@ -41,13 +41,13 @@ cmake --build --preset windows-release
 
 ```powershell
 .\tools\package\package_windows.ps1                  # 未传 -Build 时回退 gen_build.py（仅本地验证）
-.\tools\package\package_windows.ps1 -Build <tag 序号>
+.\tools\package\package_windows.ps1 -Build <BUILD.txt 的值>
 ```
 
 脚本会依次执行下面的手工步骤，并在最后打印 Mac 上要执行的发布命令。等价的完整手工命令：
 
 ```powershell
-$BUILD = <tag 序号>
+$BUILD = <BUILD.txt 的值>
 $env:XIAOTU_BUILD = $BUILD
 
 # 桌面版（服务端 + 壳，同一个 BUILD；必须带 XIAOTU_RELEASE_BUILD）
@@ -87,17 +87,17 @@ dist\xiaotu-inventory-<版本>-win64.zip
 cd /Users/lin/Projects/xiaotu-inventory
 
 # 先空跑：本地生成清单并验签，不碰 OSS
-OSS_SKIP=true BUILD=<tag 序号> tools/release/publish_windows.sh
+OSS_SKIP=true BUILD=<BUILD.txt 的值> tools/release/publish_windows.sh
 
 # 正式发布
-BUILD=<tag 序号> tools/release/publish_windows.sh
+BUILD=<BUILD.txt 的值> tools/release/publish_windows.sh
 ```
 
 脚本依次完成：guard preflight（命名/版本单调/覆盖风险/壳内地址）→ Ed25519 签名 →
 上传 setup、zip、并合并 `platforms.windows` 到 `xiaotu/updates/stable/manifest.json` → 验签 → 线上复核。
 
 **Mac 上可直接跑 `publish_windows.sh`**（依赖 `shasum`、`python3` 和
-`~/.config/xiaotu-updates/` 下的私钥与凭据）；Windows 上改用 `tools\release\publish_windows.ps1 -Build <tag 序号>`，并自备私钥与 OSS 凭据。
+`~/.config/xiaotu-updates/` 下的私钥与凭据）；Windows 上改用 `tools\release\publish_windows.ps1 -Build <BUILD.txt 的值>`，并自备私钥与 OSS 凭据。
 
 ### 3. 发布后验证
 

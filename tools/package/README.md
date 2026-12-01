@@ -43,8 +43,8 @@ Windows 两个 exe 与 Inno Setup 安装包都引用同一个 `.ico`；`xiaotu-s
 打包时通过环境变量把构建号与更新配置注入 `Info.plist`：
 
 ```bash
-# 正式发布：XIAOTU_BUILD 传发布 tag 的序号（build = seq，见根 README「发布号与 tag」）
-XIAOTU_BUILD=<tag 序号> \
+# 正式发布：XIAOTU_BUILD 传本项目 BUILD.txt 的值（见根 README「发布号与 tag」）
+XIAOTU_BUILD=<BUILD.txt 的值> \
 XIAOTU_UPDATE_MANIFEST_URL=https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json \
 XIAOTU_UPDATE_FEED_URL=https://dl.xiaotu.online/xiaotu/updates/stable/appcast.xml \
 XIAOTU_UPDATE_PUBKEY="$(cat ~/keys/update_signing.pub.b64)" \

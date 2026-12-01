@@ -11,7 +11,7 @@ macOS 优先的进销存软件：**一套 C++20 代码，两种运行形态**。
 - 不带参数启动 = **单机版**：内嵌服务只监听 `127.0.0.1` 的随机端口，生成一次性 token，用系统 WKWebView 打开本地页面。
 - `--server` 启动 = **网络版**：监听 `0.0.0.0`，用浏览器访问；使用用户名与口令登录（首次需先给内置管理员设置口令）。
 
-当前仓库版本 1.0.39（构建号 36；唯一来源：仓库根 `VERSION.txt`，发布号用 annotated tag `v<semver>+<seq>`，构建号等于 tag 序号）。macOS 安装包最新已发布为 1.0.35，1.0.36–1.0.39 为 Windows 侧变更。按 [docs/进销存技术方案.md](docs/进销存技术方案.md) 的里程碑口径：M1–M3 与 M5 已完成；M4 除针式套打真机验证外已完成（纸型、边距、缩放与打印列勾选已落地，真机验收仍为阻塞项）；M6 的 macOS `.dmg` 打包脚本已完成，用户手册主体已完成（主体校对至 1.0.16，版本与更新章节已按 1.0.38 复核，1.0.17 之后的新增功能以发行说明为准），Windows 桌面版统一由 `windows-app` preset 构建（服务端 + WebView2 壳），自研更新桥（清单拉取、Ed25519 验签、SHA256 校验）与前端更新卡片均已接入；1.0.36 起 Windows 壳端自动更新由随包 relayup 接管，绿色版 `archive` 模式整树替换程序目录，失败自动回滚；1.0.38 起 relayup 0.3.3 修复非 ASCII 安装路径并增加壳侧看门狗，1.0.38 起恢复自动更新；1.0.39 起安装版改为 Inno 全量更新（壳与 server 一起升级，会完整安装一次并重启），壳清单同时提供 setup 与 shell-tree、不再下发 shell 单文件，线上三条壳清单/feed 现为 1.0.38/35、随 1.0.39 发布切到 1.0.39/36；1.0.35 及更早（旧路径，行为不稳定）、1.0.36/1.0.37（内置 relayup 0.3.2，中文路径会失败）均建议直接手动安装一次 1.0.39，一键打包用 `tools/package/package_windows.ps1`，安装/卸载真机验收见 [docs/Windows验收清单.md](docs/Windows验收清单.md)，自动化脚本见 [tools/win/README.md](tools/win/README.md)；Windows 代码签名暂不购买证书，签名脚本与 CI 已就绪，详见 [docs/未签名分发注意事项.md](docs/未签名分发注意事项.md)。macOS `.dmg` 已用 Developer ID 签名、公证并 staple。
+当前仓库版本 1.0.41（构建号 38；版本读仓库根 `VERSION.txt`、构建号读 `BUILD.txt`，发布号用 annotated tag `xiaotu-v<ver>+<build>`）。macOS 安装包最新已发布为 1.0.41（1.0.40 停在 1%，见发布检查清单第 10 节），1.0.36–1.0.39 为 Windows 侧变更。按 [docs/进销存技术方案.md](docs/进销存技术方案.md) 的里程碑口径：M1–M3 与 M5 已完成；M4 除针式套打真机验证外已完成（纸型、边距、缩放与打印列勾选已落地，真机验收仍为阻塞项）；M6 的 macOS `.dmg` 打包脚本已完成，用户手册主体已完成（主体校对至 1.0.16，版本与更新章节已按 1.0.38 复核，1.0.17 之后的新增功能以发行说明为准），Windows 桌面版统一由 `windows-app` preset 构建（服务端 + WebView2 壳），自研更新桥（清单拉取、Ed25519 验签、SHA256 校验）与前端更新卡片均已接入；1.0.36 起 Windows 壳端自动更新由随包 relayup 接管，绿色版 `archive` 模式整树替换程序目录，失败自动回滚；1.0.38 起 relayup 0.3.3 修复非 ASCII 安装路径并增加壳侧看门狗，1.0.38 起恢复自动更新；1.0.39 起安装版改为 Inno 全量更新（壳与 server 一起升级，会完整安装一次并重启），壳清单同时提供 setup 与 shell-tree、不再下发 shell 单文件，线上四条清单现为 1.0.41/38（Windows 全量、macOS 分档放量中）；1.0.35 及更早（旧路径，行为不稳定）、1.0.36/1.0.37（内置 relayup 0.3.2，中文路径会失败）均建议直接手动安装一次 1.0.41，一键打包用 `tools/package/package_windows.ps1`，安装/卸载真机验收见 [docs/Windows验收清单.md](docs/Windows验收清单.md)，自动化脚本见 [tools/win/README.md](tools/win/README.md)；Windows 代码签名暂不购买证书，签名脚本与 CI 已就绪，详见 [docs/未签名分发注意事项.md](docs/未签名分发注意事项.md)。macOS `.dmg` 已用 Developer ID 签名、公证并 staple。
 
 已打通：**商品（分类 / 条码 / 税率）/ 单位 / 仓库 / 职员 / 客户 / 供应商档案（支持 Excel 批量导入导出，客户/供应商已建立 partner 统一往来台账（档案仍在 customer/supplier，partner 首次引用时补建）并支持合并与撤销）→ 库存、应收、应付、资金账户四类期初导入 → 采购入库、销售出库、采购退货、销售退货、其他入库、其他出库、调拨、盘点、成本调整（草稿与反审核）→ 采购订单 / 销售订单确认与转出库（可记录业务员）→ 库存余额与流水 → 应收应付台账与核销（按 partner 维度归集）→ 收付款单与资金账户 → 往来对账单 → 15 个报表接口（15 类输出）的导出与打印 → 自定义打印模板**，并具备内置 `admin` 用户、三角色权限、审计日志（含来源 IP 与请求号）、单据幂等与乐观锁、登录失败锁定与强制改密、成本口径参数（含税价 / 不含税净额，可切换并标注切换日）、前端离线提示与表单草稿、打印纸型 / 边距 / 缩放与 Cmd+P、报表导出流式化（不再有 10 万行上限）与 macOS `.dmg` 打包。桌面壳提供撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选编辑菜单；单据录入时商品下拉显示编码、名称与规格，数量框旁显示单位；桌面版支持直接「导出 PDF」。成本重算保持只读核对，差异通过成本调整单落账。
 
@@ -419,7 +419,7 @@ xiaotu-inventory/
     ├── nightly/                   # 定时任务（nightly.sh 与 launchd plist）
     ├── win/                       # Windows 构建/校验辅助（build.ps1、verify.ps1、ui-checks.ps1 等）
     ├── release/                   # 发布：publish_macos.sh（macOS 完整发布）、publish_windows.sh / .ps1（Windows 发布）+ 三仓库共享的 manifest_v2.py / guard.py / gen_build.py / release_tag.py / check_version_bump.py / update_compare_vectors.json 及 .sha256
-    └── package/                   # 打包 + selftest：package_macos.sh（dmg）、package_windows.ps1（zip + setup.exe）、cleanup_oss_versions.sh、rollout_oss.sh、test_release_scripts.py、test_update_manifest.py
+    └── package/                   # 打包 + selftest：package_macos.sh（dmg）、package_windows.ps1（zip + setup.exe）、cleanup_oss_versions.sh、rollout_oss.sh、rollout_tiers.sh（分档放量，回读线上比例）、test_release_scripts.py、test_update_manifest.py
 ```
 
 ## 6. 开发细节
@@ -445,7 +445,7 @@ xiaotu-inventory/
 ```bash
 XIAOTU_SIGN_IDENTITY="Developer ID Application: Yuwei Lin (BMCUC4B6XX)" \
 XIAOTU_NOTARY_PROFILE="xiaotu-notary" \
-XIAOTU_BUILD=<tag 序号> \
+XIAOTU_BUILD=<BUILD.txt 的值> \
 XIAOTU_UPDATE_MANIFEST_URL=https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json \
 XIAOTU_UPDATE_FEED_URL=https://dl.xiaotu.online/xiaotu/updates/stable/appcast.xml \
 XIAOTU_UPDATE_PUBKEY=<Ed25519 公钥 base64> \
@@ -454,32 +454,34 @@ tools/package/package_macos.sh
 
 - 产物：`dist/xiaotu-inventory-<版本>.dmg`（版本取自仓库根 `VERSION.txt`），内含 `小兔进销存.app` 与指向 `/Applications` 的「应用程序」软链；中间目录由 `mktemp` 创建，不落 `dist/`。
 - 签名与公证是硬性前提：`XIAOTU_SIGN_IDENTITY` 与 `XIAOTU_NOTARY_PROFILE` 缺一即退出 1，不再回落到 ad-hoc 签名。
-- 构建号 `XIAOTU_BUILD` 应等于发布 tag 序号，写入 `Info.plist` 的 `CFBundleVersion`；发布时清单 `platforms.macos.build` 取同一个值（`publish_macos.sh` 优先用显式 `BUILD`，未传时回退 `gen_build.py`，仅用于本地验证，正式发布必须显式传 tag 序号）。
+- 构建号 `XIAOTU_BUILD` 等于本项目 `BUILD.txt` 的值，写入 `Info.plist` 的 `CFBundleVersion`；发布时清单 `platforms.macos.build` 取同一个值（`publish_macos.sh` 优先用显式 `BUILD`，未传时回退 `gen_build.py`，仅用于本地验证，正式发布必须显式传 `BUILD.txt` 的值）。
 
 ### Windows 绿色包与安装包
 
 ```powershell
-.\tools\package\package_windows.ps1 -Build <tag 序号>
+.\tools\package\package_windows.ps1 -Build <BUILD.txt 的值>
 ```
 
 产物：`dist\xiaotu-inventory-<版本>-win64.zip`（绿色包）与 `dist\xiaotu-inventory-<版本>-win64-setup.exe`（Inno Setup 安装包，`packaging/win/xiaotu-inventory.iss` 的 `OutputDir` 为 `..\..\dist`）。未传 `-Build` 时脚本回退 `gen_build.py`，仅用于本地验证，不得用于正式发布。
 
 ### 发布号与 tag
 
-发布号只由 annotated tag `v<semver>+<seq>` 定义，构建号 `build = seq`（从 1 起，每个 tag 加 1）；CI 的 Windows 发布由 tag 触发：
+发布 tag 为 annotated tag `xiaotu-v<semver>+<build>`：版本号只读本项目根 `VERSION.txt`，构建号只读本项目根 `BUILD.txt`，三个项目各自计数、互不影响；CI 的 Windows 发布由 `xiaotu-v*` tag 触发：
 
 ```bash
-python3 tools/release/release_tag.py create --push        # 自动取下一个序号、创建并推送 tag
-python3 tools/release/release_tag.py parse --tag v1.0.8+2 --ensure-latest   # CI 校验序号递增
+python3 tools/release/release_tag.py create --dry-run   # 断言来源在项目根内、build 大于本项目历史最大值
+python3 tools/release/release_tag.py create --push      # 创建并推送 xiaotu-v<ver>+<build>
+python3 tools/release/release_tag.py parse --tag xiaotu-v1.0.41+38 --ensure-latest   # CI 校验递增
 ```
 
-- tag 的 semver 必须等于 `VERSION.txt`；序号只增不减，tag 不可删除重打。
+- tag 的 semver 必须等于 `VERSION.txt`，build 必须等于 `BUILD.txt` 且大于本项目已发布的最大 build；tag 不可删除重打。
+- 发布前先递增 `BUILD.txt`，否则 `create --dry-run` 会直接报「未大于本项目已发布最大值」。
 - CI 由 tag 触发时用 `release_tag.py parse --ensure-latest` 取 `build`；`workflow_dispatch` 手动发布必须手填 build。
-- 本地出包时把同一个序号传给 `XIAOTU_BUILD` / `-Build`，保证安装包、清单与 tag 一致。
+- 本地出包时把 `BUILD.txt` 的值传给 `XIAOTU_BUILD` / `-Build`，保证安装包、清单与 tag 一致。
 
 ### 发布到 OSS
 
-macOS：`BUILD=<seq> PRODUCT=xiaotu tools/release/publish_macos.sh`；Windows：`BUILD=<seq> tools/release/publish_windows.sh`（或在 Windows 上用 `publish_windows.ps1`）。脚本上传安装包、用 `tools/release/manifest_v2.py` 生成并签 `dist/manifest.json`、生成 `dist/appcast.xml`、本地验签后上传；OSS bucket 为 `xiaotu-update`，对象前缀 `xiaotu/`，域名 `https://dl.xiaotu.online`。下载页由 `site.js` 读取清单自动同步，脚本不改写 HTML。已发版本补/改发行说明用 `NOTES_ONLY=true`，只上传说明页并重签清单，不重出包。
+macOS：`BUILD=<BUILD.txt 的值> PRODUCT=xiaotu tools/release/publish_macos.sh`；Windows：`BUILD=<BUILD.txt 的值> tools/release/publish_windows.sh`（或在 Windows 上用 `publish_windows.ps1`）。脚本上传安装包、用 `tools/release/manifest_v2.py` 生成并签 `dist/manifest.json`、生成 `dist/appcast.xml`、本地验签后上传；OSS bucket 为 `xiaotu-update`，对象前缀 `xiaotu/`，域名 `https://dl.xiaotu.online`。下载页由 `site.js` 读取清单自动同步，脚本不改写 HTML。已发版本补/改发行说明用 `NOTES_ONLY=true`，只上传说明页并重签清单，不重出包。
 
 签名状态：macOS dmg 已用 Developer ID 签名、公证并 staple；Windows 安装包未签名，客户首次打开需按 [docs/客户安装说明.md](docs/客户安装说明.md) 放行 SmartScreen，发版 Checklist 见 [docs/未签名分发注意事项.md](docs/未签名分发注意事项.md)。脚本、签名参数与校验方式见 [tools/package/README.md](tools/package/README.md)。
 
