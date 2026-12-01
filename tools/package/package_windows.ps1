@@ -126,24 +126,15 @@ $shellExe = Join-Path $root 'build\windows\shell\win\xiaotu-shell.exe'
 if (-not (Test-Path -LiteralPath $shellExe)) { Fail "未找到壳产物：$shellExe" }
 
 Step "2b/5 构建 relayup 更新器与 helper（随包分发，1.0.34 起默认启用）"
-if (-not $RelayupDir) { $RelayupDir = $env:XIAOTU_RELAYUP_DIR }
-if (-not $RelayupDir) { $RelayupDir = 'D:\projects\relayup' }
-if (-not (Test-Path -LiteralPath (Join-Path $RelayupDir 'CMakeLists.txt'))) {
-  Fail "找不到 relayup 源码：$RelayupDir（用 -RelayupDir 指定）"
-}
-$relayupBuild = Join-Path $RelayupDir 'build-xiaotu'
-Invoke-Native 'cmake' @('-S', $RelayupDir, '-B', $relayupBuild, '-G', 'Ninja',
-  '-DCMAKE_BUILD_TYPE=Release')
-Invoke-Native 'cmake' @('--build', $relayupBuild, '--target', 'relayup_app', 'relayup_helper',
-  '-j', '8')
+# relayup 已通过 preset 的 add_subdirectory 接入 build\windows\relayup，与壳/服务端共用
+# 同一次 configure；这里只补建 EXCLUDE_FROM_ALL 的 helper，不再另起 build-xiaotu 重编一遍。
+Invoke-Native 'cmake' @('--build', '--preset', 'windows-app',
+  '--target', 'relayup_app', 'relayup_helper')
 $relayupStage = Join-Path $root 'build\windows\relayup'
-New-Item -ItemType Directory -Force -Path $relayupStage | Out-Null
 foreach ($name in @('relayup_app.exe', 'relayup_helper.exe')) {
-  $found = Get-ChildItem -LiteralPath $relayupBuild -Recurse -Filter $name -File |
-    Select-Object -First 1
-  if (-not $found) { Fail "relayup 构建产物缺失：$name" }
-  Copy-Item -LiteralPath $found.FullName -Destination (Join-Path $relayupStage $name) -Force
-  Write-Host ("  ✓ {0} ({1:N0} 字节)" -f $name, $found.Length)
+  $file = Join-Path $relayupStage $name
+  if (-not (Test-Path -LiteralPath $file)) { Fail "relayup 构建产物缺失：$file" }
+  Write-Host ("  ✓ {0} ({1:N0} 字节)" -f $name, (Get-Item -LiteralPath $file).Length)
 }
 
 Step "3/5 产物自检"
