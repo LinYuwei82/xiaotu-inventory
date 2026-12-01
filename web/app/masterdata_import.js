@@ -3,7 +3,8 @@
  */
 import { API_BASE, can, showNotice, state } from "./core_state.js";
 import { askConfirm } from "./core_dialog.js";
-import { csvField, downloadCsv, downloadXlsx, isWinWebview, saveText } from "./core_export.js";
+import { csvField, downloadCsv, downloadXlsx, saveText } from "./core_export.js";
+import { base64ToBytes, isNativeIoBridgeAvailable, openFile } from "./native_io.js";
 
   export function importExportButtons(def) {
     const io = def.importable ? def.permissions || {} : null;
@@ -130,18 +131,13 @@ import { csvField, downloadCsv, downloadXlsx, isWinWebview, saveText } from "./c
         }
       };
       importButton.addEventListener("click", async () => {
-        // Windows WebView2：走原生打开对话框
-        if (isWinWebview()) {
+        // 桌面壳（Windows WebView2 / macOS WKWebView）：走原生异步打开桥
+        if (isNativeIoBridgeAvailable()) {
           try {
-            const nativeIo = await window.chrome.webview.hostObjects.native_io;
-            const resultJson = await nativeIo.openFile("Excel 文件", "*.xlsx");
-            const result = JSON.parse(resultJson);
-            if (!result.ok) return;  // 用户取消
+            const result = await openFile("Excel 文件", "*.xlsx");
+            if (!result) return;  // 用户取消
             // base64 → Blob → File（保留原文件名）
-            const binary = atob(result.base64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            const file = new File([bytes], result.name, {
+            const file = new File([base64ToBytes(result.base64)], result.name, {
               type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             });
             await runImport(file);

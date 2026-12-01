@@ -102,7 +102,8 @@ $env:XIAOTU_SHELL_STARTUP_TIMEOUT = '60'; .\xiaotu-shell.exe
 | 关注点 | 做法 |
 | --- | --- |
 | 输出解析 | 优先读服务端的一行 `XIAOTU_ENDPOINT {json}`（纯 ASCII，见 `shell/common/endpoint.h`）：按 pid 确认是本次拉起的实例，直接取 `url`；旧版服务端没有该行时回退到 `http://…/#t=<hex>` 标记，两种情况都不依赖中文与输出编码 |
-| PDF 导出 | `PrintToPdf` + 保存对话框（`native_io`/`printPdf`）；纸型校验与 mm→pt 换算复用 `shell/common/host_contract.h`，参数越界直接回 `PAPER_SIZE_INVALID` / `PAPER_MARGIN_INVALID`，不生成尺寸错误的 PDF |
+| 文件 IO | `native_io.submit(requestId, op, payloadJson)` 只登记、弹对话框、入队；整文件读写与 base64 在线程池完成，结果用 `PostWebMessageAsJson` 按 `request_id` 回推。同一文件路径串行，`cancel` 只作废结果。契约见 `shell/common/native_io_ipc.h` 与技术方案 6.10 |
+| PDF 导出 | `PrintToPdf` + 保存对话框（`printPdf` 消息）；纸型校验与 mm→pt 换算复用 `shell/common/host_contract.h`，参数越界直接回 `PAPER_SIZE_INVALID` / `PAPER_MARGIN_INVALID`，不生成尺寸错误的 PDF |
 | 编码 | 错误信息展示时才嗅探编码：先按 UTF-8 严格解码，失败回落系统代码页（936） |
 | 子进程生命周期 | 子进程加入带 `KILL_ON_JOB_CLOSE` 的 Job 对象；关窗时先等退出、超时再 `TerminateProcess`，壳崩溃也不会留孤儿 |
 | 单实例 | `CreateMutexW` + `Local\` 命名互斥体；`FindWindowW` 找到旧窗口后 `ShowWindow` + `SetForegroundWindow` |

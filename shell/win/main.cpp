@@ -41,6 +41,7 @@
 #include "WebView2EnvironmentOptions.h"
 #include "endpoint.h"
 #include "host_contract.h"
+#include "native_io_ipc.h"
 #include "shell_log.h"
 #include "shell_paths.h"
 #include "shell_relayup.h"
@@ -74,7 +75,9 @@ constexpr UINT kMsgServerUrl = WM_APP + 1;
 constexpr UINT kMsgServerExited = WM_APP + 2;
 constexpr UINT kMsgUpdateEvent = WM_APP + 3;
 constexpr UINT kMsgUpdateGuide = WM_APP + 9;
+constexpr UINT kMsgNativeIoResult = WM_APP + 10;
 constexpr UINT_PTR kTimerStartup = 1;
+constexpr UINT_PTR kTimerUiHeartbeat = 2;
 constexpr UINT kDefaultStartupTimeoutMs = 30000;
 constexpr UINT kMinStartupTimeoutMs = 1000;
 constexpr UINT kMaxStartupTimeoutMs = 600000;
@@ -457,20 +460,42 @@ std::string w_to_u8(const std::wstring& s) {
   return win_encoding::wide_to_utf8(s);
 }
 
-// OpenSSL base64 解码（无换行）
-std::vector<uint8_t> base64_decode(const std::string& b64) {
-  if (b64.empty()) return {};
-  BIO* b64_bio = BIO_new(BIO_f_base64());
-  BIO* mem = BIO_new_mem_buf(b64.data(), static_cast<int>(b64.size()));
-  if (!b64_bio || !mem) { BIO_free(b64_bio); BIO_free(mem); return {}; }
-  BIO_set_flags(b64_bio, BIO_FLAGS_BASE64_NO_NL);
-  BIO* chain = BIO_push(b64_bio, mem);
-  size_t est = (b64.size() / 4) * 3 + 8;
-  std::vector<uint8_t> out(est);
-  int decoded = BIO_read(chain, out.data(), static_cast<int>(out.size()));
-  if (decoded <= 0) { BIO_free_all(chain); return {}; }
-  out.resize(static_cast<size_t>(decoded));
-  BIO_free_all(chain);
+// base64 文本校验：前端只发标准字母表，不做宽松容错，避免把损坏内容写成文件。
+bool is_base64_text(const std::string& text) {
+  if (text.empty()) return true;
+  if (text.size() % 4 != 0) return false;
+  size_t padding = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    const bool alphabet = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || c == '+' || c == '/';
+    if (c == '=') {
+      ++padding;
+      if (padding > 2) return false;
+      continue;
+    }
+    if (!alphabet || padding > 0) return false;
+  }
+  return true;
+}
+
+// OpenSSL base64 解码（无换行）。ok=false 表示输入非法或解码失败。
+std::vector<uint8_t> base64_decode(const std::string& b64, bool* ok) {
+  if (ok) *ok = false;
+  if (b64.empty()) {
+    if (ok) *ok = true;
+    return {};
+  }
+  if (!is_base64_text(b64)) return {};
+  std::vector<uint8_t> out((b64.size() / 4) * 3);
+  const int decoded = EVP_DecodeBlock(
+      out.data(), reinterpret_cast<const unsigned char*>(b64.data()), static_cast<int>(b64.size()));
+  if (decoded < 0) return {};
+  size_t padding = 0;
+  while (padding < 2 && b64.size() > padding && b64[b64.size() - 1 - padding] == '=') ++padding;
+  if (static_cast<size_t>(decoded) < padding) return {};
+  out.resize(static_cast<size_t>(decoded) - padding);
+  if (ok) *ok = true;
   return out;
 }
 
@@ -589,20 +614,45 @@ DialogResult show_open_dialog(const std::wstring& filter_name, const std::wstrin
   return r;
 }
 
-// 读整个文件（Excel 导入 ≤ 100MB）
-std::vector<uint8_t> read_file_bytes(const std::wstring& path) {
+// 读整个文件（Excel 导入 ≤ 100MB）。空文件是合法的，不能和读取失败混为一谈。
+enum class FileReadError { none, read_failed, file_too_large };
+struct FileReadResult {
+  std::vector<uint8_t> bytes;
+  FileReadError error = FileReadError::none;
+};
+
+FileReadResult read_file_bytes(const std::wstring& path) {
+  FileReadResult result;
   HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return {};
+  if (h == INVALID_HANDLE_VALUE) {
+    result.error = FileReadError::read_failed;
+    return result;
+  }
   LARGE_INTEGER size{};
-  if (!GetFileSizeEx(h, &size) || size.QuadPart > 100LL * 1024 * 1024) { CloseHandle(h); return {}; }
-  std::vector<uint8_t> buf(static_cast<size_t>(size.QuadPart));
-  DWORD read = 0;
-  if (size.QuadPart > 0 && !ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr)) {
-    CloseHandle(h); return {};
+  if (!GetFileSizeEx(h, &size)) {
+    CloseHandle(h);
+    result.error = FileReadError::read_failed;
+    return result;
+  }
+  if (size.QuadPart > 100LL * 1024 * 1024) {
+    CloseHandle(h);
+    result.error = FileReadError::file_too_large;
+    return result;
+  }
+  result.bytes.resize(static_cast<size_t>(size.QuadPart));
+  if (size.QuadPart > 0) {
+    DWORD read = 0;
+    if (!ReadFile(h, result.bytes.data(), static_cast<DWORD>(result.bytes.size()), &read, nullptr) ||
+        static_cast<LONGLONG>(read) != size.QuadPart) {
+      CloseHandle(h);
+      result.bytes.clear();
+      result.error = FileReadError::read_failed;
+      return result;
+    }
   }
   CloseHandle(h);
-  return buf;
+  return result;
 }
 
 bool write_file_bytes(const std::wstring& path, const uint8_t* data, size_t len) {
@@ -615,19 +665,115 @@ bool write_file_bytes(const std::wstring& path, const uint8_t* data, size_t len)
   return ok;
 }
 
-// NativeIoHost —— saveFile + openFile，暴露给前端做 WebView2 HostObject。
-// DISPID 映射：1 saveFile(filenameUtf8, contentBase64Utf8) → bool
-//              2 openFile(filterNameUtf8) → JSON {"ok":true,"name":"...","base64":"...","size":n} 或 {"ok":false}
-//              3 openUrl(urlUtf8) → bool
+// 同一个文件（读或写）共用一个串行 key；Windows 路径大小写不敏感，先折叠。
+std::string normalize_resource_key(const std::wstring& path) {
+  std::string key = w_to_u8(path);
+  for (char& ch : key) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    if (c >= 'A' && c <= 'Z') ch = static_cast<char>(c - 'A' + 'a');
+  }
+  return key;
+}
+
+using NativeIoRequest = xiaotu::host::NativeIoRequest;
+using NativeIoRegistry = xiaotu::host::NativeIoRequestRegistry;
+using NativeIoTaskRunner = xiaotu::host::SerialTaskRunner;
+
+NativeIoRegistry& native_io_registry() {
+  static NativeIoRegistry registry;
+  return registry;
+}
+
+NativeIoTaskRunner& native_io_runner() {
+  static NativeIoTaskRunner runner(2);
+  return runner;
+}
+
+struct NativeIoResultPayload {
+  std::wstring json;
+};
+
+// 工作线程只做 UTF-8→UTF-16 和 PostMessage；WebView2（STA）调用留在 UI 线程。
+void post_native_io_json(const std::string& json) {
+  auto* payload = new NativeIoResultPayload{utf8_to_wide(json)};
+  if (!g_shell_hwnd ||
+      !PostMessageW(g_shell_hwnd.load(), kMsgNativeIoResult, 0,
+                    reinterpret_cast<LPARAM>(payload))) {
+    delete payload;
+  }
+}
+
+double elapsed_ms(std::chrono::steady_clock::time_point from,
+                  std::chrono::steady_clock::time_point to) {
+  return std::chrono::duration<double, std::milli>(to - from).count();
+}
+
+nlohmann::json native_io_frame(const NativeIoRequest& request, const char* status,
+                               const char* code, const std::string& message,
+                               nlohmann::json payload, double queue_ms, double io_ms) {
+  nlohmann::json frame = {
+      {"event", xiaotu::host::kNativeIoEvent},
+      {"request_id", request.id},
+      {"op", request.op},
+      {"status", status},
+      {"code", code},
+  };
+  frame["timing"] = nlohmann::json::object();
+  frame["timing"]["queue_ms"] = queue_ms;
+  frame["timing"]["io_ms"] = io_ms;
+  if (!message.empty()) frame["message"] = message;
+  if (!payload.is_null()) frame["payload"] = std::move(payload);
+  return frame;
+}
+
+// finish() 内部做「取消 / 完成」的原子判定；返回 nullptr 时结果必须丢弃。
+void finish_native_io(const std::shared_ptr<NativeIoRequest>& request, const char* status,
+                      const char* code, const std::string& message = {},
+                      nlohmann::json payload = nlohmann::json::object(), double queue_ms = 0,
+                      double io_ms = 0) {
+  if (!native_io_registry().finish(request->id)) return;
+  post_native_io_json(native_io_frame(*request, status, code, message, std::move(payload),
+                                      queue_ms, io_ms)
+                          .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
+
+void finish_native_io_error(const std::shared_ptr<NativeIoRequest>& request, const char* code,
+                            const std::string& message) {
+  finish_native_io(request, xiaotu::host::kNativeIoStatusError, code, message);
+}
+
+void finish_native_io_cancel(const std::shared_ptr<NativeIoRequest>& request) {
+  finish_native_io(request, xiaotu::host::kNativeIoStatusCanceled,
+                   xiaotu::host::kNativeIoCodeUserCancel);
+}
+
+// NativeIoHost —— native_io 异步 IPC 的触发端，暴露给前端做 WebView2 HostObject。
+//
+// DISPID 映射：
+//   1 submit(requestIdUtf8, opUtf8, payloadJsonUtf8) → bool（只登记/弹对话框/入队，立即返回）
+//   2 cancel(requestIdUtf8) → bool（标记作废，结果完成时丢弃）
+//   3 openUrl(urlUtf8) → bool（内存级触发，保持同步通道）
+//
+// 方法只做「触发」：真正的整文件读写、base64 编解码在线程池里完成，结果统一用
+// PostWebMessageAsJson 推回，前端按 request_id 匹配。不要在 Invoke 里等待 IO。
 PARAMDATA kOneVariantParam[] = {
     {const_cast<OLECHAR*>(L"arg0"), VT_VARIANT},
 };
-METHODDATA kNativeIoMethods[] = {
-    {const_cast<OLECHAR*>(L"saveFile"), kTwoVariantParams, 1, 0, CC_STDCALL, 2, DISPATCH_METHOD, VT_VARIANT},
-    {const_cast<OLECHAR*>(L"openFile"), kTwoVariantParams, 2, 1, CC_STDCALL, 2, DISPATCH_METHOD, VT_VARIANT},
-    {const_cast<OLECHAR*>(L"openUrl"), kOneVariantParam, 3, 2, CC_STDCALL, 1, DISPATCH_METHOD, VT_VARIANT},
+PARAMDATA kThreeVariantParams[] = {
+    {const_cast<OLECHAR*>(L"arg0"), VT_VARIANT},
+    {const_cast<OLECHAR*>(L"arg1"), VT_VARIANT},
+    {const_cast<OLECHAR*>(L"arg2"), VT_VARIANT},
 };
-INTERFACEDATA kNativeIoInterface = {kNativeIoMethods, 3};
+METHODDATA kNativeIoMethods[] = {
+    {const_cast<OLECHAR*>(L"submit"), kThreeVariantParams, 1, 0, CC_STDCALL, 3, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"cancel"), kOneVariantParam, 2, 1, CC_STDCALL, 1, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"openUrl"), kOneVariantParam, 3, 2, CC_STDCALL, 1, DISPATCH_METHOD, VT_VARIANT},
+    // 兼容旧版服务端内嵌前端（壳与服务端可独立更新）：旧前端只认 saveFile/openFile。
+    // 新前端不会调用这两个方法，耗时 IO 仍走 submit 的线程池路径。
+    {const_cast<OLECHAR*>(L"saveFile"), kTwoVariantParams, 4, 3, CC_STDCALL, 2, DISPATCH_METHOD, VT_VARIANT},
+    {const_cast<OLECHAR*>(L"openFile"), kTwoVariantParams, 5, 4, CC_STDCALL, 2, DISPATCH_METHOD, VT_VARIANT},
+};
+INTERFACEDATA kNativeIoInterface = {kNativeIoMethods, 5};
 
 ITypeInfo* native_io_type_info() {
   static ITypeInfo* ti = []() -> ITypeInfo* {
@@ -673,10 +819,10 @@ class NativeIoHost : public IDispatch {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR* names, UINT count, LCID, DISPID* ids) override {
-    static const wchar_t* kNames[] = { L"saveFile", L"openFile", L"openUrl" };
+    static const wchar_t* kNames[] = { L"submit", L"cancel", L"openUrl", L"saveFile", L"openFile" };
     for (UINT i = 0; i < count; ++i) {
       ids[i] = DISPID_UNKNOWN;
-      for (UINT j = 0; j < 3; ++j)
+      for (UINT j = 0; j < 5; ++j)
         if (wcscmp(names[i], kNames[j]) == 0) { ids[i] = static_cast<DISPID>(j + 1); break; }
       if (ids[i] == DISPID_UNKNOWN) return DISP_E_UNKNOWNNAME;
     }
@@ -686,12 +832,11 @@ class NativeIoHost : public IDispatch {
                                    VARIANT* result, EXCEPINFO*, UINT*) override {
     // 属性读取：返回绑定方法对象（见 BoundMethod 注释）
     if ((flags & DISPATCH_PROPERTYGET) && !(flags & (DISPATCH_METHOD | DISPATCH_PROPERTYPUT))) {
-      if (dispid >= 1 && dispid <= 3) return make_bound_method(this, dispid, result);
+      if (dispid >= 1 && dispid <= 5) return make_bound_method(this, dispid, result);
       return DISP_E_MEMBERNOTFOUND;
     }
     auto set_str = [&](const std::string& s) -> HRESULT {
       if (!result) return S_OK;
-      // BSTR 是 UTF-16：直接塞 UTF-8 字节会把中文变乱码，必须先转换。
       const std::wstring wide = utf8_to_wide(s);
       result->vt = VT_BSTR;
       result->bstrVal = SysAllocString(wide.c_str());
@@ -712,38 +857,153 @@ class NativeIoHost : public IDispatch {
     };
 
     switch (dispid) {
-      case 1: {  // saveFile(filename, contentBase64) → bool
-        std::wstring name = u8_to_w(arg(0));
-        const std::string b64 = arg(1);
-        auto bytes = base64_decode(b64);
-        // 有内容但解码失败：不能静默写出 0 字节文件（用户会以为导出成功）
-        if (!b64.empty() && bytes.empty()) return set_bool(false);
-        if (name.empty()) return set_bool(false);
-        DialogResult dr = show_save_dialog(name);
-        if (!dr.ok) return set_bool(false);
-        return set_bool(write_file_bytes(dr.path, bytes.data(), bytes.size()));
+      case 1: {  // submit(request_id, op, payload_json) → bool
+        const std::string request_id = arg(0);
+        const std::string op = arg(1);
+        const std::string payload_text = arg(2);
+        auto request = native_io_registry().begin(request_id, op);
+        if (!request) return set_bool(false);  // 空 ID 或重复 ID：拒绝登记
+
+        nlohmann::json payload = nlohmann::json::object();
+        try {
+          if (!payload_text.empty()) payload = nlohmann::json::parse(payload_text);
+        } catch (const nlohmann::json::exception&) {
+          finish_native_io_error(request, xiaotu::host::kNativeIoCodeInvalidRequest,
+                                 "请求参数不是合法 JSON");
+          return set_bool(false);
+        }
+        if (!payload.is_object()) payload = nlohmann::json::object();
+
+        if (op == "openFile") {
+          const std::string filter_name = payload.value("filter_name", std::string());
+          const std::string filter_spec = payload.value("filter_spec", std::string());
+          // 模态对话框留在 UI 线程；选完文件后立刻返回，读文件进线程池。
+          DialogResult dialog = show_open_dialog(u8_to_w(filter_name), u8_to_w(filter_spec));
+          if (!dialog.ok) {
+            finish_native_io_cancel(request);
+            return set_bool(true);
+          }
+          const std::wstring path = dialog.path;
+          const std::string key = normalize_resource_key(path);
+          const auto queued_at = std::chrono::steady_clock::now();
+          native_io_runner().post(key, [request, path, queued_at] {
+            if (!native_io_registry().is_live(request->id)) {
+              native_io_registry().finish(request->id);
+              return;
+            }
+            const auto started_at = std::chrono::steady_clock::now();
+            FileReadResult read = read_file_bytes(path);
+            if (read.error == FileReadError::file_too_large) {
+              finish_native_io_error(request, xiaotu::host::kNativeIoCodeFileTooLarge,
+                                     "文件超过 100MB 上限");
+              return;
+            }
+            if (read.error != FileReadError::none) {
+              finish_native_io_error(request, xiaotu::host::kNativeIoCodeReadFailed,
+                                     "读取文件失败");
+              return;
+            }
+            std::wstring filename = path;
+            const auto slash = filename.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) filename = filename.substr(slash + 1);
+            nlohmann::json out = {
+                {"name", w_to_u8(filename)},
+                {"base64", base64_encode(read.bytes.data(), read.bytes.size())},
+                {"size", read.bytes.size()},
+            };
+            finish_native_io(request, xiaotu::host::kNativeIoStatusOk,
+                             xiaotu::host::kNativeIoCodeOk, "", std::move(out),
+                             elapsed_ms(queued_at, started_at),
+                             elapsed_ms(started_at, std::chrono::steady_clock::now()));
+          });
+          return set_bool(true);
+        }
+
+        if (op == "saveFile") {
+          const std::string filename = payload.value("filename", std::string());
+          const std::string base64 = payload.value("base64", std::string());
+          if (filename.empty()) {
+            finish_native_io_error(request, xiaotu::host::kNativeIoCodeInvalidRequest,
+                                   "缺少文件名");
+            return set_bool(false);
+          }
+          // 对话框只用到文件名；base64 解码与写盘都在线程池里做。
+          DialogResult dialog = show_save_dialog(u8_to_w(filename));
+          if (!dialog.ok) {
+            finish_native_io_cancel(request);
+            return set_bool(true);
+          }
+          const std::wstring path = dialog.path;
+          const std::string key = normalize_resource_key(path);
+          const auto queued_at = std::chrono::steady_clock::now();
+          native_io_runner().post(key, [request, path, base64, queued_at] {
+            if (!native_io_registry().is_live(request->id)) {
+              native_io_registry().finish(request->id);
+              return;
+            }
+            const auto started_at = std::chrono::steady_clock::now();
+            bool decode_ok = false;
+            std::vector<uint8_t> bytes = base64_decode(base64, &decode_ok);
+            if (!decode_ok) {
+              finish_native_io_error(request, xiaotu::host::kNativeIoCodeDecodeFailed,
+                                     "导出内容不是合法的 base64");
+              return;
+            }
+            if (!write_file_bytes(path, bytes.data(), bytes.size())) {
+              finish_native_io_error(request, xiaotu::host::kNativeIoCodeWriteFailed,
+                                     "写入文件失败");
+              return;
+            }
+            nlohmann::json out = {{"bytes", bytes.size()}};
+            finish_native_io(request, xiaotu::host::kNativeIoStatusOk,
+                             xiaotu::host::kNativeIoCodeOk, "", std::move(out),
+                             elapsed_ms(queued_at, started_at),
+                             elapsed_ms(started_at, std::chrono::steady_clock::now()));
+          });
+          return set_bool(true);
+        }
+
+        finish_native_io_error(request, xiaotu::host::kNativeIoCodeUnknownOp,
+                               "未知的 native_io 操作");
+        return set_bool(false);
       }
-      case 2: {  // openFile(filterName, filterSpec) → JSON
-        DialogResult dr = show_open_dialog(u8_to_w(arg(0)), u8_to_w(arg(1)));
-        if (!dr.ok) return set_str("{\"ok\":false}");
-        auto bytes = read_file_bytes(dr.path);
-        if (bytes.empty()) return set_str("{\"ok\":false,\"error\":\"read_failed\"}");
-        std::wstring fname = dr.path;
-        auto slash = fname.find_last_of(L"\\/");
-        if (slash != std::wstring::npos) fname = fname.substr(slash + 1);
-        nlohmann::json j = {
-          {"ok", true},
-          {"name", w_to_u8(fname)},
-          {"base64", base64_encode(bytes.data(), bytes.size())},
-          {"size", bytes.size()}
-        };
-        return set_str(j.dump());
+      case 2: {  // cancel(request_id) → bool
+        return set_bool(native_io_registry().cancel(arg(0)));
       }
       case 3: {  // openUrl(url) → bool：用系统默认浏览器打开（发行说明等外链）
         const std::string url = arg(0);
         if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) return set_bool(false);
         HINSTANCE r = ShellExecuteW(nullptr, L"open", u8_to_w(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return set_bool(reinterpret_cast<INT_PTR>(r) > 32);
+      }
+      case 4: {  // 兼容旧前端：saveFile(filename, contentBase64) → bool
+        std::wstring name = u8_to_w(arg(0));
+        const std::string b64 = arg(1);
+        bool decode_ok = false;
+        auto bytes = base64_decode(b64, &decode_ok);
+        if (!b64.empty() && !decode_ok) return set_bool(false);
+        if (name.empty()) return set_bool(false);
+        DialogResult dialog = show_save_dialog(name);
+        if (!dialog.ok) return set_bool(false);
+        return set_bool(write_file_bytes(dialog.path, bytes.data(), bytes.size()));
+      }
+      case 5: {  // 兼容旧前端：openFile(filterName, filterSpec) → JSON
+        DialogResult dialog = show_open_dialog(u8_to_w(arg(0)), u8_to_w(arg(1)));
+        if (!dialog.ok) return set_str("{\"ok\":false}");
+        FileReadResult read = read_file_bytes(dialog.path);
+        if (read.error != FileReadError::none) {
+          return set_str("{\"ok\":false,\"error\":\"read_failed\"}");
+        }
+        std::wstring filename = dialog.path;
+        const auto slash = filename.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) filename = filename.substr(slash + 1);
+        nlohmann::json j = {
+            {"ok", true},
+            {"name", w_to_u8(filename)},
+            {"base64", base64_encode(read.bytes.data(), read.bytes.size())},
+            {"size", read.bytes.size()},
+        };
+        return set_str(j.dump());
       }
       default: return DISP_E_MEMBERNOTFOUND;
     }
@@ -1271,9 +1531,9 @@ class ControllerCompleted
         v.pdispVal->Release();
       }
     }
-    // 给前端暴露 native_io HostObject —— 文件打开/保存对话框：
-    //   window.chrome.webview.hostObjects.native_io.saveFile(filename, base64)
-    //   window.chrome.webview.hostObjects.native_io.openFile(filterName)
+    // 给前端暴露 native_io HostObject —— 异步文件 IO 的触发端：
+    //   hostObjects.native_io.submit(requestId, op, payloadJson) / cancel(requestId)
+    //   结果由 PostWebMessageAsJson 推回，前端按 request_id 匹配（web/app/native_io.js）。
     {
       VARIANT v{};
       v.vt = VT_DISPATCH;
@@ -1457,6 +1717,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                    L"XIAOTU_SHELL_STARTUP_TIMEOUT 调整等待上限。\n\n最后输出：\n" +
                    output_tail());
         DestroyWindow(hwnd);
+      } else if (wparam == kTimerUiHeartbeat) {
+        // 诊断用：native_io 大文件 IO 期间该计时器应持续触发。
+        static unsigned long long heartbeat_seq = 0;
+        boot_log((L"UI心跳 seq=" + std::to_wstring(++heartbeat_seq)).c_str());
       }
       return 0;
 
@@ -1481,6 +1745,19 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       return 0;
     }
 
+    case kMsgNativeIoResult: {
+      // 工作线程只 PostMessage；WebView2 调用在这里统一落到 UI 线程。
+      std::unique_ptr<NativeIoResultPayload> payload(
+          reinterpret_cast<NativeIoResultPayload*>(lparam));
+      if (payload) {
+        std::lock_guard<std::mutex> lock(g_webview_mutex);
+        if (g_webview_for_post) {
+          g_webview_for_post->PostWebMessageAsJson(payload->json.c_str());
+        }
+      }
+      return 0;
+    }
+
     case WM_CLOSE:
       DestroyWindow(hwnd);
       return 0;
@@ -1489,6 +1766,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       save_window_state(hwnd);
       shutdown_child();
       g_shell_hwnd = nullptr;
+      // 在途请求全部作废；工作线程完成时 finish() 返回空，不会往已销毁的窗口推结果。
+      native_io_registry().clear();
       // 先清 post 指针：updater_win 后台回调还在跑，清 null 就不会往已释放的 webview 推消息。
       {
         std::lock_guard<std::mutex> lock(g_webview_mutex);
@@ -1654,6 +1933,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
       static_cast<int>(xiaotu::current_build_number()));
   PostMessageW(g_app.hwnd, kMsgUpdateGuide, guide_forced ? 1 : 0, 0);
   SetTimer(g_app.hwnd, kTimerStartup, g_startup_timeout_ms, nullptr);
+  // 诊断开关：验证大文件 IO 期间 UI 消息泵是否仍在转，默认不写日志。
+  if (getenv("XIAOTU_SHELL_UI_HEARTBEAT") != nullptr) {
+    SetTimer(g_app.hwnd, kTimerUiHeartbeat, 250, nullptr);
+  }
 
   // 启动自动更新桥：壳有自己的更新清单，与 server 的更新完全分开。
   // v2 清单 <product>/updates/<channel>/shell/manifest.json 只描述壳：

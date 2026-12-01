@@ -3,9 +3,11 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <string>
 
+#include "../common/native_io_ipc.h"
 #include "print_paper.h"
 #include "updater.h"
 #include "webview.h"
@@ -76,6 +78,363 @@ static BOOL XiaotuConfirmExitIfDirty(void) {
   }
   return quit;
 }
+
+// ---------- native_io 异步 IPC ----------
+//
+// 请求经 addScriptMessageHandlerWithReply 进入主线程；模态 NSOpen/SavePanel 也在
+// 主线程弹；整文件读写与 base64 编解码进固定线程池，结果统一回到主线程调用
+// window.__xiaotuNativeIoResult(frame)。request_id 由前端生成并在结果帧原样带回。
+
+static __weak WKWebView* g_native_io_webview = nil;
+static NSMutableDictionary<NSString*, NSSavePanel*>* g_native_io_panels = nil;
+
+static xiaotu::host::NativeIoRequestRegistry& XiaotuNativeIoRegistry() {
+  static xiaotu::host::NativeIoRequestRegistry registry;
+  return registry;
+}
+
+static xiaotu::host::SerialTaskRunner& XiaotuNativeIoRunner() {
+  static xiaotu::host::SerialTaskRunner runner(2);
+  return runner;
+}
+
+static std::string XiaotuStdString(NSString* text) {
+  if (text == nil) return {};
+  const char* utf8 = text.UTF8String;
+  return utf8 == nullptr ? std::string() : std::string(utf8);
+}
+
+static double XiaotuElapsedMs(std::chrono::steady_clock::time_point from,
+                              std::chrono::steady_clock::time_point to) {
+  return std::chrono::duration<double, std::milli>(to - from).count();
+}
+
+static NSDictionary* XiaotuNativeIoFrame(NSString* request_id, NSString* op, NSString* status,
+                                         NSString* code, NSString* message,
+                                         NSDictionary* payload, double queue_ms, double io_ms) {
+  NSMutableDictionary* frame = [@{
+    @"event" : [NSString stringWithUTF8String:xiaotu::host::kNativeIoEvent],
+    @"request_id" : request_id ?: @"",
+    @"op" : op ?: @"",
+    @"status" : status,
+    @"code" : code,
+    @"timing" : @{@"queue_ms" : @(queue_ms), @"io_ms" : @(io_ms)},
+  } mutableCopy];
+  if (message.length > 0) frame[@"message"] = message;
+  if (payload != nil) frame[@"payload"] = payload;
+  return frame;
+}
+
+// 序列化在 worker 上完成；主线程只做 evaluateJavaScript。
+static void XiaotuPostNativeIoFrame(NSDictionary* frame) {
+  NSData* data = [NSJSONSerialization dataWithJSONObject:frame options:0 error:nil];
+  if (data == nil) return;
+  NSString* json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+  if (json == nil) return;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    WKWebView* webview = g_native_io_webview;
+    if (webview == nil) return;
+    NSString* script = [NSString
+        stringWithFormat:@"window.__xiaotuNativeIoResult && window.__xiaotuNativeIoResult(%@);",
+                         json];
+    [webview evaluateJavaScript:script completionHandler:nil];
+  });
+}
+
+// finish() 同时判定「取消 / 完成」；返回空表示请求已作废，结果必须丢弃。
+static void XiaotuFinishNativeIo(NSString* request_id, NSDictionary* frame) {
+  if (!XiaotuNativeIoRegistry().finish(XiaotuStdString(request_id))) return;
+  XiaotuPostNativeIoFrame(frame);
+}
+
+static void XiaotuNativeIoFail(NSString* request_id, NSString* op, NSString* code,
+                               NSString* message) {
+  XiaotuFinishNativeIo(request_id, XiaotuNativeIoFrame(request_id, op,
+                                                       [NSString stringWithUTF8String:
+                                                                     xiaotu::host::kNativeIoStatusError],
+                                                       code, message, nil, 0, 0));
+}
+
+static NSURL* XiaotuDefaultDownloadsURL(void) {
+  NSURL* downloads = [[NSFileManager defaultManager] URLForDirectory:NSDownloadsDirectory
+                                                            inDomain:NSUserDomainMask
+                                                   appropriateForURL:nil
+                                                              create:NO
+                                                               error:NULL];
+  if (downloads == nil) {
+    downloads = [[NSFileManager defaultManager] URLForDirectory:NSDocumentDirectory
+                                                       inDomain:NSUserDomainMask
+                                              appropriateForURL:nil
+                                                         create:NO
+                                                          error:NULL];
+  }
+  return downloads;
+}
+
+@interface XiaotuNativeIoHandler : NSObject <WKScriptMessageHandlerWithReply>
+@property(nonatomic, weak) WKWebView* webview;
+@property(nonatomic, weak) NSWindow* window;
+- (void)submitOpenFile:(NSString*)request_id payload:(NSDictionary*)payload;
+- (void)submitSaveFile:(NSString*)request_id payload:(NSDictionary*)payload;
+@end
+
+@implementation XiaotuNativeIoHandler
+
+- (void)userContentController:(WKUserContentController*)controller
+      didReceiveScriptMessage:(WKScriptMessage*)message
+                 replyHandler:(void (^)(id _Nullable, NSString* _Nullable))replyHandler {
+  (void)controller;
+  NSDictionary* body = [message.body isKindOfClass:[NSDictionary class]] ? message.body : @{};
+  NSString* kind = [body[@"kind"] isKindOfClass:[NSString class]] ? body[@"kind"] : @"request";
+
+  if ([kind isEqualToString:@"cancel"]) {
+    NSString* request_id = [body[@"request_id"] isKindOfClass:[NSString class]]
+                               ? body[@"request_id"]
+                               : @"";
+    XiaotuNativeIoRegistry().cancel(XiaotuStdString(request_id));
+    // 对话框还开着时直接取消面板；工作线程中的请求只标记作废。
+    NSSavePanel* panel = g_native_io_panels[request_id];
+    if (panel != nil) {
+      [g_native_io_panels removeObjectForKey:request_id];
+      [panel cancel:nil];
+    }
+    replyHandler(@{@"ok" : @YES}, nil);
+    return;
+  }
+
+  if ([kind isEqualToString:@"openUrl"]) {
+    NSString* url_text = [body[@"url"] isKindOfClass:[NSString class]] ? body[@"url"] : @"";
+    NSURL* url = [NSURL URLWithString:url_text];
+    const BOOL http = [url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"];
+    const BOOL ok = url != nil && http && [[NSWorkspace sharedWorkspace] openURL:url];
+    replyHandler(@{@"ok" : @(ok)}, nil);
+    return;
+  }
+
+  NSString* request_id =
+      [body[@"request_id"] isKindOfClass:[NSString class]] ? body[@"request_id"] : @"";
+  NSString* op = [body[@"op"] isKindOfClass:[NSString class]] ? body[@"op"] : @"";
+  NSDictionary* payload =
+      [body[@"payload"] isKindOfClass:[NSDictionary class]] ? body[@"payload"] : @{};
+  if (request_id.length == 0 || op.length == 0) {
+    replyHandler(@{@"ok" : @NO, @"error" : @"invalid_request"}, nil);
+    return;
+  }
+  auto request = XiaotuNativeIoRegistry().begin(XiaotuStdString(request_id), XiaotuStdString(op));
+  if (!request) {
+    replyHandler(@{@"ok" : @NO, @"error" : @"duplicate_request"}, nil);
+    return;
+  }
+  // 先确认接收，结果稍后通过 __xiaotuNativeIoResult 推回。
+  replyHandler(@{@"ok" : @YES}, nil);
+  if ([op isEqualToString:@"openFile"]) {
+    [self submitOpenFile:request_id payload:payload];
+    return;
+  }
+  if ([op isEqualToString:@"saveFile"]) {
+    [self submitSaveFile:request_id payload:payload];
+    return;
+  }
+  XiaotuNativeIoFail(request_id, op,
+                     [NSString stringWithUTF8String:xiaotu::host::kNativeIoCodeUnknownOp],
+                     @"未知的 native_io 操作");
+}
+
+- (void)submitOpenFile:(NSString*)request_id payload:(NSDictionary*)payload {
+  NSString* filter_name =
+      [payload[@"filter_name"] isKindOfClass:[NSString class]] ? payload[@"filter_name"] : @"";
+  NSString* filter_spec =
+      [payload[@"filter_spec"] isKindOfClass:[NSString class]] ? payload[@"filter_spec"] : @"";
+  const BOOL xlsx_only = [filter_spec.lowercaseString containsString:@"xlsx"] ||
+                         [filter_name.lowercaseString containsString:@"excel"];
+
+  NSOpenPanel* panel = [NSOpenPanel openPanel];
+  panel.canChooseFiles = YES;
+  panel.canChooseDirectories = NO;
+  panel.allowsMultipleSelection = NO;
+  panel.allowsOtherFileTypes = !xlsx_only;
+  if (xlsx_only) {
+    UTType* xlsx = [UTType typeWithIdentifier:@"org.openxmlformats.spreadsheetml.sheet"];
+    if (xlsx != nil) panel.allowedContentTypes = @[ xlsx ];
+  }
+  panel.directoryURL = XiaotuDefaultDownloadsURL();
+  if (g_native_io_panels == nil) g_native_io_panels = [NSMutableDictionary dictionary];
+  g_native_io_panels[request_id] = panel;
+
+  const NSString* op = @"openFile";
+  void (^done)(NSModalResponse) = ^(NSModalResponse result) {
+    [g_native_io_panels removeObjectForKey:request_id];
+    if (result != NSModalResponseOK || panel.URL == nil) {
+      XiaotuFinishNativeIo(
+          request_id, XiaotuNativeIoFrame(request_id, (NSString*)op,
+                                          [NSString stringWithUTF8String:
+                                                        xiaotu::host::kNativeIoStatusCanceled],
+                                          [NSString stringWithUTF8String:
+                                                        xiaotu::host::kNativeIoCodeUserCancel],
+                                          nil, nil, 0, 0));
+      return;
+    }
+    NSURL* url = panel.URL;
+    NSString* key = url.path.stringByStandardizingPath ?: url.path;
+    const auto queued_at = std::chrono::steady_clock::now();
+    XiaotuNativeIoRunner().post(XiaotuStdString(key), [request_id, op, url, queued_at] {
+      if (!XiaotuNativeIoRegistry().is_live(XiaotuStdString(request_id))) {
+        XiaotuNativeIoRegistry().finish(XiaotuStdString(request_id));
+        return;
+      }
+      const auto started_at = std::chrono::steady_clock::now();
+      NSNumber* file_size = nil;
+      [url getResourceValue:&file_size forKey:NSURLFileSizeKey error:nil];
+      if (file_size != nil && file_size.unsignedLongLongValue > 100ULL * 1024 * 1024) {
+        XiaotuFinishNativeIo(
+            request_id,
+            XiaotuNativeIoFrame(request_id, (NSString*)op,
+                                [NSString stringWithUTF8String:xiaotu::host::kNativeIoStatusError],
+                                [NSString stringWithUTF8String:
+                                              xiaotu::host::kNativeIoCodeFileTooLarge],
+                                @"文件超过 100MB 上限", nil,
+                                XiaotuElapsedMs(queued_at, started_at),
+                                XiaotuElapsedMs(started_at, std::chrono::steady_clock::now())));
+        return;
+      }
+      NSData* data = [NSData dataWithContentsOfURL:url options:0 error:nil];
+      if (data == nil) {
+        XiaotuFinishNativeIo(
+            request_id,
+            XiaotuNativeIoFrame(request_id, (NSString*)op,
+                                [NSString stringWithUTF8String:xiaotu::host::kNativeIoStatusError],
+                                [NSString stringWithUTF8String:
+                                              xiaotu::host::kNativeIoCodeReadFailed],
+                                @"读取文件失败", nil,
+                                XiaotuElapsedMs(queued_at, started_at),
+                                XiaotuElapsedMs(started_at, std::chrono::steady_clock::now())));
+        return;
+      }
+      NSString* base64 = [data base64EncodedStringWithOptions:0];
+      if (base64 == nil) {
+        XiaotuFinishNativeIo(
+            request_id,
+            XiaotuNativeIoFrame(request_id, (NSString*)op,
+                                [NSString stringWithUTF8String:xiaotu::host::kNativeIoStatusError],
+                                [NSString stringWithUTF8String:
+                                              xiaotu::host::kNativeIoCodeEncodeFailed],
+                                @"base64 编码失败", nil,
+                                XiaotuElapsedMs(queued_at, started_at),
+                                XiaotuElapsedMs(started_at, std::chrono::steady_clock::now())));
+        return;
+      }
+      NSDictionary* out = @{
+        @"name" : url.lastPathComponent ?: @"",
+        @"base64" : base64,
+        @"size" : @(data.length),
+      };
+      XiaotuFinishNativeIo(
+          request_id,
+          XiaotuNativeIoFrame(request_id, (NSString*)op,
+                              [NSString stringWithUTF8String:xiaotu::host::kNativeIoStatusOk],
+                              [NSString stringWithUTF8String:xiaotu::host::kNativeIoCodeOk], nil,
+                              out, XiaotuElapsedMs(queued_at, started_at),
+                              XiaotuElapsedMs(started_at, std::chrono::steady_clock::now())));
+    });
+  };
+
+  if (self.window != nil) {
+    [panel beginSheetModalForWindow:self.window completionHandler:done];
+  } else {
+    [panel beginWithCompletionHandler:done];
+  }
+}
+
+- (void)submitSaveFile:(NSString*)request_id payload:(NSDictionary*)payload {
+  NSString* filename =
+      [payload[@"filename"] isKindOfClass:[NSString class]] ? payload[@"filename"] : @"";
+  NSString* base64 =
+      [payload[@"base64"] isKindOfClass:[NSString class]] ? payload[@"base64"] : @"";
+  if (filename.length == 0) {
+    XiaotuNativeIoFail(request_id, @"saveFile",
+                       [NSString stringWithUTF8String:xiaotu::host::kNativeIoCodeInvalidRequest],
+                       @"缺少文件名");
+    return;
+  }
+
+  NSSavePanel* panel = [NSSavePanel savePanel];
+  panel.nameFieldStringValue = filename;
+  panel.canCreateDirectories = YES;
+  if (g_native_io_panels == nil) g_native_io_panels = [NSMutableDictionary dictionary];
+  g_native_io_panels[request_id] = panel;
+
+  const NSString* op = @"saveFile";
+  void (^done)(NSModalResponse) = ^(NSModalResponse result) {
+    [g_native_io_panels removeObjectForKey:request_id];
+    if (result != NSModalResponseOK || panel.URL == nil) {
+      XiaotuFinishNativeIo(
+          request_id, XiaotuNativeIoFrame(request_id, (NSString*)op,
+                                          [NSString stringWithUTF8String:
+                                                        xiaotu::host::kNativeIoStatusCanceled],
+                                          [NSString stringWithUTF8String:
+                                                        xiaotu::host::kNativeIoCodeUserCancel],
+                                          nil, nil, 0, 0));
+      return;
+    }
+    NSURL* url = panel.URL;
+    NSString* key = url.path.stringByStandardizingPath ?: url.path;
+    const auto queued_at = std::chrono::steady_clock::now();
+    XiaotuNativeIoRunner().post(XiaotuStdString(key), [request_id, op, url, base64, queued_at] {
+      if (!XiaotuNativeIoRegistry().is_live(XiaotuStdString(request_id))) {
+        XiaotuNativeIoRegistry().finish(XiaotuStdString(request_id));
+        return;
+      }
+      const auto started_at = std::chrono::steady_clock::now();
+      NSData* data = nil;
+      if (base64.length == 0) {
+        data = [NSData data];
+      } else {
+        data = [[NSData alloc] initWithBase64EncodedString:base64 options:0];
+      }
+      if (data == nil) {
+        XiaotuFinishNativeIo(
+            request_id,
+            XiaotuNativeIoFrame(request_id, (NSString*)op,
+                                [NSString stringWithUTF8String:xiaotu::host::kNativeIoStatusError],
+                                [NSString stringWithUTF8String:
+                                              xiaotu::host::kNativeIoCodeDecodeFailed],
+                                @"导出内容不是合法的 base64", nil,
+                                XiaotuElapsedMs(queued_at, started_at),
+                                XiaotuElapsedMs(started_at, std::chrono::steady_clock::now())));
+        return;
+      }
+      NSError* error = nil;
+      if (![data writeToURL:url options:NSDataWritingAtomic error:&error]) {
+        XiaotuFinishNativeIo(
+            request_id,
+            XiaotuNativeIoFrame(request_id, (NSString*)op,
+                                [NSString stringWithUTF8String:xiaotu::host::kNativeIoStatusError],
+                                [NSString stringWithUTF8String:
+                                              xiaotu::host::kNativeIoCodeWriteFailed],
+                                @"写入文件失败", nil,
+                                XiaotuElapsedMs(queued_at, started_at),
+                                XiaotuElapsedMs(started_at, std::chrono::steady_clock::now())));
+        return;
+      }
+      XiaotuFinishNativeIo(
+          request_id,
+          XiaotuNativeIoFrame(request_id, (NSString*)op,
+                              [NSString stringWithUTF8String:xiaotu::host::kNativeIoStatusOk],
+                              [NSString stringWithUTF8String:xiaotu::host::kNativeIoCodeOk], nil,
+                              @{@"bytes" : @(data.length)},
+                              XiaotuElapsedMs(queued_at, started_at),
+                              XiaotuElapsedMs(started_at, std::chrono::steady_clock::now())));
+    });
+  };
+
+  if (self.window != nil) {
+    [panel beginSheetModalForWindow:self.window completionHandler:done];
+  } else {
+    [panel beginWithCompletionHandler:done];
+  }
+}
+
+@end
 
 @interface XiaotuOpenPanelDelegate : NSObject <WKUIDelegate>
 @end
@@ -232,6 +591,9 @@ static NSDictionary* XiaotuKeychainDelete(void) {
 // 进程带 0 个可见窗口继续活着，Dock 图标一直挂着。这里显式补上终止。
 // dispatch_async 是避免在关闭通知回调里重入 AppKit 的关闭流程。
 - (void)windowWillClose:(NSNotification*)notification {
+  (void)notification;
+  XiaotuNativeIoRegistry().clear();
+  g_native_io_webview = nil;
   dispatch_async(dispatch_get_main_queue(), ^{
     [NSApp terminate:nil];
   });
@@ -700,6 +1062,14 @@ void EnsureShellWindow(const std::string& title) {
   [controller addScriptMessageHandlerWithReply:g_keychainHandler
                                   contentWorld:[WKContentWorld pageWorld]
                                           name:@"xiaotuKeychain"];
+  // native_io：请求经 WithReply 进入主线程，结果用 window.__xiaotuNativeIoResult 推回。
+  static XiaotuNativeIoHandler* g_nativeIoHandler = nil;
+  if (g_nativeIoHandler == nil) {
+    g_nativeIoHandler = [[XiaotuNativeIoHandler alloc] init];
+  }
+  [controller addScriptMessageHandlerWithReply:g_nativeIoHandler
+                                  contentWorld:[WKContentWorld pageWorld]
+                                          name:@"native_io"];
   configuration.userContentController = controller;
   WKWebView* webview = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
   // UIDelegate 是 weak，静态变量负责持有；没有它，导入按钮的 fileInput.click() 不会弹面板。
@@ -712,9 +1082,25 @@ void EnsureShellWindow(const std::string& title) {
   [window setContentView:webview];
   script_handler.webview = webview;
   script_handler.window = window;
+  g_nativeIoHandler.webview = webview;
+  g_nativeIoHandler.window = window;
+  g_native_io_webview = webview;
   [window center];
   g_shell_window = window;
   g_shell_webview = webview;
+  // 诊断开关：验证大文件 IO 期间主线程 run loop 是否仍在转。
+  if (getenv("XIAOTU_SHELL_UI_HEARTBEAT") != nullptr) {
+    static NSTimer* heartbeat = nil;
+    if (heartbeat == nil) {
+      heartbeat = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                  repeats:YES
+                                                    block:^(NSTimer* timer) {
+                                                      (void)timer;
+                                                      static unsigned long long seq = 0;
+                                                      NSLog(@"[xiaotu] UI心跳 seq=%llu", ++seq);
+                                                    }];
+    }
+  }
 }
 
 }  // namespace

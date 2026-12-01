@@ -2,19 +2,22 @@
  * 由 core.js 拆出；浏览器走 Blob，macOS 交 WKWebView，Windows WebView2 走原生对话框。
  */
 import { API_BASE, showNotice } from "./core_state.js";
+import {
+  isNativeIoBridgeAvailable,
+  openUrl as nativeOpenUrl,
+  saveFile as nativeSaveFile,
+  saveTextFile as nativeSaveTextFile,
+} from "./native_io.js";
 
   // Windows WebView2 壳检测：chrome.webview + hostObjects 存在
   export function isWinWebview() {
     return !!(window.chrome && window.chrome.webview && window.chrome.webview.hostObjects);
   }
-  // 用系统默认浏览器打开外链：Windows 走壳的 native_io.openUrl，其余用 window.open
+  // 用系统默认浏览器打开外链：桌面壳走 native_io 的同步触发通道，浏览器用 window.open
   export function openExternalUrl(url) {
     if (!url) return;
     try {
-      if (isWinWebview()) {
-        window.chrome.webview.hostObjects.native_io.openUrl(url);
-        return;
-      }
+      if (isNativeIoBridgeAvailable() && nativeOpenUrl(url)) return;
       window.open(url, "_blank", "noopener");
     } catch (error) {
       showNotice("打开链接失败：" + (error && error.message ? error.message : url), "error");
@@ -50,15 +53,14 @@ import { API_BASE, showNotice } from "./core_state.js";
     const text = await response.text();
     const content = "\uFEFF" + text;
     const handlers = window.webkit && window.webkit.messageHandlers;
-    if (handlers && handlers.xiaotuExport) {
-      handlers.xiaotuExport.postMessage({ filename, content });
+    if (isNativeIoBridgeAvailable()) {
+      const b64 = await blobToBase64(new Blob([content], { type: "text/csv;charset=utf-8" }));
+      const ok = await nativeSaveFile(filename, b64);
+      if (ok === false) return;  // 用户取消保存：静默返回，不弹错误
       return;
     }
-    if (isWinWebview()) {
-      const nativeIo = await window.chrome.webview.hostObjects.native_io;
-      const b64 = await blobToBase64(new Blob([content], { type: "text/csv;charset=utf-8" }));
-      const ok = await nativeIo.saveFile(filename, b64);
-      if (ok === false) return;  // 用户取消保存：静默返回，不弹错误
+    if (handlers && handlers.xiaotuExport) {
+      handlers.xiaotuExport.postMessage({ filename, content });
       return;
     }
     const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
@@ -98,13 +100,12 @@ import { API_BASE, showNotice } from "./core_state.js";
     const filename = match ? match[1] : "report.xlsx";
     const bytes = new Uint8Array(await response.arrayBuffer());
     const handlers = window.webkit && window.webkit.messageHandlers;
-    if (handlers && handlers.xiaotuExport) {
-      handlers.xiaotuExport.postMessage({ filename, contentBase64: toBase64(bytes) });
+    if (isNativeIoBridgeAvailable()) {
+      await nativeSaveFile(filename, toBase64(bytes));  // 取消保存时静默返回
       return;
     }
-    if (isWinWebview()) {
-      const nativeIo = await window.chrome.webview.hostObjects.native_io;
-      await nativeIo.saveFile(filename, toBase64(bytes));  // 取消保存时静默返回
+    if (handlers && handlers.xiaotuExport) {
+      handlers.xiaotuExport.postMessage({ filename, contentBase64: toBase64(bytes) });
       return;
     }
     const blob = new Blob([bytes], {
@@ -120,27 +121,20 @@ import { API_BASE, showNotice } from "./core_state.js";
     URL.revokeObjectURL(url);
   }
 
-  // 文本类导出（错误清单等）：macOS 交原生，Windows WebView2 走原生对话框，浏览器走 Blob。
-  export function saveText(filename, text) {
+  // 文本类导出（错误清单等）：桌面壳走 native_io Promise 桥，浏览器走 Blob。
+  export async function saveText(filename, text) {
     const content = "\uFEFF" + text;
+    if (isNativeIoBridgeAvailable()) {
+      try {
+        await nativeSaveTextFile(filename, content);
+      } catch (error) {
+        showNotice(error.message, "error");
+      }
+      return;
+    }
     const handlers = window.webkit && window.webkit.messageHandlers;
     if (handlers && handlers.xiaotuExport) {
       handlers.xiaotuExport.postMessage({ filename, content });
-      return;
-    }
-    if (isWinWebview()) {
-      // hostObjects 下的对象是异步代理，不保证有 .then，统一用 async 函数包一层
-      (async () => {
-        try {
-          const nativeIo = await window.chrome.webview.hostObjects.native_io;
-          const b64 = await blobToBase64(
-            new Blob([content], { type: "text/plain;charset=utf-8" })
-          );
-          await nativeIo.saveFile(filename, b64);
-        } catch (error) {
-          showNotice(error.message, "error");
-        }
-      })();
       return;
     }
     const blob = new Blob([content], { type: "text/csv;charset=utf-8" });

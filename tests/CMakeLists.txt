@@ -109,6 +109,16 @@ target_include_directories(xiaotu_endpoint_parse_smoke
 
 add_test(NAME endpoint_parse_smoke COMMAND xiaotu_endpoint_parse_smoke)
 
+# native_io 异步 IPC 共享层：固定线程池、同文件串行、request_id 取消语义。
+# 纯头文件实现，mac/Linux 上即可回归，不依赖 WebView。
+add_executable(xiaotu_native_io_ipc_test
+               "${CMAKE_CURRENT_SOURCE_DIR}/native_io_ipc_test.cpp")
+target_include_directories(xiaotu_native_io_ipc_test
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/common")
+target_link_libraries(xiaotu_native_io_ipc_test PRIVATE Threads::Threads)
+
+add_test(NAME native_io_ipc COMMAND xiaotu_native_io_ipc_test)
+
 add_executable(xiaotu_update_smoke "${CMAKE_CURRENT_SOURCE_DIR}/update_smoke.cpp")
 target_link_libraries(xiaotu_update_smoke PRIVATE xiaotu_core)
 target_compile_definitions(xiaotu_update_smoke PRIVATE

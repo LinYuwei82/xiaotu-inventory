@@ -5,7 +5,8 @@ import { API_BASE, showNotice, state } from "./core_state.js";
 import { escapeHtml } from "./core_format.js";
 import { askAlert, askConfirm } from "./core_dialog.js";
 import { api } from "./core_api.js";
-import { downloadXlsx, isWinWebview } from "./core_export.js";
+import { downloadXlsx } from "./core_export.js";
+import { base64ToBytes, isNativeIoBridgeAvailable, openFile } from "./native_io.js";
 
   // 期初导入：库存 / 应收 / 应付 / 资金账户四类，有业务流水后服务端会拒绝。
   export async function openingPage(mount) {
@@ -109,17 +110,12 @@ import { downloadXlsx, isWinWebview } from "./core_export.js";
             showNotice(error.message, "error");
           }
         };
-        // Windows WebView2：走原生打开对话框
-        if (isWinWebview()) {
+        // 桌面壳（Windows WebView2 / macOS WKWebView）：走原生异步打开桥
+        if (isNativeIoBridgeAvailable()) {
           try {
-            const nativeIo = await window.chrome.webview.hostObjects.native_io;
-            const resultJson = await nativeIo.openFile("Excel 文件", "*.xlsx");
-            const result = JSON.parse(resultJson);
-            if (!result.ok) return;
-            const binary = atob(result.base64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            const file = new File([bytes], result.name, {
+            const result = await openFile("Excel 文件", "*.xlsx");
+            if (!result) return;
+            const file = new File([base64ToBytes(result.base64)], result.name, {
               type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             });
             await runOpeningImport(file);
