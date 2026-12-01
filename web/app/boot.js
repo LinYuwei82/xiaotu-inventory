@@ -4,11 +4,14 @@
 import { API_BASE, can, editionAllows, main, nav, notice, showNotice, state } from "./core_state.js";
 import { escapeHtml } from "./core_format.js";
 import { flushActiveDraft, updateNetworkBanner } from "./core_draft.js";
-import { api, loadScript } from "./core_api.js";
+import { api, loadScript, setUnauthorizedHandler } from "./core_api.js";
 import { clearRememberToken, hasUnsaved, keychainAvailable, keychainCall, saveRememberToken } from "./core.js";
 import { buildNav, expandGroup, goToPage, handleHashChange, hashPageKey, mountPage, navHtml, readNavState, replaceHash, writeNavState } from "./shell.js";
 import { FIXED_PAGES } from "./pages.js";
 import { blockMandatoryUpdate, maybeReportInstallResultOnce, requestNativeUpdateStatus } from "./update_bridge.js";
+
+// 401 会话过期时由 core_api 回调，依赖方向改为 boot -> core_api，消除循环。
+setUnauthorizedHandler(renderLogin);
 
   export function clearBootstrapHash() {
     if (location.hash) {

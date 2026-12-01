@@ -3,10 +3,21 @@
  * URL 拼参与已合并档案过滤。
  * 由 core.js 拆出；所有后端读写都从这里出入。
  */
-import { renderLogin } from "./boot.js";
 import { askConfirm } from "./core_dialog.js";
 import { flushActiveDraft, stopDraftTimer } from "./core_draft.js";
 import { API_BASE, EDITION_CAPS, state } from "./core_state.js";
+
+  /**
+   * 401 会话过期时的 UI 回调。由 boot 在启动时注册，
+   * 避免 core_api 反向依赖 boot 形成 import 环。
+   * @type {((message: string) => void) | null}
+   */
+  let unauthorizedHandler = null;
+
+  /** @param {(message: string) => void} handler */
+  export function setUnauthorizedHandler(handler) {
+    unauthorizedHandler = handler;
+  }
 
   /** @typedef {import("./types.js").ApiError} ApiError */
 
@@ -110,7 +121,7 @@ import { API_BASE, EDITION_CAPS, state } from "./core_state.js";
           // 会话过期：先把当前表单落到本地，重新登录后可接着填。
           flushActiveDraft();
           stopDraftTimer();
-          renderLogin("登录已过期，请重新登录");
+          if (unauthorizedHandler) unauthorizedHandler("登录已过期，请重新登录");
         }
         const message = payload && payload.message ? payload.message : "HTTP " + response.status;
         const error = apiError(message);
