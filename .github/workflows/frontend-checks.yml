@@ -31,3 +31,5 @@ jobs:
         run: npm run typecheck
       - name: Import cycles
         run: npm run check:cycles
+      - name: DOM smoke (401 / normal)
+        run: npm run test:web

@@ -2,11 +2,13 @@
   "name": "xiaotu-inventory-frontend-checks",
   "version": "0.0.0",
   "private": true,
+  "type": "module",
   "description": "仅用于前端类型检查与 import 循环检查；不参与 cmake 构建，也不是配置期依赖",
   "scripts": {
     "typecheck": "tsc -p web/tsconfig.json --noEmit",
     "check:cycles": "node tools/frontend/check_import_cycles.mjs",
-    "check:frontend": "npm run typecheck && npm run check:cycles"
+    "test:web": "node --test web/tests/",
+    "check:frontend": "npm run typecheck && npm run check:cycles && npm run test:web"
   },
   "devDependencies": {
     "typescript": "5.9.3"
