@@ -280,6 +280,8 @@ prefetch = true
 
 完整说明、systemd 单元与运维步骤见 [docs/部署与配置.md](docs/部署与配置.md)，示例见 `deploy/config.toml.example`、`deploy/systemd/xiaotu.service`。
 
+Linux 只支持用户级安装（程序与数据放在用户可写目录，不需要 sudo）；系统级安装（`/opt`、`/usr`、包管理器安装、root 运行）不在支持范围，边界见 [docs/发行与安装说明.md](docs/发行与安装说明.md)。
+
 浏览器访问 `http://<本机 IP>:8080/`，用 `admin` 和新口令登录。局域网其他机器访问时把 IP 换成本机地址；若前面有 TLS 反向代理，带上 `X-Forwarded-Proto: https`，会话 Cookie 会自动加 `Secure`。
 
 并发能力有可复现的压测脚本与结论：`tools/loadtest/mixed_load.py` 模拟 10–30 个用户混合读写，核对单据号与库存一致性，方法与实测数据见 [docs/并发压测.md](docs/并发压测.md)。
