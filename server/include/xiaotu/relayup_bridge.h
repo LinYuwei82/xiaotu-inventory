@@ -43,6 +43,16 @@ struct RelayupUpdateOutcome {
 bool relayup_compiled();
 bool relayup_handoff_active();
 
+// 构建与安装层面的 relayup 能力快照。/api/diagnostics 用它让运维在点"安装更新"
+// 之前就能发现"这个包没有更新器"，不必等到运行时 503 才排查。
+struct RelayupDiagnostics {
+  bool compiled = false;         // 构建是否链接了 relayup
+  std::string policy;            // 构建策略：auto / required / off
+  bool updater_present = false;  // 可执行文件旁是否存在 relayup/relayup_app.exe
+  std::string updater_path;      // 期望的更新器路径（可执行文件未知时为空）
+};
+RelayupDiagnostics relayup_diagnose(const std::filesystem::path& executable);
+
 // relayup_load_config 失败原因。调用方据此返回可区分的错误码，避免"构建没编进来"
 // 和"安装包缺 updater"都归成 RELAYUP_UNAVAILABLE，导致运维无法判断该修构建还是修包。
 enum class RelayupConfigError {

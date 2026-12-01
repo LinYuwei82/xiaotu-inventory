@@ -77,6 +77,9 @@ add_library(xiaotu_relayup_bridge STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/relayup_bridge.cpp")
 target_include_directories(xiaotu_relayup_bridge PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(xiaotu_relayup_bridge PUBLIC xiaotu_core)
+# 构建策略写进二进制：/api/diagnostics 要能说明"这个包为什么没有更新器"。
+target_compile_definitions(xiaotu_relayup_bridge PRIVATE
+  "XIAOTU_RELAYUP_POLICY_STR=\"${XIAOTU_RELAYUP_POLICY}\"")
 if(XIAOTU_WITH_RELAYUP)
   set_target_properties(xiaotu_relayup_bridge PROPERTIES
     CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)

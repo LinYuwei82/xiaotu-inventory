@@ -13,9 +13,11 @@
 #include "xiaotu/http_json.h"
 #include "xiaotu/http_server.h"
 #include "xiaotu/migrations.h"
+#include "xiaotu/relayup_bridge.h"
 #include "xiaotu/resources.h"
 #include "xiaotu/services.h"
 #include "xiaotu/update.h"
+#include "xiaotu/update_install.h"
 
 namespace xiaotu {
 
@@ -130,6 +132,13 @@ void HttpServer::register_health_routes() {
                              : info_.backup_dir;
     body["database_bytes"] = database_bytes;
     body["listen"] = listen;
+    // 更新器能力快照：编译策略、是否链接 relayup、安装目录是否带 updater。
+    // 让运维在点「安装更新」之前就能发现缺组件，而不是等到 503。
+    const RelayupDiagnostics relayup = relayup_diagnose(current_executable_path());
+    body["relayup"] = {{"compiled", relayup.compiled},
+                       {"policy", relayup.policy},
+                       {"updater_present", relayup.updater_present},
+                       {"updater_path", relayup.updater_path}};
     body["user"] = current_context().user;
     body["role"] = current_context().role;
     json_ok(res, body);

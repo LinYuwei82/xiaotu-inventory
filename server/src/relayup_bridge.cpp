@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <system_error>
 
 #include "xiaotu/log.h"
 #include "xiaotu/platform.h"
@@ -48,6 +49,19 @@ bool env_flag(const char* name) {
   return text == "1" || text == "true" || text == "TRUE" || text == "yes";
 }
 
+// 更新器路径：环境变量优先，否则 <可执行文件目录>/relayup/relayup_app.exe。
+// 配置加载与诊断共用同一套解析，避免两处判断不一致。
+std::filesystem::path resolve_updater_path(const std::filesystem::path& executable) {
+  const std::string updater_env = env_value("XIAOTU_RELAYUP_UPDATER");
+  if (!updater_env.empty()) {
+    return path_from_utf8(updater_env);
+  }
+  if (executable.empty()) {
+    return {};
+  }
+  return executable.parent_path() / "relayup" / "relayup_app.exe";
+}
+
 }  // namespace
 
 bool relayup_compiled() {
@@ -56,6 +70,23 @@ bool relayup_compiled() {
 #else
   return false;
 #endif
+}
+
+RelayupDiagnostics relayup_diagnose(const std::filesystem::path& executable) {
+  RelayupDiagnostics info;
+  info.compiled = relayup_compiled();
+#if defined(XIAOTU_RELAYUP_POLICY_STR)
+  info.policy = XIAOTU_RELAYUP_POLICY_STR;
+#else
+  info.policy = "unknown";
+#endif
+  const std::filesystem::path updater = resolve_updater_path(executable);
+  if (!updater.empty()) {
+    info.updater_path = path_to_utf8(updater);
+    std::error_code ignored;
+    info.updater_present = std::filesystem::is_regular_file(updater, ignored);
+  }
+  return info;
 }
 
 bool relayup_load_config(const std::filesystem::path& data_dir,
@@ -96,11 +127,7 @@ bool relayup_load_config(const std::filesystem::path& data_dir,
     return false;
   }
 
-  std::filesystem::path updater;
-  const std::string updater_env = env_value("XIAOTU_RELAYUP_UPDATER");
-  updater = updater_env.empty()
-                ? executable.parent_path() / "relayup" / "relayup_app.exe"
-                : path_from_utf8(updater_env);
+  const std::filesystem::path updater = resolve_updater_path(executable);
   if (!std::filesystem::is_regular_file(updater)) {
     error_code = RelayupConfigError::updater_missing;
     error = "找不到 relayup 更新器：" + path_to_utf8(updater) +
