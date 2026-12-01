@@ -112,8 +112,13 @@ relayup 的语义是“宿主决定更新 → 调 `apply_and_relaunch` → 宿�
   `relayup_app.exe` 复制到数据目录 `relayup-shell/updater/`，从安装根之外拉起更新器。
 - server 一并替换：绿色版以整包为更新单位，新 server 启动时照常跑 schema 迁移；
   新壳等到 server + WebView2 就绪才 `ready`，失败则整树回滚（旧 server 一起回来）。
-- 发布：`SHELL_UPDATE_MODE=auto` 在绿色包存在时发布 `file+tree`；只发单文件用 `file`，
-  多文件 / 跨 DLL 用 `inno`，只改服务端用 `skip`。
+- 发布：`SHELL_UPDATE_MODE=auto` 在同时有安装包与绿色包时发布 `full`——壳清单写
+  `artifacts.setup + artifacts.shell-tree`、**不写 shell**：安装版因没有 shell 可选项
+  回落到 setup（Inno 全量，壳与 server 一起换），绿色版仍选 shell-tree 整树替换。
+  全量发布不能只写 shell：安装版选到 `shell` 时 relayup `file` 模式只替换
+  `xiaotu-shell.exe`，server 会永远停在旧版，服务端业务修复传不到安装版用户。
+  只发单文件用 `file`（仅限“只改壳”的紧急热修），没有 setup 的壳专发包用
+  `file+tree`，只发安装包用 `inno`，只改服务端用 `skip`。
 
 ## P1 验证状态（2026-12-01）
 

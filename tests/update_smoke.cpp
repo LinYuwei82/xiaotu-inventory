@@ -509,6 +509,20 @@ int main() {
             win_tree_manifest.artifact_role == "shell",
         "未偏好整树时仍取 shell 单文件（安装版）");
 
+  // 全量发布：壳清单写 setup + shell-tree、不写 shell。安装版缺 shell 时必须回落
+  // setup 走 Inno 全量（壳与 server 一起换），否则 server 会永远停在旧版；
+  // 绿色版仍取 shell-tree 整树。
+  auto win_full = win_tree;
+  win_full["platforms"]["windows"]["artifacts"].erase("shell");
+  xiaotu::UpdateManifest win_full_manifest;
+  check(xiaotu::parse_manifest(win_full, "windows", win_full_manifest, error, false, true, false) &&
+            win_full_manifest.artifact_role == "setup" &&
+            win_full_manifest.url.find("win64-setup.exe") != std::string::npos,
+        "安装版缺 shell 时回落 setup（Inno 全量，server 随壳更新）");
+  check(xiaotu::parse_manifest(win_full, "windows", win_full_manifest, error, true, true, true) &&
+            win_full_manifest.artifact_role == "shell-tree",
+        "绿色版在全量清单仍取 shell-tree");
+
   xiaotu::UpdateManifest first_manifest;
   check(xiaotu::parse_manifest(v2_base_manifest(), first_manifest, error) &&
             first_manifest.platform == "macos",

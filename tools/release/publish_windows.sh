@@ -333,9 +333,16 @@ if [ -n "$RELEASE_NOTES_URL" ]; then
 fi
 
 # ---- 壳专属更新：v2 shell 清单 + relayup 单文件源 ----
-# file：清单写 artifacts.shell，安装版走 relayup file 模式只替换 xiaotu-shell.exe；
-# file+tree：同时发布 artifacts.shell-tree，绿色版走 relayup archive 模式整树替换；
-# inno：清单写 artifacts.setup，多文件 / 跨 DLL 版本走 Inno 安装包；
+# full：清单写 artifacts.setup + artifacts.shell-tree（**不写 shell**）。
+#   安装版没有 shell 可选项，回落到 setup 走 Inno 全量：壳与 server 一起换；
+#   绿色版仍按 shell-tree 走 relayup archive 整树替换。
+#   全量发布必须用 full：安装版若选到 artifacts.shell，relayup file 模式只替换
+#   xiaotu-shell.exe，server 会永远停在旧版，服务端业务修复传不到安装版用户。
+# file：清单只写 artifacts.shell，安装版 relayup file 模式只换壳；
+#   仅用于“只改壳”的紧急热修（server 本次不更新）。
+# file+tree：同时发布 artifacts.shell-tree，绿色版走 relayup archive 整树替换；
+#   用于没有 setup 的壳专发包。
+# inno：清单只写 artifacts.setup；安装版可用，但绿色版无法更新，优先用 full。
 # skip：本次不动壳清单（例如只改服务端、不想触发壳重启）。
 SHELL_UPDATE_MODE="${SHELL_UPDATE_MODE:-auto}"
 SHELL_ARTIFACT_LOCAL=""
@@ -355,7 +362,9 @@ SHELL_TREE_SIG_KEY="$SHELL_TREE_MANIFEST_KEY.sig"
 
 if [ "$NOTES_ONLY" != "true" ]; then
   if [ "$SHELL_UPDATE_MODE" = "auto" ]; then
-    if [ -f "$ZIP_PATH" ]; then
+    if [ -f "$ZIP_PATH" ] && [ -f "$SETUP_PATH" ]; then
+      SHELL_UPDATE_MODE="full"
+    elif [ -f "$ZIP_PATH" ]; then
       SHELL_UPDATE_MODE="file+tree"
     elif [ -f "$SETUP_PATH" ]; then
       SHELL_UPDATE_MODE="inno"
@@ -364,7 +373,7 @@ if [ "$NOTES_ONLY" != "true" ]; then
     fi
   fi
   case "$SHELL_UPDATE_MODE" in
-    file|file+tree)
+    file|file+tree|full)
       [ -f "$ZIP_PATH" ] || { echo "SHELL_UPDATE_MODE=$SHELL_UPDATE_MODE 需要绿色包：$ZIP_PATH" >&2; exit 1; }
       SHELL_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-shell-${VERSION}-win64.exe"
       python3 - "$ZIP_PATH" "$SHELL_ARTIFACT_LOCAL" <<'PY_SHELL_EXTRACT'
@@ -393,9 +402,15 @@ PY_SHELL_EXTRACT
       python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
         --manifest "$SHELL_RELAYUP_MANIFEST_LOCAL" --signature "$SHELL_RELAYUP_SIG_LOCAL" \
         --pub "$SIGNING_PUB" --artifact "$SHELL_ARTIFACT_LOCAL"
-      SHELL_ARTIFACTS=("shell=$SHELL_ARTIFACT_LOCAL")
+      if [ "$SHELL_UPDATE_MODE" = "full" ]; then
+        # 全量发布不给安装版 shell 选项：安装版回落到 setup（Inno 全量），
+        # 壳与 server 一起更新；单文件壳产物仍上传，留给 feed 与后续热修。
+        SHELL_ARTIFACTS=("setup=$SETUP_PATH")
+      else
+        SHELL_ARTIFACTS=("shell=$SHELL_ARTIFACT_LOCAL")
+      fi
 
-      if [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
+      if [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
         # 绿色版整树归档：去掉标准 zip 的顶层目录，根目录即安装根内容。
         SHELL_TREE_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-shell-${VERSION}-win64-tree.zip"
         SHELL_TREE_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-shell-${VERSION}-win64-tree.zip"
@@ -449,7 +464,7 @@ PY_SHELL_EXTRACT
       echo "[shell] SHELL_UPDATE_MODE=skip：本次不发布壳更新清单"
       ;;
     *)
-      echo "SHELL_UPDATE_MODE 必须是 file / file+tree / inno / skip：$SHELL_UPDATE_MODE" >&2; exit 1 ;;
+      echo "SHELL_UPDATE_MODE 必须是 full / file / file+tree / inno / skip：$SHELL_UPDATE_MODE" >&2; exit 1 ;;
   esac
 fi
 
@@ -634,7 +649,7 @@ if [ "$OSS_SKIP" != "true" ]; then
   oss_upload "$MANIFEST_LOCAL" "$MANIFEST_KEY" \
     "no-cache, max-age=60" "application/json"
   if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
+    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
       echo "===== ④d 上传壳单文件 → $SHELL_ARTIFACT_KEY"
       oss_upload "$SHELL_ARTIFACT_LOCAL" "$SHELL_ARTIFACT_KEY" \
         "public, max-age=31536000, immutable" "application/octet-stream"
@@ -679,7 +694,7 @@ else
     echo "===== ④ [dry-run] 将上传 $RELAYUP_ARTIFACT_KEY + $RELAYUP_MANIFEST_KEY"
   fi
   if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
+    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
       echo "===== ④ [dry-run] 将上传 $SHELL_ARTIFACT_KEY + $SHELL_RELAYUP_MANIFEST_KEY"
     fi
     if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
@@ -731,9 +746,12 @@ if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
   # 变量名必须用 ${} 包住：macOS 自带 bash 3.2 在 UTF-8 locale 下会把紧跟其后的
   # 全角括号首字节并进变量名，set -u 时报 "SHELL_UPDATE_MODE\xef: unbound variable"。
   echo "壳清单（${SHELL_UPDATE_MODE}）：          $CDN_DOMAIN/$SHELL_MANIFEST_KEY"
-  if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
+  if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
     echo "  壳 relayup 清单：          $CDN_DOMAIN/$SHELL_RELAYUP_MANIFEST_KEY"
     echo "  壳单文件：                $CDN_DOMAIN/$SHELL_ARTIFACT_KEY"
+  fi
+  if [ "$SHELL_UPDATE_MODE" = "full" ] || [ "$SHELL_UPDATE_MODE" = "inno" ]; then
+    echo "  安装版通道（setup）：      $SETUP_PUBLIC_URL"
   fi
   if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
     echo "  壳整树 relayup 清单：      $CDN_DOMAIN/$SHELL_TREE_MANIFEST_KEY"

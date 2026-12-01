@@ -386,10 +386,11 @@ jobs:
             --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
 
           # 壳更新：独立 v2 壳清单 + relayup 源。
-          #   shell      → 安装版 file 模式，只替换 xiaotu-shell.exe
-          #   shell-tree → 绿色版 archive 模式，整树替换（根目录即安装根内容）
-          # 多文件 / 跨 DLL 版本改发 setup（Inno 通道），由 publish_windows.sh 的
-          # SHELL_UPDATE_MODE=inno 覆盖；CI 全量发布默认 file+tree。
+          #   全量发布给安装版 setup（Inno 全量，壳与 server 一起换）、给绿色版
+          #   shell-tree（relayup archive 整树替换）。清单里**不写 shell**：安装版若
+          #   选到 artifacts.shell，file 模式只替换 xiaotu-shell.exe，server 会永远
+          #   停在旧版，服务端业务修复传不到安装版用户。
+          #   只改壳的紧急热修由 publish_windows.sh SHELL_UPDATE_MODE=file 发布。
           $shellTmp = Join-Path $env:RUNNER_TEMP "shell-extract"
           Remove-Item -LiteralPath $shellTmp -Recurse -Force -ErrorAction SilentlyContinue
           Expand-Archive -Path "dist/xiaotu-inventory-$v-win64.zip" -DestinationPath $shellTmp
@@ -412,12 +413,12 @@ jobs:
           python tools/release/manifest_v2.py generate `
             --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
             --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-            --artifact "shell=dist/xiaotu-shell-$v-win64.exe" `
+            --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip" `
             --key $keyPath --out dist/shell/manifest.json @notesArgs
           python tools/release/manifest_v2.py verify `
             --manifest dist/shell/manifest.json --key $keyPath `
-            --artifact "shell=dist/xiaotu-shell-$v-win64.exe" `
+            --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
           $pubHex = (python tools/release/manifest_v2.py pubkey --key $keyPath) -replace '.*：', ''
           "PUB_HEX=$pubHex" | Out-File -FilePath $env:GITHUB_ENV -Append
