@@ -158,6 +158,10 @@ else()
     message(FATAL_ERROR "发布构建（XIAOTU_RELEASE_BUILD=ON）不能使用开发默认构建号 ${XIAOTU_DEFAULT_BUILD}，请用 gen_build.py 生成")
   endif()
   # 只对本次配置生效：避免缓存把发布态带到同一目录后续的开发构建。
+  # 用普通变量记录发布态（unset CACHE 后 cache 变量在文件后半段不再可见）。
+  if (XIAOTU_RELEASE_BUILD)
+    set(XIAOTU_RELEASE_BUILD_EFFECTIVE ON)
+  endif()
   unset(XIAOTU_RELEASE_BUILD CACHE)
   # 让下面的壳目标 compile_definitions 也能拿到
   set(XIAOTU_BUILD "${_build_epoch}")
@@ -191,31 +195,64 @@ endif()
 
 # ---- relayup（壳单文件自更新，P0）----
 # 壳的更新器和 server 共用一份 C++ relayup 源码，但产品名 / feed / work_root 独立。
-# 链接找不到源码时自动关闭，壳回落 Inno / 绿色包通道（编译 stub，不中断构建）。
-set(XIAOTU_SHELL_WITH_RELAYUP ON CACHE BOOL "壳单文件自更新：链接 relayup")
+# 顶层构建时沿用根 CMakeLists 的 XIAOTU_RELAYUP_POLICY；独立构建（cmake -S shell/win）
+# 用同一套语义：auto 找不到就告警关闭，required 直接失败，off 明确不接入。
+if(NOT DEFINED XIAOTU_RELAYUP_POLICY)
+  set(XIAOTU_RELAYUP_POLICY "auto")
+endif()
+if(NOT XIAOTU_RELAYUP_POLICY MATCHES "^(auto|required|off)$")
+  message(FATAL_ERROR "XIAOTU_RELAYUP_POLICY 只能是 auto / required / off：${XIAOTU_RELAYUP_POLICY}")
+endif()
+# 独立构建的发布态同样不允许静默降级（顶层构建根 CMakeLists 已处理）。
+if(XIAOTU_RELEASE_BUILD_EFFECTIVE AND XIAOTU_RELAYUP_POLICY STREQUAL "auto")
+  set(XIAOTU_RELAYUP_POLICY "required")
+endif()
+
 set(XIAOTU_RELAYUP_PUBKEY "HgCDvW0MQ32HFguQ/jW5fVtQh74lBsXMsyfo0sRLH1Y="
     CACHE STRING "relayup 壳清单 Ed25519 信任锚公钥（base64，32 字节）")
-if(XIAOTU_SHELL_WITH_RELAYUP AND NOT TARGET relayup_core)
-  set(XIAOTU_RELAYUP_DIR "" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）")
-  if(XIAOTU_RELAYUP_DIR STREQUAL "")
+set(XIAOTU_SHELL_WITH_RELAYUP OFF)
+if(XIAOTU_RELAYUP_POLICY STREQUAL "off")
+  message(STATUS "壳 relayup: 策略 off，壳回落 Inno / 绿色包通道")
+elseif(TARGET relayup_core)
+  # 顶层构建已接入，直接复用。
+  set(XIAOTU_SHELL_WITH_RELAYUP ON)
+else()
+  if(NOT DEFINED XIAOTU_RELAYUP_DIR)
+    set(XIAOTU_RELAYUP_DIR "" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）")
+  endif()
+  set(_shell_relayup_dir "")
+  if(NOT XIAOTU_RELAYUP_DIR STREQUAL "")
+    if(EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
+      set(_shell_relayup_dir "${XIAOTU_RELAYUP_DIR}")
+    else()
+      message(FATAL_ERROR "XIAOTU_RELAYUP_DIR 指向的目录没有 CMakeLists.txt：${XIAOTU_RELAYUP_DIR}")
+    endif()
+  endif()
+  if(_shell_relayup_dir STREQUAL "")
     foreach(_candidate "$ENV{XIAOTU_RELAYUP_DIR}"
-                       "${_repo_root}/../relayup"
-                       "${_repo_root}/third_party/relayup")
+                       "${_repo_root}/third_party/relayup"
+                       "${_repo_root}/../relayup")
       if(NOT _candidate STREQUAL "" AND EXISTS "${_candidate}/CMakeLists.txt")
-        set(XIAOTU_RELAYUP_DIR "${_candidate}" CACHE PATH
-            "relayup 源码目录（含 CMakeLists.txt）" FORCE)
+        set(_shell_relayup_dir "${_candidate}")
         break()
       endif()
     endforeach()
   endif()
-  if(XIAOTU_RELAYUP_DIR STREQUAL "" OR NOT EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
-    message(WARNING
-      "未找到 relayup 源码（可用 -DXIAOTU_RELAYUP_DIR=<目录> 指定），"
-      "壳单文件自更新关闭，回落 Inno / 绿色包通道。")
-    set(XIAOTU_SHELL_WITH_RELAYUP OFF)
+  if(_shell_relayup_dir STREQUAL "")
+    if(XIAOTU_RELAYUP_POLICY STREQUAL "required")
+      message(FATAL_ERROR
+        "relayup 策略为 required，但未找到源码（已查找 -DXIAOTU_RELAYUP_DIR、环境变量 "
+        "XIAOTU_RELAYUP_DIR、third_party/relayup、../relayup）。\n"
+        "  请用 -DXIAOTU_RELAYUP_DIR=<relayup 源码目录> 指定。")
+    else()
+      message(WARNING
+        "未找到 relayup 源码（策略 auto），壳单文件自更新关闭，回落 Inno / 绿色包通道。\n"
+        "  发布请用 -DXIAOTU_RELAYUP_POLICY=required 并指定 -DXIAOTU_RELAYUP_DIR。")
+    endif()
   else()
-    message(STATUS "壳 relayup: ${XIAOTU_RELAYUP_DIR}")
-    add_subdirectory("${XIAOTU_RELAYUP_DIR}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
+    message(STATUS "壳 relayup: ${_shell_relayup_dir}")
+    set(XIAOTU_SHELL_WITH_RELAYUP ON)
+    add_subdirectory("${_shell_relayup_dir}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
   endif()
 endif()
 

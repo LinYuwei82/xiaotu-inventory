@@ -96,39 +96,86 @@ message(STATUS "单机版壳：${XIAOTU_BUILD_SHELL}")
 add_subdirectory(modules/win_encoding)
 add_subdirectory(core)
 
-# C++ relayup v2 是 Windows 发布包的默认更新器：Windows 上默认开启，并自动查找
-# 仓库同级的 ../relayup（构建机布局）。macOS/Linux 不参与服务端 relayup 更新，
-# 默认不编译，避免把外部源码带进日常构建。找不到源码时自动关闭并给出警告，
-# 不要求调用方再传 XIAOTU_WITH_RELAYUP=ON。
+# C++ relayup v2 是 Windows 发布包的服务端更新器，源码在独立仓库里。配置阶段必须把
+# "有没有接入"变成显式状态，不能等到用户点安装更新才报 RELAYUP_UNAVAILABLE。
+#   auto     — 依次查找 -DXIAOTU_RELAYUP_DIR、环境变量 XIAOTU_RELAYUP_DIR、
+#              third_party/relayup、仓库同级 ../relayup；找到就接入，找不到告警关闭。
+#   required — 找不到源码直接失败；发布/出包构建自动使用该策略。
+#   off      — 显式不接入，配置日志明确记录。
+# 运行时未编译 relayup 会返回 RELAYUP_NOT_COMPILED（见 server/src/update_routes.cpp）。
 if(WIN32)
-  set(_xiaotu_relayup_default ON)
+  set(_xiaotu_relayup_default "auto")
 else()
-  set(_xiaotu_relayup_default OFF)
+  # macOS/Linux 不参与服务端 relayup 更新，避免把外部源码带进日常构建。
+  set(_xiaotu_relayup_default "off")
 endif()
-option(XIAOTU_WITH_RELAYUP "链接 C++ relayup v2 替换自更新器" ${_xiaotu_relayup_default})
+set(XIAOTU_RELAYUP_POLICY "${_xiaotu_relayup_default}" CACHE STRING "relayup 接入策略：auto|required|off")
+set_property(CACHE XIAOTU_RELAYUP_POLICY PROPERTY STRINGS auto required off)
+if(NOT XIAOTU_RELAYUP_POLICY MATCHES "^(auto|required|off)$")
+  message(FATAL_ERROR "XIAOTU_RELAYUP_POLICY 只能是 auto / required / off：${XIAOTU_RELAYUP_POLICY}")
+endif()
+# 发布态不允许"探测失败就静默降级"：除非调用方显式传 off，否则升级为 required。
+if(XIAOTU_RELEASE_BUILD_EFFECTIVE AND WIN32 AND XIAOTU_RELAYUP_POLICY STREQUAL "auto")
+  set(XIAOTU_RELAYUP_POLICY "required")
+  message(STATUS "发布构建：relayup 策略自动升级为 required")
+endif()
+
 set(XIAOTU_RELAYUP_DIR "" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）")
 # 与 shell/win 的 XIAOTU_UPDATE_PUBKEY 同源；重新生成密钥时两处一起换。
 set(XIAOTU_RELAYUP_PUBKEY "HgCDvW0MQ32HFguQ/jW5fVtQh74lBsXMsyfo0sRLH1Y="
     CACHE STRING "relayup 清单 Ed25519 信任锚公钥（base64，32 字节）")
-if(XIAOTU_WITH_RELAYUP AND XIAOTU_RELAYUP_DIR STREQUAL "")
-  foreach(_candidate "$ENV{XIAOTU_RELAYUP_DIR}"
-                     "${CMAKE_CURRENT_SOURCE_DIR}/../relayup"
-                     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/relayup")
-    if(NOT _candidate STREQUAL "" AND EXISTS "${_candidate}/CMakeLists.txt")
-      set(XIAOTU_RELAYUP_DIR "${_candidate}" CACHE PATH "relayup 源码目录（含 CMakeLists.txt）" FORCE)
-      break()
+
+set(XIAOTU_WITH_RELAYUP OFF)
+if(XIAOTU_RELAYUP_POLICY STREQUAL "off")
+  message(STATUS "relayup: 策略 off，不接入（本产物不支持服务端自动更新）")
+else()
+  set(_xiaotu_relayup_dir "")
+  # 1) 显式 -DXIAOTU_RELAYUP_DIR：指向错误直接失败，不静默回退到别的目录。
+  if(NOT XIAOTU_RELAYUP_DIR STREQUAL "")
+    if(EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
+      set(_xiaotu_relayup_dir "${XIAOTU_RELAYUP_DIR}")
+    else()
+      message(FATAL_ERROR "XIAOTU_RELAYUP_DIR 指向的目录没有 CMakeLists.txt：${XIAOTU_RELAYUP_DIR}")
     endif()
-  endforeach()
-endif()
-if(XIAOTU_WITH_RELAYUP)
-  if(XIAOTU_RELAYUP_DIR STREQUAL "" OR NOT EXISTS "${XIAOTU_RELAYUP_DIR}/CMakeLists.txt")
-    message(WARNING
-      "未找到 relayup 源码（可用 -DXIAOTU_RELAYUP_DIR=<目录> 指定），自动关闭 relayup 链接；"
-      "此时更新引擎默认值 relayup 会在运行时报 RELAYUP_UNAVAILABLE。")
-    set(XIAOTU_WITH_RELAYUP OFF)
+  endif()
+  # 2) 环境变量 → 3) 随仓库的 third_party/relayup → 4) 构建机同级布局 ../relayup
+  if(_xiaotu_relayup_dir STREQUAL "")
+    foreach(_candidate "$ENV{XIAOTU_RELAYUP_DIR}"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/third_party/relayup"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/../relayup")
+      if(NOT _candidate STREQUAL "" AND EXISTS "${_candidate}/CMakeLists.txt")
+        set(_xiaotu_relayup_dir "${_candidate}")
+        break()
+      endif()
+    endforeach()
+  endif()
+
+  if(_xiaotu_relayup_dir STREQUAL "")
+    if(XIAOTU_RELAYUP_POLICY STREQUAL "required")
+      message(FATAL_ERROR
+        "relayup 策略为 required，但未找到源码（已查找 -DXIAOTU_RELAYUP_DIR、环境变量 "
+        "XIAOTU_RELAYUP_DIR、third_party/relayup、../relayup）。\n"
+        "  发布/出包构建必须携带更新器：请克隆 relayup 后传 "
+        "-DXIAOTU_RELAYUP_DIR=<relayup 源码目录>；\n"
+        "  确需出不含自动更新的产物，请显式传 -DXIAOTU_RELAYUP_POLICY=off（不可用于发布）。")
+    else()
+      message(WARNING
+        "未找到 relayup 源码（策略 auto），本次产物不支持服务端自动更新；"
+        "运行时安装更新会返回 RELAYUP_NOT_COMPILED。\n"
+        "  发布请用 -DXIAOTU_RELAYUP_POLICY=required 并指定 -DXIAOTU_RELAYUP_DIR。")
+    endif()
   else()
-    message(STATUS "relayup: ${XIAOTU_RELAYUP_DIR}")
-    add_subdirectory("${XIAOTU_RELAYUP_DIR}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
+    # 打印源码版本：避免"链接到了另一份 relayup"却毫无提示。探测结果不写回 cache，
+    # 防止仓库搬家后仍沿用旧的绝对路径。
+    file(STRINGS "${_xiaotu_relayup_dir}/CMakeLists.txt" _relayup_project_line
+         REGEX "^[ \t]*project\\([ \t]*relayup")
+    set(_relayup_version "unknown")
+    if(_relayup_project_line MATCHES "VERSION[ \t]+([0-9]+\\.[0-9]+\\.[0-9]+)")
+      set(_relayup_version "${CMAKE_MATCH_1}")
+    endif()
+    message(STATUS "relayup: ${_xiaotu_relayup_dir} (v${_relayup_version})")
+    set(XIAOTU_WITH_RELAYUP ON)
+    add_subdirectory("${_xiaotu_relayup_dir}" "${CMAKE_BINARY_DIR}/relayup" EXCLUDE_FROM_ALL)
   endif()
 endif()
 
