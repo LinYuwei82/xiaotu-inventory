@@ -95,9 +95,12 @@ DOCS_GLOB="docs/*.md docs/**/*.md docs/tools/package/README.md"
 # docs/ 仍只提示（文档可能记录历史密钥，需人工核对）。
 echo ""
 echo -e "  ${YELLOW}— 全仓扫描（代码/脚本，阻断）—${NC}"
+# 依赖锁文件的 integrity 是 sha512 摘要，可能恰好包含 44 字符 base64 片段，
+# 与 Sparkle 公钥无关，跳过可避免误报（源码/脚本仍全量扫描）。
 scan_files=$(git ls-files \
     | grep -vE '(^|/)(build|dist|3rdparty|vendor|\.git)/' \
     | grep -vE '^docs/' \
+    | grep -vE '(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$' \
     | grep -E '(^|/)(CMakeLists\.txt|.*\.(txt|sh|cmake|plist|py|yml|yaml|json|iss|ps1))$' || true)
 scan_fail=0
 if [ -n "$scan_files" ]; then
