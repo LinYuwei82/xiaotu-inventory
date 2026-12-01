@@ -55,10 +55,29 @@
 #endif
 
 ; relayup 更新器与 helper：随包分发到 {app}\relayup；1.0.34 起默认更新引擎为 relayup。
-#ifndef RelayupDir
+; 显式传 /DRelayupDir（package_windows.ps1 会传）或 /DRequireRelayup=1（发布流水线会传）
+; 时视为"必须带更新器"：缺文件直接编译失败，不再静默产出运行时报 RELAYUP_UNAVAILABLE 的包。
+; 两者都不传时保持旧行为，只在文件存在时收录（快速回归作业用）。
+#ifdef RelayupDir
+  #ifndef RequireRelayup
+    #define RequireRelayup 1
+  #endif
+#else
   #define RelayupDir RepoRoot + "build\windows\relayup"
+  #ifndef RequireRelayup
+    #define RequireRelayup 0
+  #endif
 #endif
 #define RelayupDirSlash AddBackslash(RelayupDir)
+
+#if RequireRelayup
+  #if !FileExists(RelayupDirSlash + "relayup_app.exe")
+    #error 缺少 relayup 更新器：{#RelayupDirSlash}relayup_app.exe。显式要求携带更新器时不允许出包，否则用户点安装更新只会看到 RELAYUP_UNAVAILABLE。
+  #endif
+  #if !FileExists(RelayupDirSlash + "relayup_helper.exe")
+    #error 缺少 relayup helper：{#RelayupDirSlash}relayup_helper.exe。显式要求携带更新器时不允许出包。
+  #endif
+#endif
 
 #define AppName "小兔进销存"
 #define AppPublisher "小兔在线"

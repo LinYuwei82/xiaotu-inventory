@@ -237,7 +237,8 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path -LiteralPath $iscc)) { throw "未找到 ISCC：$iscc" }
-          & $iscc "/DAppVersion=${{ env.VERSION }}" 'packaging\win\xiaotu-inventory.iss'
+          # /DRequireRelayup=1：发布包必须带更新器，缺组件时让 ISCC 直接失败而不是静默省略。
+          & $iscc "/DAppVersion=${{ env.VERSION }}" '/DRequireRelayup=1' 'packaging\win\xiaotu-inventory.iss'
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败（$LASTEXITCODE）" }
 
       # guard.py 需要 innounp 解包 setup.exe 做 build stamp 校验

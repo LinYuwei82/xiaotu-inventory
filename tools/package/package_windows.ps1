@@ -177,6 +177,24 @@ Step "4/5 打绿色包"
 $zip = Join-Path $root "dist\xiaotu-inventory-$version-win64.zip"
 if (-not (Test-Path -LiteralPath $zip)) { Fail "未找到绿色包：$zip" }
 
+# 绿色包端到端断言：解压即用的整树更新依赖包内 relayup 组件，缺了只会在用户
+# 点「安装更新」时才报 RELAYUP_UNAVAILABLE。make-zip 已校验源目录，这里再验证
+# 最终 zip，防止打包环节漏拷。
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try {
+  $entries = @($archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+  foreach ($need in @('relayup/relayup_app.exe', 'relayup/relayup_helper.exe')) {
+    $want = "xiaotu-inventory-$version-win64/$need"
+    if ($entries -notcontains $want) {
+      Fail "绿色包缺少 relayup 组件：$want（拒绝产出无法自动更新的包）"
+    }
+  }
+  Write-Host "  ✓ 绿色包内含 relayup 更新器与 helper"
+} finally {
+  $archive.Dispose()
+}
+
 Step "5/5 打安装包"
 $iscc = $null
 foreach ($candidate in @(
