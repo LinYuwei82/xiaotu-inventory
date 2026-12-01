@@ -167,11 +167,38 @@ else()
   else()
     # 打印源码版本：避免"链接到了另一份 relayup"却毫无提示。探测结果不写回 cache，
     # 防止仓库搬家后仍沿用旧的绝对路径。
-    file(STRINGS "${_xiaotu_relayup_dir}/CMakeLists.txt" _relayup_project_line
-         REGEX "^[ \t]*project\\([ \t]*relayup")
-    set(_relayup_version "unknown")
-    if(_relayup_project_line MATCHES "VERSION[ \t]+([0-9]+\\.[0-9]+\\.[0-9]+)")
+    # project() 可能跨行写 VERSION（relayup 就是换行写），所以整文件读取后用
+    # [^)] 跨行匹配，不能再按单行 file(STRINGS) 取。
+    file(READ "${_xiaotu_relayup_dir}/CMakeLists.txt" _relayup_cmake_text)
+    set(_relayup_version "")
+    if(_relayup_cmake_text MATCHES
+       "project\\([ \t\r\n]*relayup[^)]*VERSION[ \t\r\n]+([0-9]+\\.[0-9]+\\.[0-9]+)")
       set(_relayup_version "${CMAKE_MATCH_1}")
+    endif()
+    # relayup 的 project() 不带 VERSION：回退读仓库内 VERSION 文件，再回退 git describe，
+    # 避免永远打印 vunknown 而看不出实际接入的版本。
+    if(_relayup_version STREQUAL "" AND EXISTS "${_xiaotu_relayup_dir}/VERSION")
+      file(STRINGS "${_xiaotu_relayup_dir}/VERSION" _relayup_version LIMIT_COUNT 1)
+      string(STRIP "${_relayup_version}" _relayup_version)
+    endif()
+    if(_relayup_version STREQUAL "" AND EXISTS "${_xiaotu_relayup_dir}/.git")
+      find_package(Git QUIET)
+      if(GIT_EXECUTABLE)
+        execute_process(
+          COMMAND "${GIT_EXECUTABLE}" describe --tags --always
+          WORKING_DIRECTORY "${_xiaotu_relayup_dir}"
+          OUTPUT_VARIABLE _relayup_version
+          RESULT_VARIABLE _relayup_git_rc
+          ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(NOT _relayup_git_rc EQUAL 0)
+          set(_relayup_version "")
+        endif()
+      endif()
+    endif()
+    if(_relayup_version STREQUAL "")
+      set(_relayup_version "unknown")
+    else()
+      string(REGEX REPLACE "^[vV]" "" _relayup_version "${_relayup_version}")
     endif()
     message(STATUS "relayup: ${_xiaotu_relayup_dir} (v${_relayup_version})")
     set(XIAOTU_WITH_RELAYUP ON)
