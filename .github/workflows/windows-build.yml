@@ -19,8 +19,40 @@ on:
 
 permissions:
   contents: read
+  actions: read     # 选择 runner 时需要读取进行中的作业
 
 jobs:
+  # 调度优先级：12600K 空闲时优先用它，它已在跑作业时回落到 H255。
+  # GitHub 没有原生的 runner 优先级，这里用一次轻量的托管作业查当前进行中的作业
+  # 落在哪台 runner 上（只读 actions API，不需要管理员权限）。
+  prefer:
+    name: 选择 runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          busy=0
+          while read -r id; do
+            [ -z "$id" ] && continue
+            names=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" \
+                      -q '.jobs[] | select(.status == "in_progress") | .runner_name // empty' || true)
+            if printf '%s\n' "$names" | grep -qx 'xiaotu-12600k'; then busy=1; break; fi
+          done < <(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?status=in_progress&per_page=30" -q '.workflow_runs[].id')
+          if [ "$busy" = "1" ]; then
+            echo 'runner=["self-hosted","windows-xiaotu"]' >> "$GITHUB_OUTPUT"
+            echo "12600K 忙，回落到 H255（windows-xiaotu）"
+          else
+            echo 'runner=["self-hosted","windows-12600k"]' >> "$GITHUB_OUTPUT"
+            echo "12600K 空闲，优先使用 windows-12600k"
+          fi
+
   release-guard:
     name: 发布门禁自检
     # 打 label 的 PR 只跑 windows-relayup，门禁自检不需要重复跑。
@@ -43,7 +75,8 @@ jobs:
 
   windows:
     if: github.event_name != 'pull_request'
-    runs-on: [self-hosted, windows-xiaotu]
+    needs: prefer
+    runs-on: ${{ fromJSON(needs.prefer.outputs.runner) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -252,7 +285,10 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
        contains(github.event.pull_request.labels.*.name, 'relayup-ci'))
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["self-hosted","windows-xiaotu"]') }}
+    needs: prefer
+    # PR 固定用 GitHub 托管 runner（公共仓库陌生代码不上自托管机）；
+    # 其余事件按调度优先级选 12600K / H255。
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || needs.prefer.outputs.runner) }}
     steps:
       - uses: actions/checkout@v4
 

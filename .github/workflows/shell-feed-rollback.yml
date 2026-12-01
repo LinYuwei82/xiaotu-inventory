@@ -29,10 +29,41 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read     # 选择 runner 时需要读取进行中的作业
 
 jobs:
+  # 调度优先级：12600K 空闲时优先用它，它已在跑作业时回落到 H255。
+  prefer:
+    name: 选择 runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          busy=0
+          while read -r id; do
+            [ -z "$id" ] && continue
+            names=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" \
+                      -q '.jobs[] | select(.status == "in_progress") | .runner_name // empty' || true)
+            if printf '%s\n' "$names" | grep -qx 'xiaotu-12600k'; then busy=1; break; fi
+          done < <(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?status=in_progress&per_page=30" -q '.workflow_runs[].id')
+          if [ "$busy" = "1" ]; then
+            echo 'runner=["self-hosted","windows-xiaotu"]' >> "$GITHUB_OUTPUT"
+            echo "12600K 忙，回落到 H255（windows-xiaotu）"
+          else
+            echo 'runner=["self-hosted","windows-12600k"]' >> "$GITHUB_OUTPUT"
+            echo "12600K 空闲，优先使用 windows-12600k"
+          fi
+
   rollback:
-    runs-on: [self-hosted, windows-xiaotu]
+    needs: prefer
+    runs-on: ${{ fromJSON(needs.prefer.outputs.runner) }}
     steps:
       - uses: actions/checkout@v4
 
