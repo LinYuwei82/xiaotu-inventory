@@ -1,0 +1,77 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}h1{border-bottom:2px solid #eee;padding-bottom:8px}h2{margin-top:1.5em;color:#111}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}th{background:#f6f8fa}code{background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:.9em}pre{background:#f6f8fa;padding:12px 16px;border-radius:6px;overflow-x:auto}pre code{background:none;padding:0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:0 16px;color:#666}</style></head><body><h2>小兔进销存 1.0.38</h2>
+<div style="border:1px solid #f0c36d;background:#fff8e6;border-radius:8px;padding:14px 18px;margin:18px 0">
+<p><strong>重要：1.0.36 / 1.0.37 用户需要手动安装一次 1.0.38</strong></p>
+<ul>
+<li><strong>原因</strong>：1.0.36 和 1.0.37 的安装包里带的都是 relayup 0.3.2。它在安装目录含中文等非 ASCII 字符时，替换完成后拉起新壳会失败并自动回滚，表现为「点安装后窗口消失、版本没变」。修好的更新器要等更新落地后才生效，所以这一步无法靠自动更新跨过去。</li>
+<li><strong>手动步骤</strong>：
+<ol>
+<li>退出小兔进销存（任务管理器确认没有 <code>xiaotu-shell.exe</code> / <code>xiaotu-server.exe</code>）；</li>
+<li>运行 <code>xiaotu-1.0.38-win64-setup.exe</code>；绿色版解压 <code>xiaotu-1.0.38-win64-portable.zip</code> 覆盖程序目录；</li>
+<li>启动后在「系统 → 关于」确认版本 <code>1.0.38</code>、构建号 <code>35</code>。数据目录不变，无需迁移数据。</li>
+</ol>
+</li>
+<li><strong>升级后是否还需要手动处理</strong>：不需要。从 1.0.38 起更新由 relayup 0.3.3 执行，之后都可以自动更新；即使再遇到更新失败，壳侧看门狗会重新打开程序并弹窗引导，不会只剩一个消失的窗口。</li>
+</ul>
+</div>
+<h3>本次更新</h3>
+<ul>
+<li><strong>relayup 0.3.3</strong>：修复非 ASCII 安装路径下更新器拉起新壳失败的问题（路径与命令行统一走宽字符，失败时记录 Win32 错误码）。默认安装目录 <code>%LOCALAPPDATA%\Programs\小兔进销存</code> 不再受影响。</li>
+<li><strong>壳侧看门狗兜底</strong>：交接更新前落 <code>update-handoff.json</code>，并拉起独立看门狗。若更新器替换后迟迟没有壳进程稳定运行，看门狗会用本机 exe 重新打开程序并带 <code>--update-failed-guide</code>；界面弹出「更新未完成」提示，写明当前/目标版本、数据不受影响和手动安装步骤。更新成功时看门狗静默退出，不影响正常启动。</li>
+<li>没有面向用户的功能变更；数据库 schema 未改动，1.0.38 与 1.0.36、1.0.37 可共用同一数据目录。</li>
+</ul>
+<h3>受影响范围</h3>
+<table>
+<thead><tr><th>当前版本</th><th>能否自动升到 1.0.38</th><th>建议动作</th></tr></thead>
+<tbody>
+<tr><td>1.0.35 及更早</td><td>旧路径，行为不稳定</td><td>直接手动安装 1.0.38</td></tr>
+<tr><td>1.0.36</td><td>否（内置 relayup 0.3.2）</td><td>手动安装一次 1.0.38</td></tr>
+<tr><td>1.0.37</td><td>否（内置 relayup 0.3.2）</td><td>手动安装一次 1.0.38</td></tr>
+<tr><td>1.0.38 及以后</td><td>是（0.3.3 + 看门狗）</td><td>无需手动处理</td></tr>
+</tbody>
+</table>
+<blockquote><p>为避免 1.0.36 / 1.0.37 用户被反复引导到必然失败的更新，壳清单与两条 relayup feed 在迁移期内保持 1.0.36；待旧版本用户完成手动安装后，再把 feed 切到 1.0.38。</p></blockquote>
+<h3>构建与分发</h3>
+<ul>
+<li>Windows 更新到 1.0.38，构建号 <code>35</code>（tag <code>v1.0.38+35</code>）。</li>
+<li>本次仅发布 Windows；macOS 仍为 1.0.35。</li>
+<li>Windows 安装包与绿色包仍为未签名分发。SmartScreen 的「已保护你的电脑」是没有代码签名证书导致的预期提示，不是病毒或更新器故障，选择「更多信息 → 仍要运行」即可。</li>
+</ul>
+<h3>下载</h3>
+<table>
+<thead><tr><th>平台</th><th>文件</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>Windows</td><td><code>xiaotu-1.0.38-win64-setup.exe</code></td><td>Inno Setup 安装包（推荐）</td></tr>
+<tr><td>Windows</td><td><code>xiaotu-1.0.38-win64-portable.zip</code></td><td>绿色版</td></tr>
+<tr><td>Windows</td><td><code>xiaotu-shell-1.0.38-win64.exe</code></td><td>壳单文件更新产物（安装版 relayup）</td></tr>
+<tr><td>Windows</td><td><code>xiaotu-shell-1.0.38-win64-tree.zip</code></td><td>壳整树更新产物（绿色版 relayup）</td></tr>
+</tbody>
+</table>
+<h3>校验</h3>
+<pre><code class="language-bash"># SHA256 见线上清单 platforms.windows.artifacts.setup.sha256 / portable.sha256
+# https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json
+# 壳更新清单：/updates/stable/shell/manifest.json
+# relayup feed：/updates/stable/shell-relayup/manifest.json、/updates/stable/shell-relayup-tree/manifest.json
+</code></pre>
+<h3>回退到 1.0.36</h3>
+<ol>
+<li>退出小兔进销存，先复制一份数据目录备份。</li>
+<li>获取 1.0.36 安装包：
+<ul>
+<li>OSS：<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.36-win64-setup.exe</code>、<code>https://dl.xiaotu.online/xiaotu/xiaotu-1.0.36-win64-portable.zip</code></li>
+<li>GitHub Release：<code>https://github.com/LinYuwei82/xiaotu-inventory/releases/tag/v1.0.36+33</code></li>
+</ul>
+</li>
+<li>覆盖安装后确认 <code>/api/health</code> 的 <code>version=1.0.36</code>、<code>build=33</code>。</li>
+<li>壳清单/feed 回退：运行 <code>Shell feed rollback</code> 工作流，<code>version=1.0.36</code>、<code>build=33</code>。</li>
+</ol>
+<h3>升级说明</h3>
+<ul>
+<li>手动安装 1.0.38 后，应用内「检查更新」即可恢复正常自动更新。</li>
+<li>如果更新失败，会看到「小兔进销存 - 更新未完成」弹窗，按提示退出后重新运行安装包即可；数据和账套不受影响。</li>
+<li>如果更新入口报 <code>RELAYUP_UNAVAILABLE</code>，说明安装包缺少 relayup 组件或签名配置不完整，请重新下载完整安装包。</li>
+</ul>
+<h3>系统要求</h3>
+<ul>
+<li>Windows 10/11 64 位；桌面窗口需要 WebView2 Runtime（安装包可自动安装）</li>
+<li>macOS 13 及以上（Apple Silicon，当前发布版本仍为 1.0.35）</li>
+</ul></body></html>
