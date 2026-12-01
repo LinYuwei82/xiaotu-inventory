@@ -154,12 +154,14 @@ for step in "${STEP_LIST[@]}"; do
     || die "拉取线上清单失败：$MANIFEST_PUBLIC" 4
 
   log "[$index/${#STEP_LIST[@]}] 开始放量到 ${step}%"
+  tier_ok=0
   inner_rc=0
   if [ "$step" = "100" ]; then
     tools/package/rollout_oss.sh --manifest "$WORK/manifest.json" \
       --product "$PRODUCT" --channel "$CHANNEL" --platform "$PLATFORM" \
       --steps 100 --yes
     inner_rc=$?
+    [ "$inner_rc" -eq 0 ] && tier_ok=1
   else
     tools/package/rollout_oss.sh --manifest "$WORK/manifest.json" \
       --product "$PRODUCT" --channel "$CHANNEL" --platform "$PLATFORM" \
@@ -172,15 +174,16 @@ for step in "${STEP_LIST[@]}"; do
       kill -0 "$inner" 2>/dev/null || break
       sleep 5
     done
-    # 无论结果如何都停掉内层，避免它按自身计划继续升到 100
+    # 中间档以「线上回读 == 目标档」为准：内层被 SIGTERM 停掉（退出码 143）
+    # 是预期行为——不停掉它会按自身计划继续升到 100，故 143 不代表失败。
     kill -TERM "$inner" 2>/dev/null
     wait "$inner" 2>/dev/null
     inner_rc=$?
-    if [ "$ok" != "1" ] && [ "$inner_rc" -eq 0 ]; then inner_rc=1; fi
+    tier_ok="$ok"
   fi
 
   actual="$(live_check -1 || true)"
-  if [ "$inner_rc" -ne 0 ]; then
+  if [ "$tier_ok" != "1" ]; then
     log "❌ ${step}% 档失败：内层退出码 ${inner_rc}，线上回读 ${actual:-<读取失败>}"
     exit 4
   fi
