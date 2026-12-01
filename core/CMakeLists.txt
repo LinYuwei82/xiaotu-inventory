@@ -188,10 +188,11 @@ else()
   message(STATUS "nlohmann/json: third_party 内嵌头文件")
 endif()
 
-# Ed25519 清单验签依赖 OpenSSL 3.0 的 EVP 接口。缺失时不再静默降级：配置阶段
-# 直接失败，避免 CI 在「永远返回成功」的 stub 上把验签测试跑成假通过。
+# Ed25519 清单验签依赖 OpenSSL 3.0 的 EVP 接口。缺失时配置阶段直接失败，
+# 避免 CI 在「永远返回成功」的 stub 上把验签测试跑成假通过；报错文案与修复命令
+# 统一在 cmake/require_openssl.cmake。
 # OPENSSL_USE_STATIC_LIBS 在顶层 CMakeLists.txt 统一设置（macOS 静态链接）。
-find_package(OpenSSL 3.0 REQUIRED)
+include("${CMAKE_SOURCE_DIR}/cmake/require_openssl.cmake")
+xiaotu_require_openssl("core")
 target_link_libraries(xiaotu_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 target_compile_definitions(xiaotu_core PRIVATE XIAOTU_HAS_OPENSSL=1)
-message(STATUS "OpenSSL (Ed25519): ${OPENSSL_VERSION} (${OPENSSL_INCLUDE_DIR})")

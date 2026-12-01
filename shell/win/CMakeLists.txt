@@ -175,13 +175,14 @@ else()
   set(_core_link xiaotu_core_updater)
 endif()
 
-# OpenSSL 3.0（Ed25519 验签），独立工程和顶层都要
-find_package(OpenSSL 3.0 REQUIRED)
+# OpenSSL 3.0（Ed25519 验签），独立工程和顶层都要。
+# 查找与失败提示统一在 cmake/require_openssl.cmake。
+include("${_repo_root}/cmake/require_openssl.cmake")
+xiaotu_require_openssl("shell/win")
 if (NOT TARGET xiaotu_core)
   target_link_libraries(xiaotu_core_updater PRIVATE win_encoding OpenSSL::SSL OpenSSL::Crypto bcrypt)
   target_compile_definitions(xiaotu_core_updater PUBLIC XIAOTU_HAS_OPENSSL=1)
 endif()
-message(STATUS "OpenSSL (Ed25519): ${OPENSSL_VERSION}")
 
 # trust anchor 公钥（Ed25519，base64，32 字节），与 macOS Info.plist SUPublicEDKey 同源。
 # 默认值来自 build 机 .config/xiaotu-updates/update_signing_2026.pub.pem 取 DER 最后 32 字节 base64。

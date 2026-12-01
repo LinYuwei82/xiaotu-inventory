@@ -160,7 +160,8 @@ add_test(NAME update_download_smoke COMMAND xiaotu_update_download_smoke)
 # 验签用例在进程内用 OpenSSL EVP 生成密钥与签名，不依赖命令行工具，全平台可跑。
 # 该文件直接 include OpenSSL 头文件，而 core 里 OpenSSL 是 PRIVATE 链接（include 目录
 # 不传递），所以这里显式再找一次并链接 OpenSSL::Crypto。
-find_package(OpenSSL 3.0 REQUIRED)
+include("${CMAKE_SOURCE_DIR}/cmake/require_openssl.cmake")
+xiaotu_require_openssl("tests")
 add_executable(xiaotu_update_signature_test
                "${CMAKE_CURRENT_SOURCE_DIR}/update_signature_test.cpp")
 target_link_libraries(xiaotu_update_signature_test
