@@ -106,6 +106,16 @@ export function installDomStub() {
   globalThis.document = documentStub;
   globalThis.localStorage = localStorageStub;
   globalThis.location = windowStub.location;
+  // Node 20 没有全局 navigator（Node 21+ 才有且只读），按环境补齐。
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      value: { onLine: true, userAgent: "node-smoke" },
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // 已有不可配置的 navigator：onLine 缺失时按在线处理即可。
+  }
 
   return { document: documentStub, window: windowStub };
 }
