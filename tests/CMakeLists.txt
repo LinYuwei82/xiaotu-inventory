@@ -49,6 +49,12 @@ add_test(NAME report_smoke COMMAND xiaotu_report_smoke)
 
 add_executable(xiaotu_api_smoke "${CMAKE_CURRENT_SOURCE_DIR}/api_smoke.cpp")
 target_link_libraries(xiaotu_api_smoke PRIVATE xiaotu_server Threads::Threads)
+# /api/diagnostics 的 relayup 快照必须与本次构建的策略一致：
+# off 不应声称已链接，required/auto 找到源码时应编译进去。用同一个 CMake 变量生成期望值，
+# 两套策略各自配置时都能被 api_smoke 兜住。
+target_compile_definitions(xiaotu_api_smoke PRIVATE
+  "XIAOTU_TEST_EXPECT_RELAYUP_POLICY=\"${XIAOTU_RELAYUP_POLICY}\""
+  "XIAOTU_TEST_EXPECT_RELAYUP_COMPILED=$<BOOL:${XIAOTU_WITH_RELAYUP}>")
 
 add_test(NAME api_smoke COMMAND xiaotu_api_smoke)
 
