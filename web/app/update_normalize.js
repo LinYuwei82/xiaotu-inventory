@@ -165,12 +165,16 @@
     }
     if (!msg || typeof msg !== "object") return null;
     // 兼容旧版壳：status 可能是 JSON 文本而不是对象。
+    // 消息对象可能与其它监听器共享（例如 native_io 的 nativeIoResult），
+    // 这里必须返回副本，不能原地改写 event.data.status。
     if (typeof msg.status === "string") {
+      let status;
       try {
-        msg.status = JSON.parse(msg.status);
+        status = JSON.parse(msg.status);
       } catch (error) {
-        msg.status = null;
+        status = null;
       }
+      msg = { ...msg, status };
     }
     return msg;
   }

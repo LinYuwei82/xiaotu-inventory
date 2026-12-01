@@ -196,6 +196,20 @@ const fullEngineStatus = {
   eq(pm({ data: { event: "x", status: { state: "IDLE" } } }).status.state, "IDLE", "pm: 对象直接透传");
   eq(pm({ data: "not json" }), null, "pm: 非法 JSON→null");
   eq(pm(null), null, "pm: 空事件→null");
+  {
+    // 回归：nativeIoResult 的 status 是 "ok"，不是 JSON 文本；
+    // 归一化只能改返回值，不能覆盖共享的 event.data.status。
+    const event = { data: { event: "nativeIoResult", status: "ok", code: "ok" } };
+    const parsed = pm(event);
+    eq(parsed.status, null, "pm: 非 JSON status 归一为 null");
+    eq(event.data.status, "ok", "pm: 不原地改写 event.data.status");
+  }
+  {
+    const event = { data: { event: "checkNow", status: '{"state":"DONE"}' } };
+    const parsed = pm(event);
+    eq(parsed.status.state, "DONE", "pm: 副本解析 status 字符串");
+    eq(event.data.status, '{"state":"DONE"}', "pm: 副本不改写原始 status");
+  }
 }
 
 // ---- 用例 5：nativeUpdatePlatform 平台判定 ----
