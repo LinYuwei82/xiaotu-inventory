@@ -279,14 +279,33 @@ void HttpServer::register_update_routes() {
                   // 是 relayup 依赖的交接契约，必须先于 apply_and_relaunch 完成。
                   RelayupConfig relayup_config;
                   std::string relayup_config_error;
+                  RelayupConfigError relayup_error = RelayupConfigError::none;
                   if (!relayup_load_config(std::filesystem::path(info_.data_dir),
                                            current_executable_path(), relayup_config,
-                                           relayup_config_error)) {
+                                           relayup_config_error, relayup_error)) {
+                    // 错误码按原因分型：构建缺能力修构建，安装包缺文件修安装包。
+                    const char* code = "RELAYUP_UNAVAILABLE";
+                    switch (relayup_error) {
+                      case RelayupConfigError::not_compiled:
+                        code = "RELAYUP_NOT_COMPILED";
+                        break;
+                      case RelayupConfigError::executable_unknown:
+                        code = "RELAYUP_EXECUTABLE_UNKNOWN";
+                        break;
+                      case RelayupConfigError::key_missing:
+                        code = "RELAYUP_KEY_MISSING";
+                        break;
+                      case RelayupConfigError::updater_missing:
+                        code = "RELAYUP_UPDATER_MISSING";
+                        break;
+                      case RelayupConfigError::none:
+                        break;
+                    }
                     const std::string message =
                         relayup_config_error.empty()
                             ? "更新器或签名配置不完整"
                             : relayup_config_error;
-                    json_error(res, 503, "RELAYUP_UNAVAILABLE", message);
+                    json_error(res, 503, code, message);
                     return;
                   }
                   {

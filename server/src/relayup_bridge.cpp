@@ -60,13 +60,19 @@ bool relayup_compiled() {
 
 bool relayup_load_config(const std::filesystem::path& data_dir,
                          const std::filesystem::path& executable, RelayupConfig& config,
-                         std::string& error) {
+                         std::string& error, RelayupConfigError& error_code) {
   config = RelayupConfig{};
+  error.clear();
+  error_code = RelayupConfigError::none;
   if (!relayup_compiled()) {
-    error = "当前构建未链接 relayup；请使用 XIAOTU_WITH_RELAYUP=ON 构建后再启用";
+    error_code = RelayupConfigError::not_compiled;
+    error =
+        "当前构建未链接 relayup（构建时 XIAOTU_RELAYUP_POLICY 为 off 或未找到源码），"
+        "本产物不支持自动更新；请发布携带 relayup 的完整安装包";
     return false;
   }
   if (executable.empty()) {
+    error_code = RelayupConfigError::executable_unknown;
     error = "无法确定当前可执行文件路径，不能使用 relayup 更新";
     return false;
   }
@@ -85,6 +91,7 @@ bool relayup_load_config(const std::filesystem::path& data_dir,
   }
 #endif
   if (config.public_key.empty()) {
+    error_code = RelayupConfigError::key_missing;
     error = "缺少 relayup 清单公钥（XIAOTU_RELAYUP_PUBLIC_KEY 或构建期 XIAOTU_RELAYUP_PUBKEY）";
     return false;
   }
@@ -95,8 +102,9 @@ bool relayup_load_config(const std::filesystem::path& data_dir,
                 ? executable.parent_path() / "relayup" / "relayup_app.exe"
                 : path_from_utf8(updater_env);
   if (!std::filesystem::is_regular_file(updater)) {
+    error_code = RelayupConfigError::updater_missing;
     error = "找不到 relayup 更新器：" + path_to_utf8(updater) +
-            "（安装包应包含 relayup\\relayup_app.exe）";
+            "（安装包应包含 relayup\\relayup_app.exe，请重新下载完整安装包）";
     return false;
   }
   config.updater_exe = updater;

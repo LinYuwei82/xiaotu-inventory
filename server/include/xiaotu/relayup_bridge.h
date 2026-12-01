@@ -43,15 +43,25 @@ struct RelayupUpdateOutcome {
 bool relayup_compiled();
 bool relayup_handoff_active();
 
+// relayup_load_config 失败原因。调用方据此返回可区分的错误码，避免"构建没编进来"
+// 和"安装包缺 updater"都归成 RELAYUP_UNAVAILABLE，导致运维无法判断该修构建还是修包。
+enum class RelayupConfigError {
+  none = 0,
+  not_compiled,        // 构建未链接 relayup（XIAOTU_RELAYUP_POLICY=off 或未找到源码）
+  executable_unknown,  // 无法确定当前可执行文件路径
+  key_missing,         // 缺少清单 Ed25519 公钥
+  updater_missing,     // 安装目录缺少 relayup/relayup_app.exe
+};
+
 // 从环境变量加载 relayup 配置：
 //   XIAOTU_RELAYUP_FEED / XIAOTU_RELAYUP_PUBLIC_KEY / XIAOTU_RELAYUP_UPDATER
 //   XIAOTU_RELAYUP_INSTALL_ROOT / XIAOTU_RELAYUP_RELAUNCH_EXE / XIAOTU_RELAYUP_WORK
 //   XIAOTU_RELAYUP_BOOTSTRAP / XIAOTU_RELAYUP_HEALTH_TIMEOUT_MS / XIAOTU_RELAYUP_KEEP_BACKUPS
 //   XIAOTU_RELAYUP_STRICT_SIGNATURE=1（严格模式）
-// 未配置 FEED 或公钥时返回 false，调用方继续走原有更新路径。
+// 失败时返回 false，error 带可读原因，error_code 带可区分的分类。
 bool relayup_load_config(const std::filesystem::path& data_dir,
                          const std::filesystem::path& executable, RelayupConfig& config,
-                         std::string& error);
+                         std::string& error, RelayupConfigError& error_code);
 
 // Windows 平台签名探测结果。P0 不购买代码签名证书：清单 Ed25519 是唯一硬门槛，
 // WinVerifyTrust 只记录、不拒绝；严格模式仍由 relayup 的 require_* 开关控制。
