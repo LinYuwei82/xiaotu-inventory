@@ -11,6 +11,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "native_io_ipc.h"
 
 namespace {
@@ -111,6 +115,12 @@ void test_registry_cancel_and_finish() {
 }
 
 void test_large_task_keeps_caller_responsive() {
+#ifdef _WIN32
+  // Windows 默认计时器精度约 15.6ms，5ms sleep 实际会变成约 15ms，
+  // 导致同样 150ms 内的心跳次数远低于 15。测试临时提升到 1ms，
+  // 让它验证的是“调用线程仍在被调度”，而不是 Windows 的计时器粒度。
+  timeBeginPeriod(1);
+#endif
   xiaotu::host::SerialTaskRunner runner(2);
   std::atomic<bool> started{false};
   std::atomic<bool> finished{false};
@@ -155,6 +165,9 @@ void test_large_task_keeps_caller_responsive() {
   expect(finished.load(), "大任务应在 3 秒内完成");
   expect(ticks >= 15, "大任务执行期间调用线程应持续获得调度（>=15 次 5ms 心跳）");
   expect(elapsed >= 100.0, "大任务应占用可观测的非零时间");
+#ifdef _WIN32
+  timeEndPeriod(1);
+#endif
 }
 
 }  // namespace

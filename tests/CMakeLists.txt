@@ -116,6 +116,11 @@ add_executable(xiaotu_native_io_ipc_test
 target_include_directories(xiaotu_native_io_ipc_test
                            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/common")
 target_link_libraries(xiaotu_native_io_ipc_test PRIVATE Threads::Threads)
+if(WIN32)
+  # timeBeginPeriod(1)：Windows 默认计时器精度约 15.6ms，会放大 5ms 睡眠，
+  # 让“调用线程持续被调度”的断言失真；只影响测试进程，不改生产代码。
+  target_link_libraries(xiaotu_native_io_ipc_test PRIVATE winmm)
+endif()
 
 add_test(NAME native_io_ipc COMMAND xiaotu_native_io_ipc_test)
 
