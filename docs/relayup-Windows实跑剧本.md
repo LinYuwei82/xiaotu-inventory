@@ -143,9 +143,9 @@ Get-Content D:\xiaotu-relayup\data\logs\app.log -Tail 80
 ```powershell
 # 1) 构建（在 VS Dev Shell 中）
 cmake -S D:\projects\xiaotu-inventory -B D:\projects\xiaotu-inventory\build\relayup-e2e -G Ninja `
-  -DCMAKE_BUILD_TYPE=Release -DXIAOTU_BUILD=29 -DXIAOTU_SKIP_WEB_TESTS=ON `
+  -DCMAKE_BUILD_TYPE=Release -DXIAOTU_BUILD=29 `
   -DXIAOTU_BUILD_SHELL=OFF -DXIAOTU_BUILD_WIN_SHELL=OFF `
-  -DXIAOTU_WITH_RELAYUP=ON -DXIAOTU_RELAYUP_DIR=D:/projects/relayup
+  -DXIAOTU_RELAYUP_DIR=D:/projects/relayup
 cmake --build D:\projects\xiaotu-inventory\build\relayup-e2e --target xiaotu-server relayup_app -j 8
 
 # 2) 放好 old/new 与 updater，生成 feed（脚本第 2 节会自动做）

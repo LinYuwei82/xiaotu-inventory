@@ -74,7 +74,7 @@ if (-not $SkipBuild) {
   & $VsDev -Arch amd64 -HostArch amd64
   foreach ($build in @($BuildNew, $BuildOld)) {
     cmake -S $Repo -B "$Repo\build\relayup-e2e" -G Ninja -DCMAKE_BUILD_TYPE=Release `
-      "-DXIAOTU_BUILD=$build" -DXIAOTU_SKIP_WEB_TESTS=ON -DXIAOTU_BUILD_SHELL=OFF `
+      "-DXIAOTU_BUILD=$build" -DXIAOTU_BUILD_SHELL=OFF `
       -DXIAOTU_BUILD_WIN_SHELL=OFF "-DXIAOTU_RELAYUP_DIR=$RelayupDir"
     Assert-Ok "configure build $build"
     cmake --build "$Repo\build\relayup-e2e" --target xiaotu-server -j 8

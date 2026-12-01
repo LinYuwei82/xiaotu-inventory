@@ -198,5 +198,10 @@ if(XIAOTU_BUILD_WIN_SHELL)
 endif()
 message(STATUS "Windows 桌面壳：${XIAOTU_BUILD_WIN_SHELL}")
 
-enable_testing()
-add_subdirectory(tests)
+# 测试是独立开关：只想编服务端时用 -DBUILD_TESTING=OFF，避免测试专用依赖阻塞
+# 产品构建。CI/发布显式打开，并用 -DXIAOTU_REQUIRE_WEB_TESTS=ON 保证前端测试
+# 不被静默跳过。
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()

@@ -60,11 +60,10 @@ if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
   Fail '加载 MSVC 环境后仍找不到 cl.exe'
 }
 
-# 前端纯逻辑测试也要 node：缺少时默认直接失败，避免「以为测了实际被跳过」。
-# 只做编译验证、且机器确实没有 node 时，显式加 -SkipWebTests。
+# 前端纯逻辑测试也要 node。CMake 侧缺 node 默认只跳过并提示；这个开发脚本
+# 仍保持"缺 node 就失败"的严格行为，只做编译验证时显式加 -SkipWebTests。
 if ($SkipWebTests) {
   Write-Host "[警告] 已显式跳过前端纯逻辑测试（-SkipWebTests）" -ForegroundColor Yellow
-  $ConfigureArgs += '-DXIAOTU_SKIP_WEB_TESTS=ON'
 } elseif (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   Fail '未找到 node，前端纯逻辑测试无法运行。请安装 Node.js，或显式加 -SkipWebTests 跳过。'
 } else {
