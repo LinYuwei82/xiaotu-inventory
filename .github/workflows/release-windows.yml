@@ -240,28 +240,46 @@ jobs:
 
       # guard.py 需要 innounp 解包 setup.exe 做 build stamp 校验
       # 原版 innounp 0.50 只支持 ISCC ≤ 6.1，innounp-2 fork 支持 6.7+
-      - name: 安装 innounp
+      - name: 准备 innounp
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # 上游的日期 tag 会消失（原来的 2026-07-21 已 404），钉到具体 commit，
-          # 避免源失效再次卡住发布；innounp-2.zip 是该 fork 目录下的最新构建。
-          $ref = '418937d9913c67b9abbe93a2e9e725a06f0f2be7'
-          $url = "https://raw.githubusercontent.com/jrathlev/InnoUnpacker-Windows-GUI/$ref/innounp-2/bin/innounp-2.zip"
+          # 优先复用 runner 上已有的 innounp（离线/内网构建机也能发布），找不到或不可用时才联网下载。
+          # 注意：必须复制到中性目录（RUNNER_TEMP）再执行；直接跑 systemprofile\.local-bin 下的
+          # innounp.exe 会触发 EConvertError（Invalid argument to date encode）。
           $dest = Join-Path $env:RUNNER_TEMP 'innounp'
           New-Item -ItemType Directory -Force $dest | Out-Null
-          $zip = Join-Path $dest 'innounp.zip'
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-          Expand-Archive -Path $zip -DestinationPath $dest -Force
           $exe = Join-Path $dest 'innounp.exe'
-          if (-not (Test-Path $exe)) { throw "innounp 解包后未找到 innounp.exe" }
-          # 放到 ~/.local-bin（guard.py _find_innounp 候选位置之一）
+          $candidates = @(
+            (Join-Path $HOME '.local-bin\innounp.exe'),
+            'C:\Windows\System32\config\systemprofile\.local-bin\innounp.exe',
+            'C:\tools\innounp\innounp.exe'
+          ) | Where-Object { Test-Path -LiteralPath $_ }
+          $reused = $false
+          foreach ($cand in $candidates) {
+            Copy-Item -LiteralPath $cand $exe -Force
+            & $exe *> $null
+            if ($LASTEXITCODE -eq 0) { Write-Host "复用已有 innounp：$cand"; $reused = $true; break }
+          }
+          if (-not $reused) {
+            # 上游的日期 tag 会消失（原来的 2026-07-21 已 404），钉到具体 commit，
+            # 避免源失效再次卡住发布；innounp-2.zip 是该 fork 目录下的最新构建。
+            $ref = '418937d9913c67b9abbe93a2e9e725a06f0f2be7'
+            $url = "https://raw.githubusercontent.com/jrathlev/InnoUnpacker-Windows-GUI/$ref/innounp-2/bin/innounp-2.zip"
+            $zip = Join-Path $dest 'innounp.zip'
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+            Expand-Archive -Path $zip -DestinationPath $dest -Force
+          }
+          if (-not (Test-Path -LiteralPath $exe)) { throw "innounp 不可用：$exe" }
+          & $exe *> $null
+          if ($LASTEXITCODE -ne 0) { throw "innounp 自检失败：$exe" }
+          # guard.py 的候选路径里还有 ~/.local-bin，放一份兼容旧逻辑
           $localBin = Join-Path $HOME '.local-bin'
           New-Item -ItemType Directory -Force $localBin | Out-Null
-          Copy-Item $exe $localBin
-          $localBin | Out-File -FilePath $env:GITHUB_PATH -Append
+          Copy-Item -LiteralPath $exe (Join-Path $localBin 'innounp.exe') -Force
+          $dest | Out-File -FilePath $env:GITHUB_PATH -Append
           & $exe 2>&1 | Select-Object -First 1
-          Write-Host "innounp 已部署到 $localBin"
+          Write-Host "innounp 已就绪：$exe"
 
       # xiaotu-inventory.iss 用 #if FileExists 包住 relayup 组件：缺文件时不报错、
       # 直接出一个没有更新器的包。这里在打包后硬校验绿色包与安装包，缺失即失败。
