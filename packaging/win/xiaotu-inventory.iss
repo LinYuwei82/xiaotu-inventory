@@ -70,12 +70,14 @@
 #endif
 #define RelayupDirSlash AddBackslash(RelayupDir)
 
+; 注意：#error 不会对参数求值（{#...} 与字符串拼接都会原样打印），
+; 要带出实际目录必须用 #pragma error（同样中止编译，但会求值表达式）。
 #if RequireRelayup
   #if !FileExists(RelayupDirSlash + "relayup_app.exe")
-    #error 缺少 relayup 更新器：{#RelayupDirSlash}relayup_app.exe。显式要求携带更新器时不允许出包，否则用户点安装更新只会看到 RELAYUP_UNAVAILABLE。
+    #pragma error "缺少 relayup 更新器：" + RelayupDirSlash + "relayup_app.exe。显式要求携带更新器时不允许出包，否则用户点安装更新只会看到 RELAYUP_UNAVAILABLE。"
   #endif
   #if !FileExists(RelayupDirSlash + "relayup_helper.exe")
-    #error 缺少 relayup helper：{#RelayupDirSlash}relayup_helper.exe。显式要求携带更新器时不允许出包。
+    #pragma error "缺少 relayup helper：" + RelayupDirSlash + "relayup_helper.exe。显式要求携带更新器时不允许出包。"
   #endif
 #endif
 
