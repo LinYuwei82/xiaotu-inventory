@@ -163,8 +163,8 @@ Write-Host "  ✓ 壳运行时 DLL 齐全（$($requiredDlls -join ', ')）"
 
 # 1.0.0 的包就是这里漏了：壳内清单地址必须与本次发布一致
 $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($shellExe))
-if ($text -notlike '*xiaotu/updates/stable/manifest.json*') {
-  Fail "壳内未包含 xiaotu/updates/stable/manifest.json，发布后会永远检查不到更新。请检查 shell/win 源码后重试。"
+if ($text -notlike '*xiaotu/updates/stable/shell/manifest.json*') {
+  Fail "壳内未包含 xiaotu/updates/stable/shell/manifest.json，发布后会永远检查不到壳更新。请检查 shell/win 源码后重试。"
 }
 Write-Host "  ✓ 壳内清单地址正确"
 
