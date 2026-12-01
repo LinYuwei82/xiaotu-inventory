@@ -1,3 +1,4 @@
+// @ts-check
 /* app/document_save.js：单据录入页的保存/审核提交与编辑已有草稿。
  * 由 document.js 拆出；页面状态与 DOM 引用统一通过 ctx 传入。
  */

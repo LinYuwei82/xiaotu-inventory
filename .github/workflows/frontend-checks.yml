@@ -1,0 +1,33 @@
+name: 前端检查
+
+on:
+  push:
+    paths:
+      - "web/**"
+      - "tools/frontend/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/frontend-checks.yml"
+  pull_request:
+    paths:
+      - "web/**"
+      - "tools/frontend/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/frontend-checks.yml"
+  workflow_dispatch:
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - run: npm ci
+      - name: Typecheck (whitelist)
+        run: npm run typecheck
+      - name: Import cycles
+        run: npm run check:cycles

@@ -1,3 +1,4 @@
+// @ts-check
 /* app/finance.js：收付款等财务页。
  * 由原 web/app.js 按职责拆出，供本模块与入口共同加载。
  */

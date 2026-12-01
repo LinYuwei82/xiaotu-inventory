@@ -1,3 +1,4 @@
+// @ts-check
 /* app/order_save.js：开单页的保存/确认提交与编辑已有订单草稿。
  * 由 order.js 拆出；页面状态与 DOM 引用统一通过 ctx 传入。
  */

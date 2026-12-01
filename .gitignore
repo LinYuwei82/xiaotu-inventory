@@ -2,6 +2,7 @@ build/
 vcpkg_installed/
 .vcpkg-cache/
 .ccache/
+node_modules/
 tools/codegen/.venv/
 tools/package/.venv/
 .local/

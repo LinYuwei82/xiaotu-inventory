@@ -1,3 +1,4 @@
+// @ts-check
 /* app/order_lines.js：开单页的明细行增删、行内金额联动、草稿表单快照与提交前收集。
  * 由 order.js 拆出；页面状态与 DOM 引用统一通过 ctx 传入。
  */
@@ -7,20 +8,26 @@ import { showNotice } from "./core_state.js";
 import { itemOptionsHtml } from "./select_options.js";
 import { orderLineRowHtml, orderLinesHead } from "./order_view.js";
 
+  /**
+   * @param {any} ctx
+   * @param {import("./types.js").DocLine} [line]
+   */
   export function addOrderLine(ctx, line) {
     const row = document.createElement("tr");
     row.innerHTML = orderLineRowHtml(line, (selected) => itemOptionsHtml(ctx.items, selected));
     ctx.linesTable.querySelector("tbody").appendChild(row);
     row.querySelector('[data-role="remove"]').addEventListener("click", () => row.remove());
+    /** @param {string} sel @returns {HTMLInputElement} */
+    const field = (sel) => /** @type {HTMLInputElement} */ (row.querySelector(sel));
     const recalc = () => {
-      const qty = parseQty(row.querySelector('[data-role="qty"]').value, true);
-      const price = Math.round(Number(row.querySelector('[data-role="price"]').value || 0) * 100);
-      row.querySelector('[data-role="amount"]').value = qtyAmountText(qty, price);
+      const qty = parseQty(field('[data-role="qty"]').value, true);
+      const price = Math.round(Number(field('[data-role="price"]').value || 0) * 100);
+      field('[data-role="amount"]').value = qtyAmountText(qty, price);
     };
-    row.querySelector('[data-role="qty"]').addEventListener("input", recalc);
-    row.querySelector('[data-role="price"]').addEventListener("input", recalc);
-    const itemSelect = row.querySelector('[data-role="item"]');
-    const unitHint = row.querySelector('[data-role="unit"]');
+    field('[data-role="qty"]').addEventListener("input", recalc);
+    field('[data-role="price"]').addEventListener("input", recalc);
+    const itemSelect = /** @type {HTMLSelectElement} */ (row.querySelector('[data-role="item"]'));
+    const unitHint = /** @type {HTMLElement} */ (row.querySelector('[data-role="unit"]'));
     const updateUnit = () => {
       const item = ctx.items.find((candidate) => String(candidate.id) === String(itemSelect.value));
       unitHint.textContent = item && item.unit ? item.unit : "";
@@ -28,8 +35,8 @@ import { orderLineRowHtml, orderLinesHead } from "./order_view.js";
     itemSelect.addEventListener("change", updateUnit);
     updateUnit();
     if (line) {
-      row.querySelector('[data-role="qty"]').value = qtyText(line.qty);
-      row.querySelector('[data-role="price"]').value = (line.price_cents / 100).toFixed(2);
+      field('[data-role="qty"]').value = qtyText(line.qty);
+      field('[data-role="price"]').value = (line.price_cents / 100).toFixed(2);
       recalc();
     }
   }
