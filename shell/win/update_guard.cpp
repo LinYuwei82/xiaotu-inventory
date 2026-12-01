@@ -229,10 +229,13 @@ bool start_update_watchdog(DWORD parent_pid, std::wstring* error) {
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
-  const std::wstring dir = exe_directory();
+  // 不能用安装根当工作目录：看门狗会活到新壳就绪，若它持有安装根 CWD，
+  // relayup 整树更新时把安装根 rename 到事务目录会因目录被占用而失败。
+  // 这里用数据目录（必定存在且可写，也不在安装根内）。
+  const std::wstring dir = app_data_dir();
   if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                      CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS, nullptr,
-                      dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+                      CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS, nullptr, dir.c_str(),
+                      &si, &pi)) {
     const DWORD code = GetLastError();
     if (error) *error = L"CreateProcess 失败，GetLastError=" + std::to_wstring(code);
     return false;
