@@ -728,7 +728,9 @@ if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
   echo "  产物：                    $CDN_DOMAIN/$RELAYUP_ARTIFACT_KEY"
 fi
 if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-  echo "壳清单（$SHELL_UPDATE_MODE）：          $CDN_DOMAIN/$SHELL_MANIFEST_KEY"
+  # 变量名必须用 ${} 包住：macOS 自带 bash 3.2 在 UTF-8 locale 下会把紧跟其后的
+  # 全角括号首字节并进变量名，set -u 时报 "SHELL_UPDATE_MODE\xef: unbound variable"。
+  echo "壳清单（${SHELL_UPDATE_MODE}）：          $CDN_DOMAIN/$SHELL_MANIFEST_KEY"
   if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ]; then
     echo "  壳 relayup 清单：          $CDN_DOMAIN/$SHELL_RELAYUP_MANIFEST_KEY"
     echo "  壳单文件：                $CDN_DOMAIN/$SHELL_ARTIFACT_KEY"
