@@ -310,10 +310,15 @@ jobs:
 
           $setupPath = "dist/xiaotu-inventory-$v-win64-setup.exe"
           if (-not (Test-Path -LiteralPath $setupPath)) { throw "未找到安装包：$setupPath" }
-          # 必须用上一步部署到 ~/.local-bin 的那份 innounp（innounp-2 fork）：
+          # 必须用上一步准备好的 innounp（innounp-2 fork）：
           # 自托管 runner 的 PATH 里可能还有旧版 innounp 0.50，遇到 ISCC 6.7 的包会崩
           # （EConvertError: Invalid argument to date encode），按名字调用会命中旧版。
-          $innounp = Join-Path (Join-Path $HOME '.local-bin') 'innounp.exe'
+          # 优先用 RUNNER_TEMP 下的副本：直接执行 systemprofile\.local-bin 里的
+          # innounp.exe 会触发同样的 EConvertError。
+          $innounp = Join-Path (Join-Path $env:RUNNER_TEMP 'innounp') 'innounp.exe'
+          if (-not (Test-Path -LiteralPath $innounp)) {
+            $innounp = Join-Path (Join-Path $HOME '.local-bin') 'innounp.exe'
+          }
           if (-not (Test-Path -LiteralPath $innounp)) {
             $innounp = (Get-Command innounp -ErrorAction Stop).Source
           }
