@@ -177,7 +177,7 @@ jobs:
         run: |
           VERSION=$(tr -d '[:space:]' < VERSION.txt)
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            eval "$(python tools/release/release_tag.py parse --ensure-latest --tag "${GITHUB_REF_NAME}" --emit sh)"
+            eval "$(python tools/release/release_tag.py parse --ensure-latest --quiet --tag "${GITHUB_REF_NAME}" --emit sh)"
             echo "构建号来自 tag：${GITHUB_REF_NAME} → ${BUILD}"
           else
             BUILD="${{ inputs.build }}"
