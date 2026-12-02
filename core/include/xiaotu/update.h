@@ -166,25 +166,6 @@ InstallDecision decide_install(bool installer_available, std::int64_t pending_bu
 enum class ResumeDecision { kResumed, kNotPaused };
 ResumeDecision decide_resume(bool paused);
 
-// 连续启动失败后的恢复判定：
-//   validating_build == current_build 表示新版本仍在验证期（安装后首次运行）；
-//   pending_build != 0 && pending_build != current_build 表示更高版本已下载但还没装上。
-// 任一情况成立且失败次数达到 threshold 时进入恢复模式，提示回退或继续使用当前版本。
-//
-// 注意（2026-11-30）：本函数与下面的 should_enter_recovery_version 当前在运行时已无调用方。
-// 单机版壳随 mote 模式收敛移除了自研恢复模式与一键回退，不再触发恢复；仅 tests/update_smoke.cpp
-// 仍覆盖判定逻辑。是否保留未定（后续可能复用于恢复/诊断 UI，也可能清理），
-// 见 docs/待决策清单.md 第 24 条。
-bool should_enter_recovery(int launch_attempts, int threshold, std::int64_t validating_build,
-                           std::int64_t current_build, std::int64_t pending_build);
-
-// should_enter_recovery 的版本口径：macOS v2 使用。validating_version 等于当前版本
-// 表示新版本仍在验证期；pending_version 高于当前版本表示更高版本已下载但还没装上。
-bool should_enter_recovery_version(int launch_attempts, int threshold,
-                                   std::string_view validating_version,
-                                   std::string_view pending_version,
-                                   std::string_view current_version);
-
 // ISO 8601 UTC（YYYY-MM-DDTHH:MM:SSZ）与 epoch 互转；解析失败返回 nullopt。
 std::optional<std::int64_t> parse_iso8601_utc(std::string_view text);
 
