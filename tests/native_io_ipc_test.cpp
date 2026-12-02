@@ -1,6 +1,7 @@
 // native_io 异步 IPC 共享层单测：线程池固定大小、同 key 串行、取消/完成竞态、
 // 以及 24MB 级任务执行期间调用线程仍能持续调度（消息泵保持响应的最小证据）。
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -167,7 +168,8 @@ void test_large_task_keeps_caller_responsive() {
   // 心跳），心跳绝对次数随环境骤降——与上面 Windows 计时器粒度是同一类问题。
   // 判定改为自适应阈值：调用线程只要获得多次调度即认为未被大任务独占；
   // 被完全阻塞的调用线程只会得到 1 次（首次 sleep 直到任务结束才返回）。
-  const int min_ticks = std::max(3, static_cast<int>(elapsed / 100.0));
+  // (std::max) 加括号：windows.h 未定义 NOMINMAX 时 max 是宏，直接调用会展开成语法错误
+  const int min_ticks = (std::max)(3, static_cast<int>(elapsed / 100.0));
   expect(ticks >= min_ticks, "大任务执行期间调用线程应持续获得调度");
   expect(elapsed >= 100.0, "大任务应占用可观测的非零时间");
 #ifdef _WIN32
