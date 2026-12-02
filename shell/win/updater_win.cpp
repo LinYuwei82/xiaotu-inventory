@@ -342,7 +342,6 @@ UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
   // 旧 v2 路径不查 min_os，保持行为不变。
   cfg.auto_check_interval_seconds = 86400;
   cfg.ignore_min_os = true;
-  cfg.download_dir = fs::path(downloadDir());
   cfg.public_key_base64 = XIAOTU_UPDATE_PUBKEY;
   // 安装版壳优先 setup，绿色版壳优先 portable.zip（清单缺省回落 setup）。
   impl_->artifact_prefs.portable = !isInstalledEdition();

@@ -24,6 +24,8 @@
 
 namespace xiaotu::updater {
 
+using xiaotu::shell::DownloadPhase;  // 壳侧下载阶段枚举（定义见 update_download_core.h）
+
 // HTTP GET：on_chunk 为空时整体读进 out_body（拉清单）；非空时逐块回调
 // （返回 false = 取消），out_body 不累积（下载安装包逐块写盘）。
 // total_bytes 带回 Content-Length（服务器未返回时为 0）。err_code/detail 沿用
