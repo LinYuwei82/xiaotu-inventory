@@ -43,15 +43,22 @@ class ParseTest(unittest.TestCase):
 
 
 class CreateTest(unittest.TestCase):
+    """create 的新契约（85cac6d 起）：项目归属 + BUILD.txt 驱动 + <product>-v 前缀 tag。"""
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
         self.git("init", "-q")
         self.git("config", "user.email", "t@t")
         self.git("config", "user.name", "t")
+        # 归属检测需要 origin 在产品映射内（release_tag.PRODUCT_BY_DIR）
+        self.git("remote", "add", "origin",
+                 "https://gitee.com/lin-yuwei168/xiaotu-inventory.git")
         (self.repo / "VERSION.txt").write_text("1.0.1\n", encoding="utf-8")
+        (self.repo / "BUILD.txt").write_text("8\n", encoding="utf-8")
         self.git("add", ".")
         self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init")
+        # 遗留无前缀 tag 也计入本项目已发布构建号
         self.git("tag", "-a", "v1.0.0+7", "-m", "old")
 
     def tearDown(self) -> None:
@@ -71,24 +78,26 @@ class CreateTest(unittest.TestCase):
     def test_next_seq_from_existing_tags(self) -> None:
         result = self.create()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("v1.0.1+8", self.git("tag", "-l", "v1.0.1+8"))
+        self.assertIn("xiaotu-v1.0.1+8", self.git("tag", "-l", "xiaotu-v1.0.1+8"))
 
-    def test_explicit_lower_seq_rejected(self) -> None:
-        self.assertEqual(self.create("--seq", "7").returncode, 2)
+    def test_build_not_greater_rejected(self) -> None:
+        # BUILD.txt 未大于已发布最大构建号（遗留 tag v1.0.0+7）→ 拒绝
+        (self.repo / "BUILD.txt").write_text("7\n", encoding="utf-8")
+        self.assertEqual(self.create().returncode, 2)
 
     def test_existing_tag_not_reused(self) -> None:
-        self.assertEqual(self.create("--seq", "8").returncode, 0)
-        self.assertEqual(self.create("--seq", "8").returncode, 2)
+        self.assertEqual(self.create().returncode, 0)
+        self.assertEqual(self.create().returncode, 2)
 
     def test_dry_run_creates_nothing(self) -> None:
         result = self.create("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("v1.0.1+8", self.git("tag", "-l"))
+        self.assertNotIn("xiaotu-v1.0.1+8", self.git("tag", "-l"))
 
     def test_version_file_mismatch_ignored_with_explicit_version(self) -> None:
         result = self.create("--version", "1.0.2")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("v1.0.2+8", self.git("tag", "-l", "v1.0.2+8"))
+        self.assertIn("xiaotu-v1.0.2+8", self.git("tag", "-l", "xiaotu-v1.0.2+8"))
 
 
 if __name__ == "__main__":

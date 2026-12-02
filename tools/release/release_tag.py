@@ -156,6 +156,8 @@ def cmd_create(args: argparse.Namespace) -> int:
     try:
         product = detect_product(root)
         version_path, version = read_source(root, VERSION_FILE)
+        if args.version:
+            version = args.version
         build_path, build = read_build(root)
         if not re.match(r"^\d+\.\d+\.\d+$", version):
             raise ValueError(f"VERSION.txt 不是 x.y.z：{version}（{version_path}）")
@@ -217,6 +219,7 @@ def main() -> int:
     p_parse.set_defaults(func=cmd_parse)
 
     p_create = sub.add_parser("create", help="按 VERSION.txt / BUILD.txt 创建发布 tag")
+    p_create.add_argument("--version", default="", help="覆盖 VERSION.txt（仅测试/兼容用）")
     p_create.add_argument("--repo-root", default=str(repo_root()))
     p_create.add_argument("--dry-run", action="store_true")
     p_create.add_argument("--push", action="store_true", help="创建后推送到 origin")
