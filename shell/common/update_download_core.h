@@ -38,6 +38,15 @@ bool download_phase_from_name(std::string_view name, DownloadPhase& out);
 bool download_reusable(bool file_exists, std::int64_t actual_size, std::int64_t expect_size,
                        const std::string& actual_sha256, const std::string& expect_sha256);
 
+// 恢复残留 DONE 时的校验（规则 2 的恢复侧）：落盘的 pending_size /
+// downloaded_sha256 就是当初下载完成时校验通过的基准。文件存在且记录项都匹配
+// 才保留 DONE；任一不符（或文件已丢）都应删掉坏文件并回 IDLE 重下，否则
+// 下载执行体会因 phase 不是 IDLE 拒绝重新下载，安装只能卡在 FAILED。
+bool download_done_state_valid(bool file_exists, std::int64_t actual_size,
+                               const std::string& actual_sha256,
+                               std::int64_t recorded_size,
+                               const std::string& recorded_sha256);
+
 // 进度落盘节流：同一秒内不重复写盘。逐块 64KB 都写一次状态文件会在杀软
 // 机器上把下载拖成龟速；内存进度照常更新，落盘最多每秒一次。
 bool should_persist_progress(std::int64_t now_epoch, std::int64_t last_persist_epoch);

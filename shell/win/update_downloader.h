@@ -41,7 +41,7 @@ std::string sha256_file(const std::wstring& path);
 class ShellDownloader {
  public:
   // load_persisted：读 updater_download.json 并收敛（RUNNING→IDLE、
-  // DONE 但文件丢失→IDLE）。构造后在 ensure_directory 之后调用。
+  // DONE 但文件丢失或大小/SHA256 不符→删坏文件回 IDLE）。构造后在 ensure_directory 之后调用。
   void load_persisted();
 
   // 同步下载（含复用）：本地已有文件通过 download_reusable 判定时直接置 DONE

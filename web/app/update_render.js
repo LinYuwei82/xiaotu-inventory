@@ -6,7 +6,7 @@ import { askConfirm } from "./core_dialog.js";
 import { api } from "./core_api.js";
 import { openExternalUrl } from "./core_export.js";
 import { nativeUpdateBridge, nativeUpdatePlatform } from "./update_bridge.js";
-import { formatBytes, mandatoryActive, mandatoryReasonText, normalizeUpdateStatus, versionWithBuild, winFailureText } from "./update_normalize.js";
+import { formatBytes, mandatoryActive, mandatoryReasonText, normalizeUpdateStatus, versionWithBuild, winFailureText, winInstallFailureText } from "./update_normalize.js";
 
   // 软件更新：状态、下载、安装都在服务端完成；前端只展示结果与发起动作。
   // 不自动安装：下载后仍需管理员点「安装更新」并二次确认。
@@ -223,14 +223,12 @@ import { formatBytes, mandatoryActive, mandatoryReasonText, normalizeUpdateStatu
     window.xiaotuUpdateInstallDone = (payload) => {
       installPreparing = false;
       if (payload && payload.ok === false) {
-        const reason =
-          (payload && payload.detail) ||
-          (payload && payload.status && payload.status.last_error) ||
-          "";
         showNotice(
-          "无法启动安装流程：" +
-            winFailureText(payload.code) +
-            (reason ? "（" + reason + "）" : ""),
+          winInstallFailureText(
+            payload.code,
+            payload.detail,
+            payload.status && payload.status.last_error
+          ),
           "error"
         );
         // 补下载失败等场景：拉一次状态恢复按钮，让用户能直接重试。

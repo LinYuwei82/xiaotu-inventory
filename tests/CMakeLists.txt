@@ -135,7 +135,8 @@ add_test(NAME update_smoke COMMAND xiaotu_update_smoke)
 add_executable(xiaotu_shell_tree_precheck_test
                "${CMAKE_CURRENT_SOURCE_DIR}/shell_tree_precheck_test.cpp")
 target_include_directories(xiaotu_shell_tree_precheck_test
-                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/win")
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/win"
+                                   "${CMAKE_CURRENT_SOURCE_DIR}/../shell/common")
 
 add_test(NAME shell_tree_precheck COMMAND xiaotu_shell_tree_precheck_test)
 

@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -54,6 +55,37 @@ int main() {
         "有期望 sha 但实际 sha 缺失拒绝");
   check(!xiaotu::shell::download_reusable(true, 100, 0, "", ""),
         "大小与 sha 都未知拒绝复用");
+
+  // 残留 DONE + 包损坏（load_persisted 恢复分支）：落盘记录的大小 / sha 与磁盘
+  // 文件不符时必须判为不可复用——否则 phase_ 停在 DONE，download() 因要求 IDLE
+  // 直接拒绝，安装卡 FAILED，坏包与遗留 .part 也不会被清理。
+  {
+    const std::filesystem::path pkg =
+        std::filesystem::temp_directory_path() / "xiaotu-done-corrupt.pkg";
+    {
+      std::ofstream out(pkg, std::ios::binary);
+      out << "0123456789";  // 10 字节
+    }
+    const std::string recorded_sha = "0123456789abcdef";
+    const auto size_of = [](const std::filesystem::path& p) {
+      return static_cast<std::int64_t>(std::filesystem::file_size(p));
+    };
+    check(xiaotu::shell::download_done_state_valid(true, size_of(pkg), recorded_sha, 10,
+                                                   recorded_sha),
+          "残留 DONE + 大小与 sha 均一致 → 保留 DONE 复用");
+    // 同名替换：大小一致但内容不同。
+    check(!xiaotu::shell::download_done_state_valid(true, size_of(pkg), "deadbeef", 10,
+                                                    recorded_sha),
+          "残留 DONE + 包被替换（sha 不符）→ 判损坏");
+    // 截断：大小不符。
+    std::filesystem::resize_file(pkg, 9);
+    check(!xiaotu::shell::download_done_state_valid(true, size_of(pkg), recorded_sha, 10,
+                                                    recorded_sha),
+          "残留 DONE + 包被截断（大小不符）→ 判损坏");
+    check(!xiaotu::shell::download_done_state_valid(false, 0, "", 10, recorded_sha),
+          "残留 DONE + 文件丢失 → 判损坏");
+    std::filesystem::remove(pkg);
+  }
 
   // 进度落盘节流：同一秒只写一次（规则 4 口径）。
   check(xiaotu::shell::should_persist_progress(1000, 0), "首轮即落盘");

@@ -49,6 +49,16 @@ bool download_reusable(bool file_exists, std::int64_t actual_size, std::int64_t 
   return expect_size > 0 || !actual_sha256.empty();  // 至少有一项可核对
 }
 
+bool download_done_state_valid(bool file_exists, std::int64_t actual_size,
+                               const std::string& actual_sha256,
+                               std::int64_t recorded_size,
+                               const std::string& recorded_sha256) {
+  // 与复用判定同口径：记录的大小 / sha 是唯一可信基准；两项都没记录时
+  // 无法证明包完好，按不可信处理（宁可重下，也不把损坏包交给安装）。
+  return download_reusable(file_exists, actual_size, recorded_size, actual_sha256,
+                           recorded_sha256);
+}
+
 bool should_persist_progress(std::int64_t now_epoch, std::int64_t last_persist_epoch) {
   return now_epoch != last_persist_epoch;
 }

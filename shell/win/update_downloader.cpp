@@ -299,18 +299,36 @@ void ShellDownloader::load_persisted() {
     persist_locked();
     return;
   }
-  // DONE 但文件已丢（被杀软清理 / 用户手删）→ 回 IDLE。
-  if (phase == DownloadPhase::kDone &&
-      (pending_path_.empty() ||
-       !fs::exists(fs::path(win_encoding::utf8_to_wide(pending_path_))))) {
-    phase_ = DownloadPhase::kIdle;
-    bytes_done_ = 0;
-    pending_path_.clear();
-    pending_size_ = 0;
-    downloaded_sha256_.clear();
-    last_result_.clear();
-    persist_locked();
-    return;
+  // DONE 但文件已丢 / 大小或 SHA256 与落盘记录不符（被杀软隔离、截断、
+  // 同名替换）→ 删掉坏包并回 IDLE。若不校验，phase_ 停在 DONE，download()
+  // 要求 IDLE 会直接拒绝，安装只能卡在 FAILED，坏文件与 .part 也无人清理。
+  if (phase == DownloadPhase::kDone) {
+    const fs::path pending =
+        pending_path_.empty() ? fs::path() : fs::path(win_encoding::utf8_to_wide(pending_path_));
+    std::error_code ec;
+    const bool exists = !pending.empty() && fs::exists(pending, ec);
+    std::int64_t actual_size = 0;
+    std::string actual_sha;
+    if (exists) {
+      const auto sz = fs::file_size(pending, ec);
+      if (!ec) actual_size = static_cast<std::int64_t>(sz);
+      // 没有记录 sha 时只用大小核对，省掉一次整包哈希。
+      if (!downloaded_sha256_.empty()) actual_sha = sha256_file(pending.wstring());
+    }
+    if (!xiaotu::shell::download_done_state_valid(exists, actual_size, actual_sha,
+                                                  pending_size_, downloaded_sha256_)) {
+      if (exists) remove_quiet(pending);
+      if (!pending.empty()) remove_quiet(part_path_of(pending));
+      phase_ = DownloadPhase::kIdle;
+      bytes_done_ = 0;
+      bytes_total_ = 0;
+      pending_path_.clear();
+      pending_size_ = 0;
+      downloaded_sha256_.clear();
+      last_result_.clear();
+      persist_locked();
+      return;
+    }
   }
   // 引擎收缩前 prefetch 开关落在引擎状态文件里（updater_win.json）；
   // 下载状态文件里没有这个键时迁移一次，之后以本文件为准。

@@ -54,6 +54,8 @@ const FN_NAMES = [
   "isWinCheckResult",
   "isWinFailureCode",
   "winFailureText",
+  "winFailureDetailText",
+  "winInstallFailureText",
   "parseWebviewMessage",
   "nativeUpdatePlatform",
 ];
@@ -188,7 +190,7 @@ const fullEngineStatus = {
 
 // ---- 用例 4：win 检查码辅助 + 消息解析 ----
 {
-  const { mapWinCheckResult: mc, isWinCheckResult: ic, isWinFailureCode: fc, winFailureText: ft, parseWebviewMessage: pm } = make({});
+  const { mapWinCheckResult: mc, isWinCheckResult: ic, isWinFailureCode: fc, winFailureText: ft, winFailureDetailText: fdt, winInstallFailureText: fit, parseWebviewMessage: pm } = make({});
   eq(mc("UPDATE_AVAILABLE"), "UPDATE_AVAILABLE", "mc: UPDATE_AVAILABLE 原样");
   eq(mc("NO_UPDATE"), "NO_UPDATE", "mc: NO_UPDATE 原样");
   eq(mc("UPDATE_UNAVAILABLE"), "NOT_CONFIGURED", "mc: UNAVAILABLE→NOT_CONFIGURED");
@@ -198,8 +200,39 @@ const fullEngineStatus = {
   check(fc("DOWNLOAD_FAILED") && fc("MANIFEST_INVALID") && fc("NO_PENDING_UPDATE") && fc("OPEN_FAILED"), "fc: 失败码判定");
   check(!fc("DOWNLOADED") && !fc("OK"), "fc: 非失败码判定");
   eq(ft("NO_PENDING_UPDATE"), "没有可用的更新包，请先点「检查更新」", "ft: 已知码文案");
+  // relayup 交接预检失败（只读目录 / 用户文件）壳回 OPEN_FAILED，前端据此提示手动更新。
+  eq(ft("OPEN_FAILED"), "安装程序启动失败", "ft: 交接预检失败→手动更新提示");
   eq(ft("WEIRD_CODE"), "WEIRD_CODE", "ft: 未知码原样回显");
   eq(ft(""), "未知错误", "ft: 空码兜底");
+  // 交接预检失败：RELAYUP_<code> 映射成人话，不把裸码显示给用户。
+  eq(fdt("RELAYUP_READONLY:目录不可写：/opt/xiaotu"), "目标目录不可写：/opt/xiaotu",
+     "fdt: READONLY 映射人话");
+  eq(fdt("RELAYUP_READONLY:目录不可写（探针无法删除）：/opt/xiaotu"), "目标目录不可写：/opt/xiaotu",
+     "fdt: READONLY 探针失败去重前缀");
+  eq(fdt("RELAYUP_READONLY"), "目标目录不可写", "fdt: 无原因时只给 label");
+  eq(fdt("RELAYUP_USER_FILES:安装目录内有 2 个非本次发布文件，已停止整树更新以免删除用户文件"),
+     "目录里有不属于本程序的用户文件：安装目录内有 2 个非本次发布文件，已停止整树更新以免删除用户文件",
+     "fdt: USER_FILES 映射人话");
+  check(!fdt("RELAYUP_USER_FILES:安装目录内有 1 个文件").includes("RELAYUP_"),
+        "fdt: 不暴露裸 code");
+  eq(fdt("RELAYUP_APPLY_FAILED:磁盘已满"), "更新器交接失败：磁盘已满",
+     "fdt: 未知 RELAYUP 码统一文案 + 原因");
+  eq(fdt("NETWORK"), "NETWORK", "fdt: 非 RELAYUP detail 原样");
+  eq(fdt(""), "", "fdt: 空 detail 返回空串");
+  eq(fdt(undefined), "", "fdt: 缺失 detail 返回空串（渲染侧走原兜底）");
+  // 安装失败提示：detail 缺失不能变成空文案；RELAYUP_* 映射人话后才进括号。
+  eq(fit("OPEN_FAILED"), "无法启动安装流程：安装程序启动失败",
+     "fit: detail 缺失时保留兜底文案");
+  eq(fit("OPEN_FAILED", "", "NETWORK"), "无法启动安装流程：安装程序启动失败（NETWORK）",
+     "fit: detail 缺失回落 status.last_error");
+  eq(fit("OPEN_FAILED", "RELAYUP_READONLY:目录不可写：/opt/xiaotu"),
+     "无法启动安装流程：安装程序启动失败（目标目录不可写：/opt/xiaotu）",
+     "fit: READONLY 显示具体原因");
+  eq(fit("OPEN_FAILED", "RELAYUP_USER_FILES:安装目录内有 1 个非本次发布文件"),
+     "无法启动安装流程：安装程序启动失败（目录里有不属于本程序的用户文件：安装目录内有 1 个非本次发布文件）",
+     "fit: USER_FILES 显示具体原因");
+  check(!fit("OPEN_FAILED", "RELAYUP_USER_FILES:x").includes("RELAYUP_"),
+        "fit: 提示文案不含裸 code");
   eq(pm({ data: '{"event":"checkNow","status":"{\\"state\\":\\"DONE\\"}"}' }).status.state, "DONE", "pm: status 字符串二次解析");
   eq(pm({ data: { event: "x", status: { state: "IDLE" } } }).status.state, "IDLE", "pm: 对象直接透传");
   eq(pm({ data: "not json" }), null, "pm: 非法 JSON→null");

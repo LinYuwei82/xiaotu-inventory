@@ -25,6 +25,16 @@ inline constexpr const char* kCodeInvalidArgument = "INVALID_ARGUMENT";
 inline constexpr const char* kCodeManual = "MANUAL";
 inline constexpr const char* kCodeEngineStateEmpty = "ENGINE_STATE_EMPTY";
 inline constexpr const char* kCodeEngineStateInvalid = "ENGINE_STATE_INVALID";
+inline constexpr const char* kCodeOpenFailed = "OPEN_FAILED";
+
+// relayup 交接失败（含整树预检 READONLY / USER_FILES）回给前端的失败详情：
+// RELAYUP_<code>[:message]。前端只按 OPEN_FAILED 提示手动更新，不解析前缀，
+// 但日志与文案要能看到具体预检原因。
+inline std::string relayup_failure_detail(const std::string& code, const std::string& message) {
+  std::string detail = std::string("RELAYUP_") + code;
+  if (!message.empty()) detail += ":" + message;
+  return detail;
+}
 
 // ---- 更新状态存储（各平台沿用既有位置，键名在这里统一）----
 // macOS：NSUserDefaults 单键存引擎 JSON；自动检查开关单独一键。

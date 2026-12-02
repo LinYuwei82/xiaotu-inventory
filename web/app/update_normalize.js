@@ -156,6 +156,27 @@
     };
     return map[code] || code || "未知错误";
   }
+  // 壳的失败 detail：预检/交接失败以 RELAYUP_<code>[:原因] 回传，映射成人话；
+  // 其他 detail（引擎错误串等）原样返回，缺失时返回空串交给调用方兜底。
+  function winFailureDetailText(detail) {
+    const text = String(detail || "").trim();
+    const match = /^RELAYUP_([A-Z0-9_]+)(?::([\s\S]*))?$/.exec(text);
+    if (!match) return text;
+    const labels = {
+      READONLY: "目标目录不可写",
+      USER_FILES: "目录里有不属于本程序的用户文件",
+    };
+    const label = labels[match[1]] || "更新器交接失败";
+    // 壳内文案已含「目录不可写：」前缀，再去掉会和 label 重复。
+    const reason = (match[2] || "").trim().replace(/^目录不可写(（[^）]*）)?[：:]\s*/, "");
+    return reason ? `${label}：${reason}` : label;
+  }
+  // Windows 安装失败提示：detail 缺失时回落到 status.last_error；两者都没有时
+  // 只显示错误码文案，不生成空括号。RELAYUP_* 不会以裸码出现在界面上。
+  export function winInstallFailureText(code, detail, lastError) {
+    const reason = winFailureDetailText(detail || lastError || "");
+    return "无法启动安装流程：" + winFailureText(code) + (reason ? "（" + reason + "）" : "");
+  }
   export function parseWebviewMessage(event) {
     let msg = event && event.data;
     if (typeof msg === "string") {

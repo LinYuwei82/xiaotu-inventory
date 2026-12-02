@@ -669,9 +669,8 @@ void UpdaterWin::run_install_flow(const Completion& cb, const std::string& role,
     log_warn("更新：relayup 交接失败 " + outcome.code + " " + outcome.message);
     // 新流程整树包不在本地预下载，预检失败（目录不可写 / 有用户文件）无法再
     // 「打开更新包目录手动覆盖」，透传错误码由前端提示手动更新。
-    if (cb) cb("OPEN_FAILED",
-               "RELAYUP_" + outcome.code +
-                   (outcome.message.empty() ? "" : ":" + outcome.message));
+    if (cb) cb(xiaotu::host::kCodeOpenFailed,
+               xiaotu::host::relayup_failure_detail(outcome.code, outcome.message));
     return;
   }
   const bool is_zip = pkg_path.size() >= 4 &&

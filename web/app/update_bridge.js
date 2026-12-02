@@ -92,6 +92,9 @@ import { formatBytes, isWinCheckResult, isWinFailureCode, mandatoryActive, manda
         finish(done, {
           status,
           code: msg.code,
+          // 壳的失败原因（如 RELAYUP_READONLY / RELAYUP_USER_FILES）随事件带回，
+          // 前端映射成人话展示；缺省为空，渲染侧仍走原兜底链。
+          detail: msg.detail || "",
           ok: !failed,
           update_available: !!(status.manifest_version || status.version),
         });
