@@ -135,15 +135,6 @@ struct EngineConfig {
   int api_version = 0;
   // 忽略清单 min_os 拦截：旧 win 壳 v2 路径不查系统版本，端口置 true 保持行为。
   bool ignore_min_os = false;
-  // Windows 包偏好：true=优先 portable 绿色包（绿色版壳），false=优先 setup
-  // 安装包（安装版壳）。macOS 忽略。清单缺 portable 时自动回落 setup。
-  bool prefer_portable_artifact = false;
-  // Windows 包偏好：true=清单有 shell 产物时优先选它（已链接 relayup 的桌面壳），
-  // 走 relayup 单文件替换；没有 shell 产物时按 prefer_portable 规则回落。
-  bool prefer_shell_artifact = false;
-  // 绿色版：true=清单有 shell-tree（整树归档）时优先选它，走 relayup 整树替换；
-  // 没有时按 prefer_shell / prefer_portable 规则回落。
-  bool prefer_shell_tree_artifact = false;
   // 开关位（仅随状态落盘透传给前端，引擎自身不消费）。
   bool enabled = true;
   bool auto_check = true;
@@ -175,8 +166,9 @@ class UpdateEngine {
   void load();
 
   // 检查清单。manual=true 受手动冷却约束；失败按 check_retry_delay 退避。
+  // prefs 为壳侧安装通道偏好（Windows 产物选择），引擎不持有、逐次透传。
   // 返回是否得到一次有效的版本判定（false=被冷却/退避挡住或检查失败）。
-  bool check(bool manual);
+  bool check(bool manual, const ArtifactPrefs& prefs = {});
 
   // 下载并校验待更新包（UPDATE_AVAILABLE / FAILED 状态可发起；DONE 直接返回 true）。
   bool download_pending();

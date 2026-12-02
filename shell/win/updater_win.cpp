@@ -8,7 +8,7 @@
 //     （/RELAUNCH=1 替换与重启交给 Inno），壳 PostMessage WM_CLOSE 优雅退出
 //     （shutdown_child 经 Job Object 带走 server 树）；绿色版 explorer /select
 //     打开 zip 所在目录返回 MANUAL，用户手动解压覆盖。
-//     安装版/绿色版由 HKCU 卸载键判定形态，引擎侧 prefer_portable_artifact 透传。
+//     安装版/绿色版由 HKCU 卸载键判定形态，产物偏好经 check(prefs) 透传。
 //   - SystemClock：UTC 秒
 //   - WinStore：读写 %LOCALAPPDATA%\com.simem.xiaotu\updater_win.json，
 //     检测旧格式键（download_state / pending_local_path / download_progress）
@@ -412,6 +412,9 @@ struct UpdaterWin::Impl
   // 配置不可用（未链接 relayup / 更新器缺失 / 无公钥）时回落 Inno / 绿色包通道。
   xiaotu::shell::ShellRelayupConfig relayup_cfg;
   bool relayup_ok = false;
+  // Windows 产物选择偏好：按安装版/绿色版形态与 relayup 可用性算好，
+  // 每次 check() 透传给引擎（引擎不持有安装通道语义）。
+  xiaotu::ArtifactPrefs artifact_prefs;
 
   static std::wstring statusPath() {
     return xiaotu::shell::app_data_dir() + L"\\" +
@@ -693,7 +696,7 @@ UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
   cfg.download_dir = fs::path(downloadDir());
   cfg.public_key_base64 = XIAOTU_UPDATE_PUBKEY;
   // 安装版壳优先 setup，绿色版壳优先 portable.zip（清单缺省回落 setup）。
-  cfg.prefer_portable_artifact = !isInstalledEdition();
+  impl_->artifact_prefs.portable = !isInstalledEdition();
   // 壳专属 relayup 源可用时优先清单里的 shell 产物（单文件替换）；
   // 没有 shell 产物或 relayup 不可用时按上面的 setup/portable 规则回落。
   {
@@ -704,9 +707,9 @@ UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
     if (!impl_->relayup_ok) {
       log_info("更新：relayup 壳通道不可用，回落 Inno / 绿色包：" + relayup_error);
     }
-    cfg.prefer_shell_artifact = impl_->relayup_ok;
+    impl_->artifact_prefs.shell = impl_->relayup_ok;
     // 绿色版：relayup 可用时优先 shell-tree 整树归档；安装版保持单文件 shell。
-    cfg.prefer_shell_tree_artifact = impl_->relayup_ok && !isInstalledEdition();
+    impl_->artifact_prefs.shell_tree = impl_->relayup_ok && !isInstalledEdition();
   }
   if (cfg.public_key_base64.empty())
     log_warn("更新：未配置 XIAOTU_UPDATE_PUBKEY，跳过 Ed25519 验签");
@@ -825,7 +828,7 @@ void UpdaterWin::doCheck(const Completion& cb) {
     return;
   }
 
-  const bool judged = impl_->engine->check(/*manual=*/true);
+  const bool judged = impl_->engine->check(/*manual=*/true, impl_->artifact_prefs);
   const auto st = impl_->engine->status();
   const std::string state = st.value("state", "");
   const std::string last_result = st.value("last_result", "");

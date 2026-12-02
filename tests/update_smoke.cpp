@@ -435,19 +435,21 @@ int main() {
   check(win_manifest.url.find("win64-setup.exe") != std::string::npos,
         "v2 Windows 优先取 setup");
 
-  // 绿色版包偏好（原 apply_update_smoke 迁移）：prefer_portable 选 zip、缺省回落 setup。
+  // 绿色版包偏好（原 apply_update_smoke 迁移）：prefs.portable 选 zip、缺省回落 setup。
   xiaotu::UpdateManifest win_portable;
-  check(xiaotu::parse_manifest(v2_base_manifest(), "windows", win_portable, error, true) &&
+  check(xiaotu::parse_manifest(v2_base_manifest(), "windows", win_portable, error,
+                               {.portable = true}) &&
             win_portable.url.find("portable.zip") != std::string::npos,
-        "prefer_portable（绿色版）优先 portable");
+        "prefs.portable（绿色版）优先 portable");
   auto win_no_portable = v2_base_manifest();
   win_no_portable["platforms"]["windows"]["artifacts"].erase("portable");
-  check(xiaotu::parse_manifest(win_no_portable, "windows", win_portable, error, true) &&
+  check(xiaotu::parse_manifest(win_no_portable, "windows", win_portable, error,
+                               {.portable = true}) &&
             win_portable.url.find("win64-setup.exe") != std::string::npos,
         "缺 portable 回落 setup");
   auto win_no_setup = v2_base_manifest();
   win_no_setup["platforms"]["windows"]["artifacts"].erase("setup");
-  check(xiaotu::parse_manifest(win_no_setup, "windows", win_portable, error, false) &&
+  check(xiaotu::parse_manifest(win_no_setup, "windows", win_portable, error, {}) &&
             win_portable.url.find("portable.zip") != std::string::npos,
         "缺 setup 选 portable");
   auto win_no_artifacts = v2_base_manifest();
@@ -455,33 +457,36 @@ int main() {
   check(!xiaotu::parse_manifest(win_no_artifacts, "windows", win_portable, error),
         "setup 与 portable 都缺应拒绝");
 
-  // 桌面壳单文件：prefer_shell=true 优先 shell；不偏好时仍取 setup。
+  // 桌面壳单文件：prefs.shell=true 优先 shell；不偏好时仍取 setup。
   auto win_shell = v2_base_manifest();
   win_shell["platforms"]["windows"]["artifacts"]["shell"] = {
       {"url", "https://dl.xiaotu.online/xiaotu/xiaotu-shell-1.4.3-win64.exe"},
       {"size", 781000},
       {"sha256", std::string(64, '6')}};
   xiaotu::UpdateManifest win_shell_manifest;
-  check(xiaotu::parse_manifest(win_shell, "windows", win_shell_manifest, error, false, true) &&
+  check(xiaotu::parse_manifest(win_shell, "windows", win_shell_manifest, error,
+                               {.shell = true}) &&
             win_shell_manifest.artifact_role == "shell" &&
             win_shell_manifest.url.find("xiaotu-shell-") != std::string::npos,
-        "prefer_shell（桌面壳）优先 shell 单文件");
-  check(xiaotu::parse_manifest(win_shell, "windows", win_shell_manifest, error, false, false) &&
+        "prefs.shell（桌面壳）优先 shell 单文件");
+  check(xiaotu::parse_manifest(win_shell, "windows", win_shell_manifest, error, {}) &&
             win_shell_manifest.artifact_role == "setup",
         "未偏好 shell 时仍取 setup（Inno 通道）");
 
-  // 绿色版整树归档：prefer_shell_tree=true 优先 shell-tree；否则仍按 shell 单文件。
+  // 绿色版整树归档：prefs.shell_tree=true 优先 shell-tree；否则仍按 shell 单文件。
   auto win_tree = win_shell;
   win_tree["platforms"]["windows"]["artifacts"]["shell-tree"] = {
       {"url", "https://dl.xiaotu.online/xiaotu/xiaotu-shell-1.4.3-win64-tree.zip"},
       {"size", 5400000},
       {"sha256", std::string(64, '7')}};
   xiaotu::UpdateManifest win_tree_manifest;
-  check(xiaotu::parse_manifest(win_tree, "windows", win_tree_manifest, error, true, true, true) &&
+  check(xiaotu::parse_manifest(win_tree, "windows", win_tree_manifest, error,
+                               {.portable = true, .shell = true, .shell_tree = true}) &&
             win_tree_manifest.artifact_role == "shell-tree" &&
             win_tree_manifest.url.find("-tree.zip") != std::string::npos,
-        "prefer_shell_tree（绿色版）优先整树归档");
-  check(xiaotu::parse_manifest(win_tree, "windows", win_tree_manifest, error, false, true, false) &&
+        "prefs.shell_tree（绿色版）优先整树归档");
+  check(xiaotu::parse_manifest(win_tree, "windows", win_tree_manifest, error,
+                               {.shell = true}) &&
             win_tree_manifest.artifact_role == "shell",
         "未偏好整树时仍取 shell 单文件（安装版）");
 
@@ -491,11 +496,13 @@ int main() {
   auto win_full = win_tree;
   win_full["platforms"]["windows"]["artifacts"].erase("shell");
   xiaotu::UpdateManifest win_full_manifest;
-  check(xiaotu::parse_manifest(win_full, "windows", win_full_manifest, error, false, true, false) &&
+  check(xiaotu::parse_manifest(win_full, "windows", win_full_manifest, error,
+                               {.shell = true}) &&
             win_full_manifest.artifact_role == "setup" &&
             win_full_manifest.url.find("win64-setup.exe") != std::string::npos,
         "安装版缺 shell 时回落 setup（Inno 全量，server 随壳更新）");
-  check(xiaotu::parse_manifest(win_full, "windows", win_full_manifest, error, true, true, true) &&
+  check(xiaotu::parse_manifest(win_full, "windows", win_full_manifest, error,
+                               {.portable = true, .shell = true, .shell_tree = true}) &&
             win_full_manifest.artifact_role == "shell-tree",
         "绿色版在全量清单仍取 shell-tree");
 

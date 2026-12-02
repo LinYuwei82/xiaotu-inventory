@@ -75,17 +75,22 @@ struct ManifestError {
 // 平台段，但只把第一个可用平台段拍平进 out（仅用于「结构 + 签名」预检）。
 bool parse_manifest(const nlohmann::json& body, UpdateManifest& out, ManifestError& error);
 
+// Windows 产物选择偏好：由桌面壳按自身安装通道能力给出（relayup 可用性、
+// 安装版/绿色版形态），经 UpdateEngine::check 的参数透传；服务端与 macOS
+// 用默认值。只影响 v2 清单的产物拍平，不影响版本判定。
+struct ArtifactPrefs {
+  bool portable = false;    // 优先 portable 绿色包（绿色版壳）；缺省回落 setup
+  bool shell = false;       // 优先 shell 单文件（已链接 relayup 的壳）；缺省按 portable 规则回落
+  bool shell_tree = false;  // 优先 shell-tree 整树归档（绿色版壳）；缺省按 shell 规则回落
+};
+
 // v2 统一清单（manifest.json）按 platform 拍平：取 platforms.<platform> 的版本、
 // 产物与灰度字段填进 UpdateManifest。platform 为空时行为同上。
-// prefer_portable=true 时 Windows 优先选 portable 绿色包（绿色版壳用），
-// 默认 false 优先 setup 安装包（安装版壳用）。
-// prefer_shell=true 时 Windows 优先选 shell（桌面壳单文件），供已链接 relayup 的壳使用；
-// prefer_shell_tree=true 时进一步优先 shell-tree（绿色版整树归档），供绿色版壳使用。
-// 清单没有对应产物时按原规则回落 setup / portable。
+// prefs 控制Windows 产物优先级（见 ArtifactPrefs）；清单没有对应产物时
+// 按原规则回落 setup / portable。
 // v2 不再携带 schema/api 区间与 upgrade_path，判定时也不做这些拦截。
 bool parse_manifest(const nlohmann::json& body, std::string_view platform, UpdateManifest& out,
-                    ManifestError& error, bool prefer_portable = false,
-                    bool prefer_shell = false, bool prefer_shell_tree = false);
+                    ManifestError& error, const ArtifactPrefs& prefs = {});
 
 // 解析清单中的可选字段 upgrade_path；非法时返回 false 并设 MANIFEST_UPGRADE_PATH_INVALID。
 bool parse_upgrade_path(const nlohmann::json& path, std::vector<UpgradeStep>& out,
@@ -157,10 +162,6 @@ bool is_newer_product_version(std::string_view target, std::string_view current)
 
 // 两个版本号相等（按 SemVer 解析后比较）；任一侧无法解析时返回 false。
 bool is_same_product_version(std::string_view a, std::string_view b);
-
-// 安装待处理版本的判定：按构建号比较（Windows / macOS 同一口径）。
-InstallDecision decide_install(bool installer_available, std::int64_t pending_build,
-                               std::int64_t current_build);
 
 // resume 桥方法的结果：RESUMED / NOT_PAUSED。
 enum class ResumeDecision { kResumed, kNotPaused };
