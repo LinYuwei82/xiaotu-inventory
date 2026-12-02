@@ -251,45 +251,6 @@ struct UpdaterWin::Impl
     return false;
   }
 
-  // ITransport::download —— 引擎收缩前旧下载管线的端口，已无调用方
-  //（壳走 ShellDownloader）；保留到引擎物理删除（C3）为止。
-  bool download(const std::string& url, const fs::path& dest,
-                const xiaotu::ProgressFn& on_progress, const xiaotu::CancelFn& cancel,
-                std::string& err) override {
-    const std::wstring dest_w = dest.native();
-    const std::wstring part_w = dest_w + L".part";
-    FILE* f = nullptr;
-    _wfopen_s(&f, part_w.c_str(), L"wb");
-    if (!f) {
-      err = "FILE_OPEN";
-      return false;
-    }
-    std::int64_t downloaded = 0;
-    std::int64_t total = 0;
-    std::string body_unused;  // 逐块写文件，不累积
-    std::string code, detail;
-    const auto on_chunk = [&](const std::string& chunk) -> bool {
-      if (cancel && cancel()) return false;
-      fwrite(chunk.data(), 1, chunk.size(), f);
-      downloaded += static_cast<std::int64_t>(chunk.size());
-      if (on_progress) on_progress(downloaded, total);
-      return true;
-    };
-    bool ok = winhttp_get(url, body_unused, code, detail, &total, on_chunk);
-    fclose(f);
-    if (!ok) {
-      _wremove(part_w.c_str());
-      err = code + (detail.empty() ? "" : ":" + detail);
-      return false;
-    }
-    _wremove(dest_w.c_str());
-    if (_wrename(part_w.c_str(), dest_w.c_str()) != 0) {
-      err = "RENAME_FAILED";
-      return false;
-    }
-    return true;
-  }
-
   // IClock::now_epoch
   std::int64_t now_epoch() const override { return epochNow(); }
 
@@ -520,7 +481,6 @@ void UpdaterWin::doCheck(const Completion& cb) {
 
   const bool judged = impl_->engine->check(/*manual=*/true, impl_->artifact_prefs);
   const auto st = impl_->engine->status();
-  const std::string state = st.value("state", "");
   const std::string last_result = st.value("last_result", "");
   const std::string last_error = st.value("last_error", "");
 
@@ -533,19 +493,13 @@ void UpdaterWin::doCheck(const Completion& cb) {
     // 灰度未命中、通道不符）统一 NO_UPDATE，与旧壳前端文案一致。
     if (last_result == xiaotu::host::kCodeUpdateAvailable) {
       // 与 macOS 壳对齐：prefetch 开启时检出更新即后台预取（无头会话/无人
-      // 点面板也能走通 下载→验签→pending 链路），安装仍须用户显式确认。
+      // 点面板也能走通 下载→验签→安装链路），安装仍须用户显式确认。
       // downloadUpdate 自带并发与状态防护，重复触发返回 ALREADY_RUNNING。
-      if (st.value("prefetch", true)) downloadUpdate(nullptr);
+      if (impl_->downloader.prefetch()) downloadUpdate(nullptr);
       if (cb) cb(xiaotu::host::kCodeUpdateAvailable, st.value("version", ""));
     } else {
       if (cb) cb("NO_UPDATE", "");
     }
-    return;
-  }
-
-  // 未得到判定：下载/安装进行中（引擎拒绝重入）按无更新回，不改写检查记录。
-  if (state == "DOWNLOADING" || state == "INSTALLING") {
-    if (cb) cb("NO_UPDATE", "");
     return;
   }
 
@@ -814,7 +768,9 @@ void UpdaterWin::run_install_flow(const Completion& cb, const std::string& role,
 
 void UpdaterWin::setOptions(bool auto_check, bool prefetch, Completion cb) {
   // enabled 恒为 true：旧壳没有关总开关的入口，start() 即启用。
-  impl_->engine->set_options(true, auto_check, prefetch);
+  // prefetch（后台预取开关）已随下载编排归壳，随下载状态落盘；引擎只管检测开关。
+  impl_->downloader.set_prefetch(prefetch);
+  impl_->engine->set_options(true, auto_check);
   if (cb) cb(xiaotu::host::kCodeUpdated, "");
 }
 

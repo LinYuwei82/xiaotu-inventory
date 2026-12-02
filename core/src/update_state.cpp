@@ -12,31 +12,21 @@ using Mask = unsigned;
 
 constexpr Mask bit(UpdatePhase phase) { return 1u << static_cast<unsigned>(phase); }
 
-constexpr std::size_t kPhaseCount = 7;
+constexpr std::size_t kPhaseCount = 4;
 
 // 每行是 from，位图是允许到达的 to（自身由 update_phase_transition_allowed 放行）。
 // 设计口径：
-//   - 检查只能从空闲 / 待下载 / 已下载 / 失败进入；
-//   - 下载只能从待下载 / 失败进入（已下载再下载是幂等重下）；
-//   - 安装只能从已下载 / 失败进入（失败态允许修好包后直接重试）；
-//   - 崩溃恢复允许下载/安装回退到空闲、待下载或已下载。
+//   - 检查只能从空闲 / 待下载 / 失败进入；
+//   - 下载/安装阶段在壳侧（DownloadPhase），不在引擎迁移表里。
 constexpr std::array<Mask, kPhaseCount> kAllowed = {
     /* Idle            */ bit(UpdatePhase::kChecking) | bit(UpdatePhase::kUpdateAvailable) |
-        bit(UpdatePhase::kDone) | bit(UpdatePhase::kFailed),
+        bit(UpdatePhase::kFailed),
     /* Checking        */ bit(UpdatePhase::kIdle) | bit(UpdatePhase::kUpdateAvailable) |
-        bit(UpdatePhase::kDone) | bit(UpdatePhase::kFailed),
+        bit(UpdatePhase::kFailed),
     /* UpdateAvailable */ bit(UpdatePhase::kIdle) | bit(UpdatePhase::kChecking) |
-        bit(UpdatePhase::kDownloading) | bit(UpdatePhase::kDone) | bit(UpdatePhase::kFailed) |
-        bit(UpdatePhase::kInstalling),
-    /* Downloading     */ bit(UpdatePhase::kIdle) | bit(UpdatePhase::kUpdateAvailable) |
-        bit(UpdatePhase::kDone) | bit(UpdatePhase::kFailed),
-    /* Done            */ bit(UpdatePhase::kIdle) | bit(UpdatePhase::kChecking) |
-        bit(UpdatePhase::kUpdateAvailable) | bit(UpdatePhase::kDownloading) |
-        bit(UpdatePhase::kFailed) | bit(UpdatePhase::kInstalling),
+        bit(UpdatePhase::kFailed),
     /* Failed          */ bit(UpdatePhase::kIdle) | bit(UpdatePhase::kChecking) |
-        bit(UpdatePhase::kUpdateAvailable) | bit(UpdatePhase::kDownloading) |
-        bit(UpdatePhase::kDone) | bit(UpdatePhase::kInstalling),
-    /* Installing      */ bit(UpdatePhase::kIdle) | bit(UpdatePhase::kDone),
+        bit(UpdatePhase::kUpdateAvailable),
 };
 
 }  // namespace
@@ -49,26 +39,19 @@ const char* update_phase_name(UpdatePhase phase) {
       return "CHECKING";
     case UpdatePhase::kUpdateAvailable:
       return "UPDATE_AVAILABLE";
-    case UpdatePhase::kDownloading:
-      return "DOWNLOADING";
-    case UpdatePhase::kDone:
-      return "DONE";
     case UpdatePhase::kFailed:
       return "FAILED";
-    case UpdatePhase::kInstalling:
-      return "INSTALLING";
   }
   return "IDLE";
 }
 
+// 下载时代的旧状态名（DOWNLOADING/DONE/INSTALLING）不再解析；
+// 旧落盘文件的收敛在引擎 load() 特判（见 update_engine.cpp）。
 bool parse_update_phase(std::string_view name, UpdatePhase& out) {
   if (name == "IDLE") out = UpdatePhase::kIdle;
   else if (name == "CHECKING") out = UpdatePhase::kChecking;
   else if (name == "UPDATE_AVAILABLE") out = UpdatePhase::kUpdateAvailable;
-  else if (name == "DOWNLOADING") out = UpdatePhase::kDownloading;
-  else if (name == "DONE") out = UpdatePhase::kDone;
   else if (name == "FAILED") out = UpdatePhase::kFailed;
-  else if (name == "INSTALLING") out = UpdatePhase::kInstalling;
   else return false;
   return true;
 }

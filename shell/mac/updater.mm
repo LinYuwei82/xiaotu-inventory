@@ -10,7 +10,7 @@
 //     health min_supported 轻量握手（启动阻塞页）。
 //   - 已删（与 mote 对齐）：自研预下载/UX 门、恢复模式/回退上一版本/备份副本、
 //     skip/download/cancelPrefetch/resume 桥（前端未调用或随回滚层失效）。
-// status 契约：引擎 status_json + 3 个 mac 扩展键（enabled/channel/install_engine）。
+// status 契约：引擎 status_json + 4 个 mac 扩展键（enabled/channel/prefetch/install_engine）。
 
 #include "updater.h"
 
@@ -283,14 +283,6 @@ class MacTransport : public xiaotu::ITransport {
       return false;
     }
   }
-
-  // mac 不再自研下载：发布构建安装走 Sparkle 旁路（下载/验签/替换/重启全包）。
-  bool download(const std::string&, const std::filesystem::path&,
-                const xiaotu::ProgressFn&, const xiaotu::CancelFn&,
-                std::string& err) override {
-    err = "mac 安装由 Sparkle 完成";
-    return false;
-  }
 };
 
 // 引擎 status 字段安全读取（缺失/类型不符时给默认值）。
@@ -369,8 +361,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
     cfg.ignore_min_os = false;
     cfg.enabled = true;
     cfg.auto_check = auto_check_enabled();
-    // mac 安装走 Sparkle，无自研预下载。
-    cfg.prefetch = false;
+    // mac 安装走 Sparkle，无自研预下载；prefetch 开关不再属于引擎。
     NSString* pubKey = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"SUPublicEDKey"];
     if (pubKey.length > 0) {
       cfg.public_key_base64 = pubKey.UTF8String;
@@ -447,7 +438,7 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
   if (autoValue != nil) {
     [[NSUserDefaults standardUserDefaults] setBool:[autoValue boolValue] forKey:kAutoCheckKey];
   }
-  _engine->set_options(true, auto_check_enabled(), false);
+  _engine->set_options(true, auto_check_enabled());
   dispatch_async(self.queue, ^{
     if (autoValue != nil) {
       if (auto_check_enabled()) {
@@ -592,6 +583,8 @@ std::int64_t ji64(const nlohmann::json& j, const char* key) {
   // enabled 维持旧语义：配置了清单地址即启用（引擎的 enabled 是总开关位）。
   out[@"enabled"] = @(self.manifestURL.length > 0);
   out[@"channel"] = self.channel ?: @"stable";
+  // 引擎不再携带 prefetch；mac 无自研预下载（安装走 Sparkle），恒为 false。
+  out[@"prefetch"] = @NO;
 #if XIAOTU_HAS_SPARKLE
   // 安装引擎：sparkle 表示下载与替换都由 Sparkle 完成，前端隐藏自研下载入口。
   out[@"install_engine"] = @"sparkle";

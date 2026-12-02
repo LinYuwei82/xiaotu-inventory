@@ -319,19 +319,7 @@ int main() {
   check(xiaotu::check_retry_delay(3) == 3600, "第三次失败退避 1 小时");
   check(xiaotu::check_retry_delay(9) == 3600, "后续失败保持 1 小时");
 
-  // install 三种返回。
-  using xiaotu::InstallDecision;
-  check(xiaotu::decide_install(false, 2026111301, 2026100101) == InstallDecision::kUnavailable,
-        "无 Sparkle 时不可用");
-  check(xiaotu::decide_install(false, 0, 2026100101) == InstallDecision::kUnavailable,
-        "无 Sparkle 且无待更新仍不可用");
-  check(xiaotu::decide_install(true, 0, 2026100101) == InstallDecision::kNoPendingUpdate,
-        "有安装器但无待更新");
-  check(xiaotu::decide_install(true, 2026100101, 2026100101) ==
-            InstallDecision::kNoPendingUpdate,
-        "待更新不大于当前构建时应拒绝");
-  check(xiaotu::decide_install(true, 2026111301, 2026100101) == InstallDecision::kStarted,
-        "有待更新且安装器可用时启动");
+  // install 判定已随安装编排移至壳侧（decide_install 已删除）。
 
   // macOS 也按 build 判定（三仓统一口径）；向量表由 sync_guard 同步。
   check(xiaotu::is_newer_product_version("1.0.3", "1.0.2"), "更高版本视为有待更新");
@@ -564,48 +552,36 @@ int main() {
       UpdatePhase to;
       bool allowed;
     };
-    const TransitionCase cases[] = {
-        {UpdatePhase::kIdle, UpdatePhase::kChecking, true},
-        {UpdatePhase::kIdle, UpdatePhase::kUpdateAvailable, true},
-        {UpdatePhase::kChecking, UpdatePhase::kDone, true},
-        {UpdatePhase::kChecking, UpdatePhase::kUpdateAvailable, true},
-        {UpdatePhase::kUpdateAvailable, UpdatePhase::kDownloading, true},
-        {UpdatePhase::kDownloading, UpdatePhase::kDone, true},
-        {UpdatePhase::kDownloading, UpdatePhase::kFailed, true},
-        {UpdatePhase::kDownloading, UpdatePhase::kUpdateAvailable, true},  // 重启恢复
-        {UpdatePhase::kInstalling, UpdatePhase::kDone, true},              // 安装失败恢复
-        {UpdatePhase::kFailed, UpdatePhase::kDownloading, true},
-        {UpdatePhase::kDone, UpdatePhase::kInstalling, true},
-        {UpdatePhase::kDone, UpdatePhase::kDone, true},  // 空操作
-        // 非法：跳步或反向。
-        {UpdatePhase::kIdle, UpdatePhase::kDownloading, false},
-        {UpdatePhase::kIdle, UpdatePhase::kInstalling, false},
-        {UpdatePhase::kChecking, UpdatePhase::kInstalling, false},
-        {UpdatePhase::kInstalling, UpdatePhase::kChecking, false},
-        {UpdatePhase::kInstalling, UpdatePhase::kUpdateAvailable, false},
-        {UpdatePhase::kDownloading, UpdatePhase::kInstalling, false},
+    // 引擎收缩为「检测 + 状态」后迁移表只剩四态，且检测态之间两两可达
+    //（失败可重查、待下载可跳过/被覆盖清理）；下载/安装阶段在壳侧
+    //（win 壳 DownloadPhase），不在引擎迁移表里。
+    const UpdatePhase all4[] = {
+        UpdatePhase::kIdle,        UpdatePhase::kChecking,
+        UpdatePhase::kUpdateAvailable, UpdatePhase::kFailed,
     };
-    for (const TransitionCase& c : cases) {
-      const bool actual = xiaotu::update_phase_transition_allowed(c.from, c.to);
-      const std::string label = std::string("状态迁移判定错误: ") +
-                                xiaotu::update_phase_name(c.from) + " -> " +
-                                xiaotu::update_phase_name(c.to);
-      check(actual == c.allowed, label.c_str());
-      bool threw = false;
-      try {
-        xiaotu::ensure_update_phase_transition(c.from, c.to);
-      } catch (const xiaotu::AppError& error) {
-        threw = error.code() == "UPDATE_STATE_INVALID";
+    for (const UpdatePhase from : all4) {
+      for (const UpdatePhase to : all4) {
+        const std::string label = std::string("状态迁移判定错误: ") +
+                                  xiaotu::update_phase_name(from) + " -> " +
+                                  xiaotu::update_phase_name(to);
+        check(xiaotu::update_phase_transition_allowed(from, to), label.c_str());
+        bool threw = false;
+        try {
+          xiaotu::ensure_update_phase_transition(from, to);
+        } catch (const xiaotu::AppError& error) {
+          threw = error.code() == "UPDATE_STATE_INVALID";
+        }
+        check(!threw, "ensure_update_phase_transition 误抛");
       }
-      check(threw == !c.allowed, "ensure_update_phase_transition 与迁移表不一致");
     }
+    // 下载时代旧名不再解析（引擎 load() 特判收敛）。
+    UpdatePhase junk_phase = UpdatePhase::kIdle;
+    check(!xiaotu::parse_update_phase("DOWNLOADING", junk_phase),
+          "DOWNLOADING 不再解析");
+    check(!xiaotu::parse_update_phase("INSTALLING", junk_phase),
+          "INSTALLING 不再解析");
 
-    const UpdatePhase all[] = {
-        UpdatePhase::kIdle,        UpdatePhase::kChecking, UpdatePhase::kUpdateAvailable,
-        UpdatePhase::kDownloading, UpdatePhase::kDone,     UpdatePhase::kFailed,
-        UpdatePhase::kInstalling,
-    };
-    for (const UpdatePhase phase : all) {
+    for (const UpdatePhase phase : all4) {
       UpdatePhase parsed = UpdatePhase::kIdle;
       check(xiaotu::parse_update_phase(xiaotu::update_phase_name(phase), parsed) &&
                 parsed == phase,

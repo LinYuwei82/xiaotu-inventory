@@ -1,22 +1,18 @@
-// core/update_engine 编排层回归（重构方案 P0）：
-// 假依赖驱动状态机全路径 + 五条内置规则 + 1.0.15 三个线上 bug 的回归用例。
+// core/update_engine 编排层回归（引擎收缩为「检测 + 状态」后）：
+// 假依赖驱动检测/调度/持久化全路径 + 旧落盘文件收敛 + 1.0.15 线上 bug 的
+// 相关回归点（已装覆盖残留清理）。下载/校验/安装编排归壳，其规则由
+// update_download_core_smoke 与 Windows 真机验收覆盖。
 // 不触网、不依赖真实哈希/安装器，全平台可跑。
 
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <set>
 #include <string>
-#include <system_error>
 
 #include <nlohmann/json.hpp>
 
 #include "xiaotu/update_engine.h"
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -75,32 +71,11 @@ struct FakeStore : xiaotu::IStore {
   }
 };
 
-struct FakeHasher : xiaotu::IHasher {
-  std::string hex;  // 对任意文件返回同一 hex，模拟「文件内容 = 该哈希」
-  bool fail = false;
-  bool sha256_file(const fs::path&, std::string& out, std::string& err) override {
-    if (fail) {
-      err = "HASH_FAIL";
-      return false;
-    }
-    out = hex;
-    return true;
-  }
-};
-
 struct FakeTransport : xiaotu::ITransport {
   std::string manifest_body;
   bool fetch_ok = true;
   std::string fetch_err = "NETWORK";
-  std::string payload;
-  bool download_ok = true;
-  std::string download_err = "CONN_RESET";
-  bool leave_part_on_fail = false;  // 模拟失败时残留半截 .part
   int fetch_count = 0;
-  int download_count = 0;
-  std::string snapshot_at_half;     // 首个进度回调后的持久化快照（规则 4）
-  std::function<void()> mid_download;  // 下载中途钩子（触发 cancel 用）
-  FakeStore* store = nullptr;
 
   bool fetch(const std::string&, std::string& body, std::string& err) override {
     ++fetch_count;
@@ -111,75 +86,17 @@ struct FakeTransport : xiaotu::ITransport {
     body = manifest_body;
     return true;
   }
-
-  bool download(const std::string&, const fs::path& dest,
-                const xiaotu::ProgressFn& on_progress, const xiaotu::CancelFn& cancel,
-                std::string& err) override {
-    ++download_count;
-    fs::path part = dest;
-    part += ".part";
-    if (!download_ok) {
-      if (leave_part_on_fail) {
-        std::ofstream f(part, std::ios::binary);
-        f.write(payload.data(), static_cast<std::streamsize>(payload.size() / 2));
-      }
-      err = download_err;
-      return false;
-    }
-    {
-      std::ofstream f(part, std::ios::binary);
-      f.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-    }
-    const auto half = static_cast<std::int64_t>(payload.size() / 2);
-    const auto total = static_cast<std::int64_t>(payload.size());
-    on_progress(half, total);
-    if (store) snapshot_at_half = store->data;  // 进度必须已落盘
-    if (mid_download) mid_download();
-    if (cancel()) {
-      err = "CANCELED";
-      return false;
-    }
-    std::error_code ec;
-    fs::rename(part, dest, ec);
-    if (ec) {
-      err = "RENAME_FAILED";
-      return false;
-    }
-    on_progress(total, total);
-    return true;
-  }
 };
 
-struct FakeInstaller : xiaotu::IInstaller {
-  int calls = 0;
-  xiaotu::PendingPackage last;
-  bool start_ok = true;
-  std::string fail_error;
-  xiaotu::InstallResult install(const xiaotu::PendingPackage& pkg) override {
-    ++calls;
-    last = pkg;
-    if (!start_ok) return {false, "FAILED", fail_error};
-    return {true, "STARTED", ""};
-  }
-};
-
-// 一套假依赖 + 临时目录 + 引擎。current=1.4.2/100，清单=1.4.3/2026111801。
+// 一套假依赖 + 引擎。current=1.4.2/100，清单=1.4.3/2026111801。
 struct Harness {
-  static inline int seq = 0;
-  fs::path dir;
   FakeClock clock;
   FakeStore store;
   FakeTransport transport;
-  FakeHasher hasher;
-  FakeInstaller installer;
   xiaotu::EngineConfig cfg;
   std::unique_ptr<xiaotu::UpdateEngine> engine;
 
   Harness() {
-    dir = fs::temp_directory_path() / ("xiaotu_engine_smoke_" + std::to_string(seq++));
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-    fs::create_directories(dir, ec);
     cfg.manifest_url = "https://dl.example.com/xiaotu/manifest.json";
     cfg.platform = "windows";
     cfg.channel = "stable";
@@ -187,181 +104,61 @@ struct Harness {
     cfg.current_version = "1.4.2";
     cfg.current_build = 100;
     cfg.auto_check_interval_seconds = 3600;
-    cfg.download_dir = dir / "dl";
     cfg.os_version = "11.0";
     transport.manifest_body = make_manifest("1.4.3", 2026111801, kSha, kPayloadSize);
-    transport.payload = std::string(static_cast<std::size_t>(kPayloadSize), 'A');
-    transport.store = &store;
-    hasher.hex = kSha;
     engine = std::make_unique<xiaotu::UpdateEngine>(deps(), cfg);
     engine->load();
   }
 
-  ~Harness() {
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-  }
-
-  xiaotu::UpdateEngine::Deps deps() {
-    return {&transport, &hasher, &installer, &clock, &store};
-  }
+  xiaotu::UpdateEngine::Deps deps() { return {&transport, &clock, &store}; }
 
   // 换一个引擎实例读同一份 store，模拟进程重启。
-  std::unique_ptr<xiaotu::UpdateEngine> restart(xiaotu::IInstaller* inst = nullptr) {
-    auto d = deps();
-    if (inst) d.installer = inst;
-    auto e = std::make_unique<xiaotu::UpdateEngine>(d, cfg);
+  std::unique_ptr<xiaotu::UpdateEngine> restart() {
+    auto e = std::make_unique<xiaotu::UpdateEngine>(deps(), cfg);
     e->load();
     return e;
   }
 
   nlohmann::json status() const { return engine->status(); }
-
-  fs::path pending_file() const {
-    const auto p = status().value("pending_path", "");
-    return p.empty() ? fs::path() : fs::path(p);
-  }
 };
-
-// 走通「检查 → 下载完成」，返回 harness 供后续断言。
-void drive_to_done(Harness& h) {
-  check(h.engine->check(false), "drive_to_done: check ok");
-  check(h.engine->download_pending(), "drive_to_done: download ok");
-}
 
 // ---- 用例 ----
 
-// 全路径：IDLE → CHECKING → UPDATE_AVAILABLE → DOWNLOADING → DONE → INSTALLING。
-void test_happy_path() {
+// 检测路径：IDLE → CHECKING → UPDATE_AVAILABLE；manifest_* 拍平进状态。
+void test_check_happy_path() {
   Harness h;
   check(h.status()["state"] == "IDLE", "happy: 初始 IDLE");
 
   check(h.engine->check(false), "happy: check 返回判定");
-  auto s = h.status();
+  const auto s = h.status();
   check(s["state"] == "UPDATE_AVAILABLE", "happy: 检查后 UPDATE_AVAILABLE");
   check(s["version"] == "1.4.3", "happy: version 拍平");
   check(s["build"] == 2026111801, "happy: build 拍平");
-  check(s["bytes_total"] == kPayloadSize, "happy: bytes_total 来自清单");
+  check(s["manifest_setup_url"] == kSetupUrl, "happy: manifest_setup_url 拍平");
+  check(s["manifest_sha256"] == kSha, "happy: manifest_sha256 拍平");
+  check(s["manifest_size"] == kPayloadSize, "happy: manifest_size 拍平");
+  check(s["manifest_artifact_role"] == "setup", "happy: artifact_role 拍平");
   check(s["last_result"] == "UPDATE_AVAILABLE", "happy: last_result");
 
-  check(h.engine->download_pending(), "happy: 下载成功");
-  s = h.status();
-  check(s["state"] == "DONE", "happy: 下载后 DONE");
-  check(s["pending_size"] == kPayloadSize, "happy: pending_size");
-  check(s["bytes_done"] == kPayloadSize, "happy: bytes_done 收口");
-  check(fs::exists(h.pending_file()), "happy: 包文件在盘上");
-  check(!fs::exists(fs::path(h.pending_file().string() + ".part")), "happy: .part 已改名");
-  check(s["last_result"] == "DOWNLOADED", "happy: last_result=DOWNLOADED");
-
-  const auto res = h.engine->try_install();
-  check(res.started, "happy: 安装启动");
-  check(res.code == "STARTED", "happy: code=STARTED");
-  check(h.installer.calls == 1, "happy: installer 调了一次");
-  check(h.installer.last.build == 2026111801, "happy: pkg.build 透传");
-  check(h.installer.last.sha256 == kSha, "happy: pkg.sha256 透传");
-  check(h.status()["state"] == "INSTALLING", "happy: 安装后 INSTALLING");
+  // 无下载/安装状态机：引擎不再产出 bytes_*/pending_*。
+  check(s.find("bytes_done") == s.end(), "happy: 引擎不再产出 bytes_done");
+  check(s.find("pending_path") == s.end(), "happy: 引擎不再产出 pending_path");
 }
 
-// 规则 1（1.0.15 bug：清单换版后陈旧 pending 不清除 → 误装旧包）。
-void test_rule1_manifest_sha_change() {
+// 清单换包（同版本号、sha 变化）→ manifest_* 直接反映新包，由壳下载器
+// sync_with_manifest 承接旧包清理（引擎规则 1 的壳侧等价物）。
+void test_manifest_sha_change_reflected() {
   Harness h;
-  drive_to_done(h);
-  const fs::path old_file = h.pending_file();
-  check(fs::exists(old_file), "rule1: 旧包已下载");
-
-  // 服务端换包：同版本号但 sha 变了。
+  check(h.engine->check(false), "sha: check ok");
   h.transport.manifest_body = make_manifest("1.4.3", 2026111801, kSha2, kPayloadSize);
-  h.hasher.hex = kSha2;
-  h.clock.epoch += 3601;  // 越过自动检查间隔
-  check(h.engine->check(false), "rule1: 重查成功");
-
-  auto s = h.status();
-  check(s["state"] == "UPDATE_AVAILABLE", "rule1: pending 作废回 UPDATE_AVAILABLE");
-  check(s["pending_path"] == "", "rule1: pending_path 已清");
-  check(s["pending_size"] == 0, "rule1: pending_size 已清");
-  check(!fs::exists(old_file), "rule1: 旧包文件已删除");
-
-  // 重新下载新包后校验用的是新 sha。
-  check(h.engine->download_pending(), "rule1: 新包下载成功");
-  check(h.status()["state"] == "DONE", "rule1: 新包 DONE");
+  h.clock.epoch += 3601;
+  check(h.engine->check(false), "sha: 重查成功");
+  const auto s = h.status();
+  check(s["manifest_sha256"] == kSha2, "sha: 清单换包后新 sha 拍平");
+  check(s["state"] == "UPDATE_AVAILABLE", "sha: 保持 UPDATE_AVAILABLE");
 }
 
-// 规则 2（1.0.15 bug：安装前不重校验 → 坏包照跑、程序先自杀）。
-void test_rule2_verify_before_install() {
-  Harness h;
-  drive_to_done(h);
-  check(h.status()["state"] == "DONE", "rule2: 先到 DONE");
-
-  // 模拟包在盘上被破坏（哈希对不上）。
-  h.hasher.hex = std::string(64, 'f');
-  const auto res = h.engine->try_install();
-  check(!res.started, "rule2: 拒绝安装");
-  check(res.code == "VERIFY_FAILED", "rule2: code=VERIFY_FAILED");
-  check(h.installer.calls == 0, "rule2: installer 没被调用");
-  check(h.status()["state"] == "FAILED", "rule2: 坏包记 FAILED");
-  check(!fs::exists(h.pending_file()) || h.status()["pending_path"] == "",
-        "rule2: 坏包已清");
-  // FAILED 态允许立即重下。
-  h.hasher.hex = kSha;
-  check(h.engine->download_pending(), "rule2: FAILED 后可重下");
-  check(h.status()["state"] == "DONE", "rule2: 重下后 DONE");
-}
-
-// 规则 3：下载失败/取消必须删掉半截文件。
-void test_rule3_partial_cleanup() {
-  {
-    Harness h;
-    check(h.engine->check(false), "rule3: check ok");
-    h.transport.download_ok = false;
-    h.transport.leave_part_on_fail = true;
-    check(!h.engine->download_pending(), "rule3: 下载失败");
-    const fs::path dest = h.cfg.download_dir / "xiaotu-setup.exe";
-    check(!fs::exists(dest), "rule3: dest 不存在");
-    check(!fs::exists(fs::path(dest.string() + ".part")), "rule3: 半截 .part 已删");
-    auto s = h.status();
-    check(s["state"] == "FAILED", "rule3: 状态 FAILED");
-    check(s["last_result"] == "DOWNLOAD_FAILED", "rule3: last_result");
-    check(s["last_error"] == "CONN_RESET", "rule3: last_error 透传");
-  }
-  {
-    // 取消分支：回到 UPDATE_AVAILABLE，同样不留半截文件。
-    Harness h;
-    check(h.engine->check(false), "rule3-cancel: check ok");
-    h.transport.mid_download = [&h] { h.engine->cancel_download(); };
-    check(!h.engine->download_pending(), "rule3-cancel: 下载被取消");
-    const fs::path dest = h.cfg.download_dir / "xiaotu-setup.exe";
-    check(!fs::exists(dest) && !fs::exists(fs::path(dest.string() + ".part")),
-          "rule3-cancel: 文件已清理");
-    auto s = h.status();
-    check(s["state"] == "FAILED", "rule3-cancel: FAILED（与旧壳一致）");
-    check(s["last_result"] == "CANCELED", "rule3-cancel: last_result=CANCELED");
-    // 取消后可立即重下。
-    h.transport.mid_download = nullptr;
-    check(h.engine->download_pending(), "rule3-cancel: 取消后可重下");
-    check(h.status()["state"] == "DONE", "rule3-cancel: 重下后 DONE");
-  }
-}
-
-// 规则 4（1.0.15 bug：download_progress 不落盘 → 重启后显示「0 B」）。
-void test_rule4_progress_persisted() {
-  Harness h;
-  drive_to_done(h);
-
-  // 下载中途（首个进度回调后）持久化文件里就必须有非零 bytes_done。
-  check(!h.transport.snapshot_at_half.empty(), "rule4: 进度回调时已落盘");
-  const auto mid = nlohmann::json::parse(h.transport.snapshot_at_half);
-  check(mid["bytes_done"] == kPayloadSize / 2, "rule4: 中途进度已落盘");
-  check(mid["state"] == "DOWNLOADING", "rule4: 中途状态已落盘");
-
-  // 重启后数字不丢。
-  auto h2 = h.restart();
-  auto s = h2->status();
-  check(s["state"] == "DONE", "rule4: 重启后仍 DONE");
-  check(s["bytes_done"] == kPayloadSize, "rule4: 重启后 bytes_done 不是 0");
-  check(s["pending_size"] == kPayloadSize, "rule4: 重启后 pending_size 还在");
-}
-
-// 手动检查无冷却 + 失败退避（规则 5：全部走注入时钟）。
+// 手动检查无冷却 + 失败退避（全部走注入时钟）。
 void test_backoff_and_manual_check() {
   Harness h;
   check(h.engine->check(true), "manual: 首次手动检查放行");
@@ -378,6 +175,10 @@ void test_backoff_and_manual_check() {
   auto s = h.status();
   check(s["consecutive_failures"] == 1, "backoff: 失败计数 1");
   check(s["next_check_epoch"] == h.clock.epoch + 60, "backoff: 首次退避 60s");
+  check(s["state"] == "FAILED", "backoff: 失败记 FAILED");
+  check(s["last_result"] == "CHECK_FAILED", "backoff: last_result");
+  check(s["last_error"] == "NETWORK", "backoff: last_error 透传");
+  check(s["retry_after"] == 60, "backoff: retry_after 回传");
 
   h.clock.epoch += 61;
   check(!h.engine->check(false), "backoff: 第二次失败");
@@ -391,68 +192,53 @@ void test_backoff_and_manual_check() {
   h.transport.fetch_ok = true;
   h.clock.epoch += 3601;
   check(h.engine->check(false), "backoff: 恢复成功");
-  check(h.status()["consecutive_failures"] == 0, "backoff: 计数清零");
-  check(h.status()["state"] == "UPDATE_AVAILABLE", "backoff: 回到 UPDATE_AVAILABLE");
-
-  // 已下载好的包不能因一次检查失败而丢：状态保持 DONE。
-  check(h.engine->download_pending(), "backoff: 下载完成");
-  h.transport.fetch_ok = false;
-  h.clock.epoch += 3601;
-  check(!h.engine->check(false), "backoff: DONE 后检查失败");
-  check(h.status()["state"] == "DONE", "backoff: DONE 保持不被检查失败打回");
+  s = h.status();
+  check(s["consecutive_failures"] == 0, "backoff: 计数清零");
+  check(s["state"] == "UPDATE_AVAILABLE", "backoff: 回到 UPDATE_AVAILABLE");
 }
 
-// 1.0.15 同类 bug 回归：装完后残留 pending 显示「待安装 X」。
-void test_stale_pending_cleared_on_load() {
+// 1.0.15 同类 bug 回归：装完后残留 manifest 显示「待安装 X」。
+void test_stale_manifest_cleared_on_load() {
   Harness h;
-  drive_to_done(h);
-  const std::string saved = h.store.data;
+  check(h.engine->check(false), "stale: check ok");
 
   // 新版本已装上：本机升到 1.4.3/2026111801，重启加载旧状态。
   h.cfg.current_version = "1.4.3";
   h.cfg.current_build = 2026111801;
   auto e = h.restart();
-  auto s = e->status();
+  const auto s = e->status();
   check(s["state"] == "IDLE", "stale: 装完后回 IDLE");
   check(s["version"] == "", "stale: 残留 manifest 已清");
-  check(s["pending_path"] == "", "stale: 残留 pending 已清");
-  (void)saved;
 }
 
-// 崩溃恢复：下载/安装中途被杀，重启后状态可重试。
-void test_crash_recovery() {
-  {
+// 旧版本落盘状态文件（1.0.x 引擎自管下载时代）在 load() 收敛：
+// DOWNLOADING / DONE / INSTALLING + bytes_*/pending_* 残键 → UPDATE_AVAILABLE，
+// install_id / skipped_* / 开关位不丢。
+void test_legacy_state_file_convergence() {
+  for (const char* legacy : {"DOWNLOADING", "DONE", "INSTALLING"}) {
     Harness h;
-    check(h.engine->check(false), "crash: check ok");
-    // 手工构造「下载中被杀」的持久化（进度已落盘一半）。
-    nlohmann::json j = nlohmann::json::parse(h.store.data);
-    j["state"] = "DOWNLOADING";
-    j["bytes_done"] = kPayloadSize / 2;
+    check(h.engine->check(false), "legacy: check ok");
+    const std::string install_id = h.status()["install_id"];
+    // 手工构造旧引擎落盘文件：下载时代的状态 + 下载残键 + 开关位。
+    nlohmann::json j = h.status();
+    j["state"] = legacy;
+    j["bytes_done"] = 2048;
+    j["bytes_total"] = kPayloadSize;
+    j["pending_path"] = "C:\\old\\xiaotu-setup.exe";
+    j["pending_size"] = kPayloadSize;
+    j["prefetch"] = false;
+    j["auto_check"] = false;
+    j["skipped_version"] = "9.8.7";
     h.store.data = j.dump();
+
     auto e = h.restart();
-    auto s = e->status();
-    check(s["state"] == "UPDATE_AVAILABLE", "crash: DOWNLOADING → UPDATE_AVAILABLE");
-    check(s["bytes_done"] == 0, "crash: 中断进度清零");
-  }
-  {
-    Harness h;
-    drive_to_done(h);
-    nlohmann::json j = nlohmann::json::parse(h.store.data);
-    j["state"] = "INSTALLING";
-    h.store.data = j.dump();
-    auto e = h.restart();
-    check(e->status()["state"] == "DONE", "crash: INSTALLING → DONE");
-  }
-  {
-    // 包文件丢了 → 回到待下载。
-    Harness h;
-    drive_to_done(h);
-    std::error_code ec;
-    fs::remove(h.pending_file(), ec);
-    auto e = h.restart();
-    auto s = e->status();
-    check(s["state"] == "UPDATE_AVAILABLE", "crash: 包丢失回 UPDATE_AVAILABLE");
-    check(s["pending_path"] == "", "crash: pending 已清");
+    const auto s = e->status();
+    check(s["state"] == "UPDATE_AVAILABLE", "legacy: 旧态收敛为 UPDATE_AVAILABLE");
+    check(s["version"] == "1.4.3", "legacy: manifest 保留");
+    check(s["install_id"] == install_id, "legacy: install_id 不丢");
+    check(s.find("bytes_done") == s.end(), "legacy: 下载残键不再产出");
+    check(s["auto_check"] == false, "legacy: auto_check 开关不丢");
+    check(s["skipped_version"] == "9.8.7", "legacy: skipped_* 不丢");
   }
 }
 
@@ -467,7 +253,6 @@ void test_skip_flow() {
   auto s = h.status();
   check(s["state"] == "IDLE", "skip: 回 IDLE");
   check(s["skipped_version"] == "1.4.3", "skip: 记录被跳版本");
-  check(s["pending_path"] == "", "skip: pending 已清");
 
   h.clock.epoch += 3601;
   check(h.engine->check(false), "skip: 重查得到判定");
@@ -477,43 +262,14 @@ void test_skip_flow() {
   check(s["version"] == "", "skip: 不保留待更新信息");
 }
 
-// 安装入口守卫：无 pending / 无安装器 / 安装启动失败。
-void test_install_guards() {
-  {
-    Harness h;
-    const auto res = h.engine->try_install();
-    check(!res.started && res.code == "NO_PENDING_UPDATE", "guard: 无 pending");
-    check(h.installer.calls == 0, "guard: 无 pending 不调安装器");
-  }
-  {
-    Harness h;
-    drive_to_done(h);
-    // 无安装器端口：UNAVAILABLE（decide_install 优先返回不可用）。
-    xiaotu::UpdateEngine::Deps d = h.deps();
-    d.installer = nullptr;
-    xiaotu::UpdateEngine no_installer(d, h.cfg);
-    no_installer.load();
-    const auto res = no_installer.try_install();
-    check(!res.started && res.code == "UNAVAILABLE", "guard: 无安装器端口");
-  }
-  {
-    Harness h;
-    drive_to_done(h);
-    h.installer.start_ok = false;
-    h.installer.fail_error = "SHELL_FAILED";
-    const auto res = h.engine->try_install();
-    check(!res.started, "guard: 启动失败");
-    check(h.status()["state"] == "DONE", "guard: 失败回 DONE 可重试");
-    check(h.status()["last_error"] == "SHELL_FAILED", "guard: 错误透传");
-  }
-}
-
 // configure / set_options：壳 start() 与设置页桥接依赖的两个运行期入口。
+// prefetch 开关已移至壳侧（ShellDownloader），引擎不再接收。
 void test_configure_and_options() {
   Harness h;
-  h.engine->set_options(true, false, false);
+  h.engine->set_options(true, false);
   auto s = h.status();
-  check(s["auto_check"] == false && s["prefetch"] == false, "options: 开关写入状态");
+  check(s["auto_check"] == false, "options: 开关写入状态");
+  check(s.find("prefetch") == s.end(), "options: 引擎不再产出 prefetch");
   check(h.store.data.find("\"auto_check\": false") != std::string::npos,
         "options: 立即落盘");
   // 重启后开关不丢（load 读不到开关字段时由壳 cfg 传入，这里验证 status 稳定输出）。
@@ -526,8 +282,7 @@ void test_configure_and_options() {
   check(h.transport.fetch_count == before + 1, "configure: 检查走了一次网络");
   // 开关位跨重启保持：新引擎实例的 cfg 默认 true，load 必须从落盘状态恢复成 false。
   auto reboot = h.restart();
-  const auto rs = reboot->status();
-  check(rs["auto_check"] == false && rs["prefetch"] == false, "options: 开关跨重启恢复");
+  check(reboot->status()["auto_check"] == false, "options: 开关跨重启恢复");
 }
 
 // 强制更新：last_result 沿用两壳旧口径 UPDATE_AVAILABLE（前端只认这个码），
@@ -545,10 +300,10 @@ void test_mandatory_result_code() {
   check(s["mandatory_reason"] == "SECURITY", "mandatory: reason 透传");
 }
 
-// skip_version：对任意版本记跳过（mac 桥带显式版本串），不依赖当前 pending。
+// skip_version：对任意版本记跳过（mac 桥带显式版本串），不依赖当前待更新。
 void test_skip_version_arbitrary() {
   Harness h;
-  check(h.engine->skip_version("9.9.9", 7), "skipver: 无 pending 也能记跳过");
+  check(h.engine->skip_version("9.9.9", 7), "skipver: 无待更新也能记跳过");
   check(h.status()["skipped_version"] == "9.9.9", "skipver: 版本记录");
   check(!h.engine->skip_version("", 7), "skipver: 空版本非法");
   check(!h.engine->skip_version("9.9.9", 0), "skipver: 0 天非法");
@@ -564,7 +319,7 @@ void test_jitter_and_first_delay() {
   h.cfg.auto_check_jitter_seconds = 7200;
   FakeStore fresh;
   FakeClock clock;
-  xiaotu::UpdateEngine::Deps d{&h.transport, &h.hasher, &h.installer, &clock, &fresh};
+  xiaotu::UpdateEngine::Deps d{&h.transport, &clock, &fresh};
   xiaotu::UpdateEngine e(d, h.cfg);
   e.load();
   check(e.status()["next_check_epoch"] == clock.epoch + 30, "first: 首轮延迟 30s 落盘");
@@ -587,55 +342,67 @@ void test_invalidate_schedule() {
   check(h.engine->check(false), "inv: 清空后立即放行");
 }
 
-// 统一 status_json 字段集合快照（前端契约，方案 2.4）。
+// 统一 status_json 字段集合快照（前端契约）。
 void test_status_json_field_snapshot() {
   Harness h;
   const auto s = h.status();
   const std::set<std::string> expected = {
-      "auto_check",              "bytes_done",            "bytes_total",
-      "build",                   "channel",               "consecutive_failures",
-      "enabled",                 "install_id",            "last_check_epoch",
-      "last_error",              "last_result",
-      "manifest_setup_url",      "manifest_sha256",       "manifest_artifact_role",
+      "auto_check",
+      "build",
+      "channel",
+      "consecutive_failures",
+      "enabled",
+      "install_id",
+      "last_check_epoch",
+      "last_error",
+      "last_result",
+      "manifest_setup_url",
+      "manifest_sha256",
+      "manifest_artifact_role",
       "manifest_build",
-      "manifest_size",           "manifest_version",      "mandatory",
-      "mandatory_deadline",      "mandatory_reason",      "next_check_epoch",
-      "notes_url",               "pending_path",          "pending_size",
-      "prefetch",                "retry_after",           "skipped_version",
-      "skip_until_epoch",        "state",                 "version",
+      "manifest_size",
+      "manifest_version",
+      "mandatory",
+      "mandatory_deadline",
+      "mandatory_reason",
+      "next_check_epoch",
+      "notes_url",
+      "retry_after",
+      "skipped_version",
+      "skip_until_epoch",
+      "state",
+      "version",
   };
   std::set<std::string> actual;
   for (auto it = s.begin(); it != s.end(); ++it) actual.insert(it.key());
   check(actual == expected, "snapshot: status_json 字段集合与契约一致");
 }
 
-// 状态名 ↔ 枚举往返（持久化字符串的稳定性）。
+// 状态名 ↔ 枚举往返（持久化字符串的稳定性）；下载时代旧名不再解析。
 void test_state_names() {
   for (auto st : {xiaotu::UpdateState::kIdle, xiaotu::UpdateState::kChecking,
-                  xiaotu::UpdateState::kUpdateAvailable, xiaotu::UpdateState::kDownloading,
-                  xiaotu::UpdateState::kDone, xiaotu::UpdateState::kFailed,
-                  xiaotu::UpdateState::kInstalling}) {
+                  xiaotu::UpdateState::kUpdateAvailable, xiaotu::UpdateState::kFailed}) {
     xiaotu::UpdateState back{};
     check(xiaotu::update_state_from_name(xiaotu::update_state_name(st), back) && back == st,
           "names: 状态名往返一致");
   }
   xiaotu::UpdateState junk{};
   check(!xiaotu::update_state_from_name("WHATEVER", junk), "names: 非法状态名被拒");
+  check(!xiaotu::update_state_from_name("DOWNLOADING", junk),
+        "names: 下载时代旧名 DOWNLOADING 不再解析（load 特判收敛）");
+  check(!xiaotu::update_state_from_name("DONE", junk), "names: 旧名 DONE 不再解析");
+  check(!xiaotu::update_state_from_name("INSTALLING", junk), "names: 旧名 INSTALLING 不再解析");
 }
 
 }  // namespace
 
 int main() {
-  test_happy_path();
-  test_rule1_manifest_sha_change();
-  test_rule2_verify_before_install();
-  test_rule3_partial_cleanup();
-  test_rule4_progress_persisted();
+  test_check_happy_path();
+  test_manifest_sha_change_reflected();
   test_backoff_and_manual_check();
-  test_stale_pending_cleared_on_load();
-  test_crash_recovery();
+  test_stale_manifest_cleared_on_load();
+  test_legacy_state_file_convergence();
   test_skip_flow();
-  test_install_guards();
   test_configure_and_options();
   test_mandatory_result_code();
   test_skip_version_arbitrary();

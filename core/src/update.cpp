@@ -642,17 +642,6 @@ std::int64_t check_retry_delay(int failures) {
   return 3600;
 }
 
-InstallDecision decide_install(bool installer_available, std::int64_t pending_build,
-                               std::int64_t current_build) {
-  if (!installer_available) {
-    return InstallDecision::kUnavailable;
-  }
-  if (pending_build <= current_build) {
-    return InstallDecision::kNoPendingUpdate;
-  }
-  return InstallDecision::kStarted;
-}
-
 bool is_newer_product_version(std::string_view target, std::string_view current) {
   ProductVersion target_version{};
   ProductVersion current_version{};

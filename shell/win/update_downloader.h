@@ -65,6 +65,10 @@ class ShellDownloader {
   std::string last_result() const;
   std::string last_error() const;
 
+  // 后台预取开关（设置页）：随下载编排归壳，随下载状态落盘；引擎不再持有。
+  void set_prefetch(bool v);
+  bool prefetch() const;
+
  private:
   std::filesystem::path state_path() const;
   void persist_locked();  // 调用方需持 mutex_
@@ -81,6 +85,7 @@ class ShellDownloader {
   std::string downloaded_sha256_;
   std::string last_result_;
   std::string last_error_;
+  bool prefetch_ = true;
 };
 
 }  // namespace xiaotu::updater

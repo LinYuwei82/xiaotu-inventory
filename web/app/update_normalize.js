@@ -75,8 +75,10 @@
     const manifestVersion = s.manifest_version || s.version || "";
     const updateAvailable = !!manifestVersion;
     const state = s.state || "IDLE";
-    // prefetch_state 由引擎 state 派生（两端同口径；mac 安装走 Sparkle，
-    // 引擎不会进入 DOWNLOADING/DONE，恒为 idle）。
+    // prefetch_state 由 state 派生。引擎收缩为「检测 + 状态」后只产出
+    // IDLE/CHECKING/UPDATE_AVAILABLE/FAILED；DOWNLOADING/DONE/INSTALLING
+    // 由 Windows 壳的下载器合并进 statusJson（见 shell/win/update_downloader），
+    // mac 安装走 Sparkle 无自研下载，恒为 idle。
     let prefetchState;
     if (state === "DOWNLOADING") {
       prefetchState = "running";

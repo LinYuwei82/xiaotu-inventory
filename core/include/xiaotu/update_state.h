@@ -12,14 +12,13 @@
 namespace xiaotu {
 
 // 与 update_engine 的 UpdateState 一一对应；顺序不要改，迁移表按下标索引。
+// 下载/安装阶段已随下载-安装编排移至壳侧（win 壳 DownloadPhase，见
+// shell/common/update_download_core.h），引擎只保留检测态。
 enum class UpdatePhase {
   kIdle,             // 空闲
   kChecking,         // 正在检查清单
-  kUpdateAvailable,  // 有可用更新，待下载
-  kDownloading,      // 下载中
-  kDone,             // 包已下载并校验通过，待安装
-  kFailed,           // 检查 / 下载 / 校验失败
-  kInstalling,       // 安装已启动
+  kUpdateAvailable,  // 有可用更新，待下载（下载编排归壳）
+  kFailed,           // 检查失败
 };
 
 const char* update_phase_name(UpdatePhase phase);

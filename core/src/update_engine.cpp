@@ -3,47 +3,13 @@
 
 #include "xiaotu/update_state.h"
 
-#include <algorithm>
-#include <cctype>
 #include <random>
-#include <system_error>
 #include <utility>
 
 #include "xiaotu/update_signature.h"
 
 namespace xiaotu {
 namespace {
-
-// 从 URL 取文件名（去掉 query/fragment）；取不到时给一个兜底名。
-std::string basename_from_url(std::string_view url) {
-  const auto frag = url.find_first_of("?#");
-  const std::string_view path = frag == std::string_view::npos ? url : url.substr(0, frag);
-  const auto slash = path.find_last_of('/');
-  std::string name = slash == std::string_view::npos ? std::string(path)
-                                                     : std::string(path.substr(slash + 1));
-  if (name.empty()) name = "update.pkg";
-  return name;
-}
-
-std::string to_lower(std::string_view s) {
-  std::string out(s);
-  std::transform(out.begin(), out.end(), out.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return out;
-}
-
-bool hex_iequal(std::string_view a, std::string_view b) { return to_lower(a) == to_lower(b); }
-
-void remove_quiet(const std::filesystem::path& p) {
-  std::error_code ec;
-  std::filesystem::remove(p, ec);
-}
-
-std::filesystem::path part_path_of(const std::filesystem::path& p) {
-  std::filesystem::path out = p;
-  out += ".part";
-  return out;
-}
 
 // ---- 持久化读取小工具：字段缺失或类型不符时保持原值 ----
 
@@ -86,11 +52,6 @@ struct UpdateEngine::Persisted {
   bool mandatory = false;
   std::string mandatory_reason;
   std::string mandatory_deadline;
-  // 下载
-  std::int64_t bytes_done = 0;
-  std::int64_t bytes_total = 0;
-  std::string pending_path;
-  std::int64_t pending_size = 0;
   // 跳过
   std::string skipped_version;
   std::int64_t skip_until_epoch = 0;
@@ -104,26 +65,19 @@ const char* update_state_name(UpdateState state) {
       return "CHECKING";
     case UpdateState::kUpdateAvailable:
       return "UPDATE_AVAILABLE";
-    case UpdateState::kDownloading:
-      return "DOWNLOADING";
-    case UpdateState::kDone:
-      return "DONE";
     case UpdateState::kFailed:
       return "FAILED";
-    case UpdateState::kInstalling:
-      return "INSTALLING";
   }
   return "IDLE";
 }
 
+// 下载时代的旧状态名（DOWNLOADING/DONE/INSTALLING）不再进解析表；
+// 引擎 load() 对旧落盘文件做收敛特判（见下方 kLegacyDownloadStates）。
 bool update_state_from_name(std::string_view name, UpdateState& out) {
   if (name == "IDLE") out = UpdateState::kIdle;
   else if (name == "CHECKING") out = UpdateState::kChecking;
   else if (name == "UPDATE_AVAILABLE") out = UpdateState::kUpdateAvailable;
-  else if (name == "DOWNLOADING") out = UpdateState::kDownloading;
-  else if (name == "DONE") out = UpdateState::kDone;
   else if (name == "FAILED") out = UpdateState::kFailed;
-  else if (name == "INSTALLING") out = UpdateState::kInstalling;
   else return false;
   return true;
 }
@@ -138,14 +92,8 @@ UpdatePhase phase_of(UpdateState state) {
       return UpdatePhase::kChecking;
     case UpdateState::kUpdateAvailable:
       return UpdatePhase::kUpdateAvailable;
-    case UpdateState::kDownloading:
-      return UpdatePhase::kDownloading;
-    case UpdateState::kDone:
-      return UpdatePhase::kDone;
     case UpdateState::kFailed:
       return UpdatePhase::kFailed;
-    case UpdateState::kInstalling:
-      return UpdatePhase::kInstalling;
   }
   return UpdatePhase::kIdle;
 }
@@ -175,11 +123,10 @@ void UpdateEngine::configure(const std::string& manifest_url, const std::string&
   }
 }
 
-void UpdateEngine::set_options(bool enabled, bool auto_check, bool prefetch) {
+void UpdateEngine::set_options(bool enabled, bool auto_check) {
   std::lock_guard<std::mutex> lock(mutex_);
   cfg_.enabled = enabled;
   cfg_.auto_check = auto_check;
-  cfg_.prefetch = prefetch;
   persist_locked();
 }
 
@@ -221,12 +168,9 @@ std::string UpdateEngine::build_status_json_locked() const {
   // 兼容旧 updater_win.json 的键名：落盘用 manifest_*，前端契约用 version/build 别名。
   j["manifest_version"] = st_->manifest_version;
   j["manifest_build"] = st_->manifest_build;
-  // 旧 win 壳前端契约（normalizeWinUpdateStatus）用 manifest_size 做总进度与待装大小。
+  // 旧 win 壳前端契约（normalizeWinUpdateStatus）用 manifest_size 做总进度与待装大小；
+  // 下载进度（bytes_*/pending_*）由壳的下载器合并补齐，引擎不再产出。
   j["manifest_size"] = st_->manifest_size;
-  j["bytes_total"] = st_->bytes_total;
-  j["bytes_done"] = st_->bytes_done;
-  j["pending_path"] = st_->pending_path;
-  j["pending_size"] = st_->pending_size;
   // retry_after：仅失败退避（手动冷却已移除），前端据此提示稍后重试。
   std::int64_t retry = 0;
   if (st_->consecutive_failures > 0) {
@@ -251,7 +195,6 @@ std::string UpdateEngine::build_status_json_locked() const {
   j["manifest_artifact_role"] = st_->manifest_artifact_role;
   j["enabled"] = cfg_.enabled;
   j["auto_check"] = cfg_.auto_check;
-  j["prefetch"] = cfg_.prefetch;
   return j.dump(2);
 }
 
@@ -259,12 +202,6 @@ void UpdateEngine::persist_locked() {
   if (!deps_.store) return;
   std::string err;
   deps_.store->save(build_status_json_locked(), err);  // 落盘失败不影响内存状态
-}
-
-void UpdateEngine::clear_pending_locked() {
-  st_->pending_path.clear();
-  st_->pending_size = 0;
-  st_->bytes_done = 0;
 }
 
 void UpdateEngine::clear_manifest_locked() {
@@ -278,46 +215,6 @@ void UpdateEngine::clear_manifest_locked() {
   st_->mandatory = false;
   st_->mandatory_reason.clear();
   st_->mandatory_deadline.clear();
-  clear_pending_locked();
-  st_->bytes_total = 0;
-}
-
-bool UpdateEngine::verify_pending(const std::filesystem::path& path, std::int64_t expect_size,
-                                  const std::string& expect_sha, std::string& reason) const {
-  std::error_code ec;
-  if (!std::filesystem::exists(path, ec)) {
-    reason = "PENDING_MISSING";
-    return false;
-  }
-  const auto sz = std::filesystem::file_size(path, ec);
-  if (ec) {
-    reason = "FILE_SIZE_FAILED";
-    remove_quiet(path);
-    return false;
-  }
-  // 规则 2 的大小校验：清单声明 size 才比对，0 表示未知。
-  if (expect_size > 0 && static_cast<std::int64_t>(sz) != expect_size) {
-    reason = "SIZE_MISMATCH";
-    remove_quiet(path);
-    return false;
-  }
-  if (!deps_.hasher) {
-    reason = "NO_HASHER";
-    return false;
-  }
-  std::string hex;
-  std::string herr;
-  if (!deps_.hasher->sha256_file(path, hex, herr)) {
-    reason = herr.empty() ? "SHA256_COMPUTE_FAILED" : herr;
-    remove_quiet(path);
-    return false;
-  }
-  if (!expect_sha.empty() && !hex_iequal(hex, expect_sha)) {
-    reason = "SHA256_MISMATCH";
-    remove_quiet(path);
-    return false;
-  }
-  return true;
 }
 
 void UpdateEngine::fail_check_locked(std::int64_t now_epoch, const std::string& error) {
@@ -325,16 +222,8 @@ void UpdateEngine::fail_check_locked(std::int64_t now_epoch, const std::string& 
   st_->next_check_epoch = now_epoch + check_retry_delay(st_->consecutive_failures);
   st_->last_result = "CHECK_FAILED";
   st_->last_error = error;
-  // 检查失败不能弄丢已下载好的待安装包：包还在就保持 DONE，否则记 FAILED。
-  set_state_locked(pending_on_disk_locked() ? UpdateState::kDone : UpdateState::kFailed);
+  set_state_locked(UpdateState::kFailed);
   persist_locked();
-}
-
-// pending_path 存的是 UTF-8 窄串；文件操作前统一经 path_from_utf8 转回。
-bool UpdateEngine::pending_on_disk_locked() const {
-  if (st_->pending_path.empty()) return false;
-  std::error_code ec;
-  return std::filesystem::exists(path_from_utf8(st_->pending_path), ec);
 }
 
 void UpdateEngine::load() {
@@ -346,7 +235,6 @@ void UpdateEngine::load() {
       const auto j = nlohmann::json::parse(text);
       std::string state_name;
       get_str(j, "state", state_name);
-      if (!state_name.empty()) update_state_from_name(state_name, st_->state);
       get_str(j, "last_result", st_->last_result);
       get_str(j, "last_error", st_->last_error);
       get_i64(j, "last_check_epoch", st_->last_check_epoch);
@@ -367,40 +255,33 @@ void UpdateEngine::load() {
       get_bool(j, "mandatory", st_->mandatory);
       get_str(j, "mandatory_reason", st_->mandatory_reason);
       get_str(j, "mandatory_deadline", st_->mandatory_deadline);
-      get_i64(j, "bytes_done", st_->bytes_done);
-      get_i64(j, "bytes_total", st_->bytes_total);
-      get_str(j, "pending_path", st_->pending_path);
-      get_i64(j, "pending_size", st_->pending_size);
       get_str(j, "skipped_version", st_->skipped_version);
       get_i64(j, "skip_until_epoch", st_->skip_until_epoch);
-      // 开关位随状态落盘，重启后必须恢复（旧壳 auto_check/prefetch 跨重启保持）。
+      // 状态：下载时代的旧落盘状态名（1.0.x 引擎自管下载时期写入）已不进解析表。
+      // 只要有待更新 manifest，一律收敛为 UPDATE_AVAILABLE（下载中断 / 已下载 /
+      // 安装中断统一回到「可下载」）；下载残键（bytes_*/pending_*）直接忽略，
+      // 已下载文件由壳下载器按 download_reusable 复用判定接管（同目录同名约定，
+      // 不重下）。开关位（enabled/auto_check）随状态落盘，重启后必须恢复；
+      // prefetch 键已移至壳下载器（updater_download.json），这里的残键忽略。
+      const bool legacy_download_state =
+          state_name == "DOWNLOADING" || state_name == "DONE" || state_name == "INSTALLING";
+      if (legacy_download_state) {
+        st_->state = st_->manifest_version.empty() ? UpdateState::kIdle
+                                                   : UpdateState::kUpdateAvailable;
+      } else if (!state_name.empty()) {
+        update_state_from_name(state_name, st_->state);
+      }
       get_bool(j, "enabled", cfg_.enabled);
       get_bool(j, "auto_check", cfg_.auto_check);
-      get_bool(j, "prefetch", cfg_.prefetch);
     } catch (...) {
       // 文件损坏：按空状态起步，下次 persist 会覆盖。
     }
-  }
-  // 崩溃恢复：下载/安装中途被杀，重启后回到可重试的状态。
-  if (st_->state == UpdateState::kDownloading) {
-    set_state_locked(st_->manifest_version.empty() ? UpdateState::kIdle
-                                                  : UpdateState::kUpdateAvailable);
-    st_->bytes_done = 0;
-  }
-  if (st_->state == UpdateState::kInstalling) {
-    set_state_locked(UpdateState::kDone);
   }
   // 残留清理：清单版本已被本机覆盖（装完没清）→ 清掉，前端不再误报「待安装」。
   if (!st_->manifest_version.empty() &&
       !is_update_newer(st_->manifest_version, st_->manifest_build, cur_version(), cur_build())) {
     clear_manifest_locked();
     set_state_locked(UpdateState::kIdle);
-  }
-  // 包文件已丢失 → 回到待下载。
-  if (st_->state == UpdateState::kDone && !pending_on_disk_locked()) {
-    clear_pending_locked();
-    set_state_locked(st_->manifest_version.empty() ? UpdateState::kIdle
-                                                  : UpdateState::kUpdateAvailable);
   }
   // 从未检查过（新装/迁移）：first_check_delay 秒后做首轮检查，
   // 避免新装用户等满一个完整周期；<=0 表示立即可查（win 壳口径）。
@@ -415,9 +296,6 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
   std::string url;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (st_->state == UpdateState::kDownloading || st_->state == UpdateState::kInstalling) {
-      return false;  // 忙：下载/安装期间不重入
-    }
     if (!manual && t < st_->next_check_epoch) {
       // 自动检查：间隔与失败退避都收敛到 next_check_epoch 一个门槛。
       return false;
@@ -476,9 +354,6 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
     st_->next_check_epoch += dist(rng);
   }
 
-  // 规则 1：清单 sha256 变化 → 作废旧 pending（防误装旧包）。
-  const std::string old_sha = st_->manifest_sha256;
-  const bool had_pending = !st_->pending_path.empty();
   st_->manifest_version = manifest.version;
   st_->manifest_build = manifest.build;
   st_->manifest_sha256 = manifest.sha256;
@@ -489,11 +364,8 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
   st_->mandatory = manifest.mandatory;
   st_->mandatory_reason = manifest.mandatory_reason;
   st_->mandatory_deadline = manifest.mandatory_deadline;
-  if (had_pending && old_sha != manifest.sha256) {
-    remove_quiet(path_from_utf8(st_->pending_path));
-    clear_pending_locked();
-    set_state_locked(UpdateState::kIdle);
-  }
+  // 清单上的包变化（sha/地址）只体现在 manifest_* 字段里；已下载旧包的
+  // 清理由壳下载器 sync_with_manifest 承接（引擎规则 1 的壳侧等价物）。
 
   const UpdateQuery q = build_query_locked();
   const UpdateDecision dec = evaluate_manifest(manifest, q, t);
@@ -509,203 +381,22 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
     persist_locked();
     return true;
   }
-  if (pending_on_disk_locked()) {
-    // 清单未变且包还在：直接恢复「已下载待安装」。
-    set_state_locked(UpdateState::kDone);
-    st_->bytes_done = st_->pending_size;
-    st_->bytes_total = st_->manifest_size;
-  } else {
-    clear_pending_locked();
-    st_->bytes_total = st_->manifest_size;
-    set_state_locked(UpdateState::kUpdateAvailable);
-  }
+  set_state_locked(UpdateState::kUpdateAvailable);
   st_->last_error.clear();
   persist_locked();
   return true;
 }
-
-bool UpdateEngine::download_pending() {
-  std::string url;
-  std::string sha;
-  std::int64_t size = 0;
-  std::filesystem::path dest;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (st_->state == UpdateState::kDone) return true;
-    if (st_->state != UpdateState::kUpdateAvailable && st_->state != UpdateState::kFailed) {
-      return false;
-    }
-    if (!deps_.transport || st_->manifest_setup_url.empty()) return false;
-    url = st_->manifest_setup_url;
-    sha = st_->manifest_sha256;
-    size = st_->manifest_size;
-    if (!cfg_.download_dir.empty()) {
-      std::error_code ec;
-      std::filesystem::create_directories(cfg_.download_dir, ec);
-      dest = cfg_.download_dir / basename_from_url(url);
-    } else {
-      dest = std::filesystem::path(basename_from_url(url));
-    }
-    set_state_locked(UpdateState::kDownloading);
-    st_->bytes_done = 0;
-    st_->bytes_total = size;
-    st_->pending_path.clear();
-    st_->pending_size = 0;
-    st_->last_result = "DOWNLOAD_STARTED";
-    st_->last_error.clear();
-    persist_locked();  // 规则 4：进入下载即落盘一次
-  }
-  cancel_flag_ = false;
-  // 规则 3：先清掉上次崩溃留下的 dest / dest.part。
-  remove_quiet(dest);
-  remove_quiet(part_path_of(dest));
-
-  std::string terr;
-  // 进度落盘节流：每块 64KB 都写一次 updater_win.json 会在杀软机器上把下载
-  // 拖成龟速，还长期占着引擎锁。内存里的进度照常更新，落盘最多每秒一次。
-  std::int64_t last_persist_epoch = 0;
-  const ProgressFn on_progress = [this, &last_persist_epoch](std::int64_t done,
-                                                             std::int64_t total) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    st_->bytes_done = done;
-    if (total > 0) st_->bytes_total = total;
-    const std::int64_t t = now();
-    if (t != last_persist_epoch) {
-      last_persist_epoch = t;
-      persist_locked();  // 规则 4：进度与 pending_size 同一次落盘
-    }
-  };
-  const CancelFn on_cancel = [this]() { return cancel_flag_.load(); };
-  const bool ok = deps_.transport->download(url, dest, on_progress, on_cancel, terr);
-
-  if (!ok) {
-    // 规则 3：失败/取消必须删掉半截文件。
-    remove_quiet(dest);
-    remove_quiet(part_path_of(dest));
-    std::lock_guard<std::mutex> lock(mutex_);
-    st_->bytes_done = 0;
-    // 与两壳旧行为一致：取消也记 FAILED 态（last_result=CANCELED），可立即重下。
-    set_state_locked(UpdateState::kFailed);
-    st_->last_result = cancel_flag_.load() ? "CANCELED" : "DOWNLOAD_FAILED";
-    if (!cancel_flag_.load()) st_->last_error = terr;
-    persist_locked();
-    return false;
-  }
-
-  // 下载完成后先校验（锁外做哈希），再落状态。
-  std::string reason;
-  const bool verified = verify_pending(dest, size, sha, reason);
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!verified) {
-    set_state_locked(UpdateState::kFailed);
-    st_->last_result = "VERIFY_FAILED";
-    st_->last_error = reason;
-    clear_pending_locked();
-    persist_locked();
-    return false;
-  }
-  st_->pending_path = path_to_utf8(dest);
-  st_->pending_size = size > 0 ? size : st_->bytes_total;
-  st_->bytes_done = st_->pending_size;
-  st_->bytes_total = st_->pending_size;
-  set_state_locked(UpdateState::kDone);
-  st_->last_result = "DOWNLOADED";
-  st_->last_error.clear();
-  persist_locked();
-  return true;
-}
-
-InstallResult UpdateEngine::try_install() {
-  std::filesystem::path path;
-  std::string sha;
-  std::string version;
-  std::int64_t size = 0;
-  std::int64_t build = 0;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (st_->state == UpdateState::kInstalling) {
-      return {false, "FAILED", "install already in progress"};
-    }
-    const std::int64_t pending_build = st_->pending_path.empty() ? 0 : st_->manifest_build;
-    const InstallDecision d =
-        decide_install(deps_.installer != nullptr, pending_build, cur_build());
-    if (d == InstallDecision::kUnavailable) {
-      return {false, "UNAVAILABLE", "installer not available"};
-    }
-    if (d == InstallDecision::kNoPendingUpdate) {
-      return {false, "NO_PENDING_UPDATE", "no pending update"};
-    }
-    path = path_from_utf8(st_->pending_path);
-    sha = st_->manifest_sha256;
-    version = st_->manifest_version;
-    size = st_->manifest_size;
-    build = st_->manifest_build;
-  }
-
-  // 规则 2：进入 INSTALLING 前重校验大小 + SHA256（锁外哈希）。
-  std::string reason;
-  if (!verify_pending(path, size, sha, reason)) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    clear_pending_locked();
-    // 坏包记 FAILED（与旧壳一致）；download_pending 接受 FAILED，可立即重下。
-    set_state_locked(UpdateState::kFailed);
-    st_->last_result = "VERIFY_FAILED";
-    st_->last_error = reason;
-    persist_locked();
-    return {false, "VERIFY_FAILED", reason};
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    set_state_locked(UpdateState::kInstalling);
-    st_->last_error.clear();
-    persist_locked();
-  }
-
-  PendingPackage pkg;
-  pkg.path = path;
-  pkg.size = size;
-  pkg.sha256 = sha;
-  pkg.version = version;
-  pkg.build = build;
-  InstallResult res = deps_.installer->install(pkg);
-
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!res.started) {
-    // 没启动起来：回到 DONE 允许重试，包还在。
-    set_state_locked(UpdateState::kDone);
-    st_->last_result = "INSTALL_FAILED";
-    st_->last_error = res.error;
-    persist_locked();
-  } else if (res.code == "MANUAL") {
-    // 绿色版：只打开了下载目录，等用户手动覆盖。不进入 INSTALLING，
-    // 否则壳不退出时状态会一直卡在「安装中」，连重新检查/重试都被拒绝。
-    set_state_locked(UpdateState::kDone);
-    st_->last_result = "MANUAL";
-    st_->last_error.clear();
-    persist_locked();
-  }
-  // STARTED：保持 INSTALLING，进程即将由安装器接管。
-  return res;
-}
-
-void UpdateEngine::cancel_download() { cancel_flag_ = true; }
 
 bool UpdateEngine::skip_version(const std::string& version, int days) {
   if (!valid_skip_days(days) || version.empty()) return false;
-  std::string pending_file;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    st_->skipped_version = version;
-    st_->skip_until_epoch = now() + static_cast<std::int64_t>(days) * 86400;
-    pending_file = st_->pending_path;
-    clear_manifest_locked();
-    set_state_locked(UpdateState::kIdle);
-    st_->last_result = "SKIPPED";
-    st_->last_error.clear();
-    persist_locked();
-  }
-  if (!pending_file.empty()) remove_quiet(path_from_utf8(pending_file));
+  std::lock_guard<std::mutex> lock(mutex_);
+  st_->skipped_version = version;
+  st_->skip_until_epoch = now() + static_cast<std::int64_t>(days) * 86400;
+  clear_manifest_locked();
+  set_state_locked(UpdateState::kIdle);
+  st_->last_result = "SKIPPED";
+  st_->last_error.clear();
+  persist_locked();
   return true;
 }
 

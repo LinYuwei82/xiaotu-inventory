@@ -84,25 +84,29 @@ const make = new Function(
 }
 
 // ---- 用例 2：引擎 status_json 字段契约 + win 全量映射 ----
-// 引擎 status_json 字段集合快照（与 tests/update_engine_smoke.cpp 的 expected 保持一致）。
+// 引擎 status_json 字段集合快照（与 tests/update_engine_smoke.cpp 的 expected 保持一致）；
+// 引擎收缩为「检测 + 状态」后不再产出 bytes_*/pending_*/prefetch。
 const ENGINE_FIELDS = [
-  "auto_check", "bytes_done", "bytes_total", "build", "channel", "consecutive_failures",
-  "enabled", "install_id", "last_check_epoch", "last_error", "last_manual_check_epoch",
+  "auto_check", "build", "channel", "consecutive_failures",
+  "enabled", "install_id", "last_check_epoch", "last_error",
   "last_result", "manifest_setup_url", "manifest_sha256", "manifest_artifact_role",
   "manifest_build", "manifest_size",
   "manifest_version", "mandatory", "mandatory_deadline", "mandatory_reason", "next_check_epoch",
-  "notes_url", "pending_path", "pending_size", "prefetch", "retry_after", "skipped_version",
+  "notes_url", "retry_after", "skipped_version",
   "skip_until_epoch", "state", "version",
 ];
-// mac 壳扩展键（mote 模式后只剩 install_engine；恢复/预取扩展键已删）
-// 与旧格式迁移键（保留至 1.1）。
+// Windows 壳合并键：state 的 DOWNLOADING/DONE、bytes_*/pending_*、prefetch 开关
+// 由 ShellDownloader 补齐（见 shell/win/update_downloader），键名与前端契约一致。
+const WIN_SHELL_MERGED_KEYS = ["bytes_done", "bytes_total", "pending_path", "pending_size", "prefetch"];
+// mac 壳扩展键与旧格式迁移键（保留至 1.1）。
 const MAC_EXT_KEYS = ["install_engine"];
 const LEGACY_KEYS = ["release_notes_url", "prefetch_version"];
 
+// Windows 壳 statusJson（引擎状态 ⊕ 下载补丁）的合并样例。
 const fullEngineStatus = {
   auto_check: true, bytes_done: 1048576, bytes_total: 5242880, build: 100,
   channel: "stable", consecutive_failures: 0, enabled: true, install_id: "iid-1",
-  last_check_epoch: 1764000000, last_error: "", last_manual_check_epoch: 1763999000,
+  last_check_epoch: 1764000000, last_error: "",
   last_result: "DOWNLOADED", manifest_setup_url: "https://x/setup.exe",
   manifest_sha256: "ab".repeat(32), manifest_build: 2026111801, manifest_size: 5242880,
   manifest_version: "1.4.3", mandatory: true, mandatory_deadline: "2026-12-01",
@@ -114,13 +118,15 @@ const fullEngineStatus = {
 
 {
   const { normalizeUpdateStatus: n } = make({});
-  // 契约：normalize 读取的每个 s.<键> 都必须来自引擎字段 / mac 扩展键 / 旧格式迁移键。
+  // 契约：normalize 读取的每个 s.<键> 都必须来自 引擎字段 ∪ win 壳合并键 ∪
+  // mac 扩展键 ∪ 旧格式迁移键。
   const readKeys = new Set();
   for (const mm of extracted[1].matchAll(/\bs\.([a-z_][a-z0-9_]*)/g)) readKeys.add(mm[1]);
-  const allowed = new Set([...ENGINE_FIELDS, ...MAC_EXT_KEYS, ...LEGACY_KEYS]);
+  const allowed = new Set([...ENGINE_FIELDS, ...WIN_SHELL_MERGED_KEYS, ...MAC_EXT_KEYS, ...LEGACY_KEYS]);
   const unknown = [...readKeys].filter((k) => !allowed.has(k));
   eq(unknown, [], "契约: normalize 未读取契约外的键");
-  check(ENGINE_FIELDS.length === 31, "契约: 引擎字段快照共 31 个");
+  check(ENGINE_FIELDS.length === 25, "契约: 引擎字段快照共 25 个");
+  check(WIN_SHELL_MERGED_KEYS.length === 5, "契约: win 壳合并键共 5 个");
 
   const w = n(fullEngineStatus, "windows");
   eq(w.channel, "stable", "win: channel");
@@ -147,14 +153,16 @@ const fullEngineStatus = {
   eq(w.prefetch_file, "setup-1.4.3.exe", "win: pending_path 反斜杠取 basename");
   eq(w.install_engine, "package", "win: 无扩展键缺省 package");
 
-  // mac：同一份引擎 JSON + install_engine 扩展键合并后归一。
+  // mac：引擎 JSON + mac 扩展键合并后归一。引擎只产出检测态，mac 无自研
+  // 下载（安装走 Sparkle），状态不会出现 DOWNLOADING/DONE。
   const macStatus = { ...fullEngineStatus,
-    pending_path: "/Users/lin/upd/xiaotu-1.4.3.dmg", install_engine: "sparkle" };
+    bytes_done: undefined, bytes_total: undefined, pending_path: undefined,
+    pending_size: undefined, state: "UPDATE_AVAILABLE", install_engine: "sparkle" };
   const m2 = n(macStatus, "macos");
   eq(m2.pending_build, 0, "mac: pending_build 固定 0（v2 清单无构建号）");
   eq(m2.install_engine, "sparkle", "mac: install_engine 透传");
-  eq(m2.prefetch_state, "done", "mac: prefetch_state 由 state 派生（无扩展键优先）");
-  eq(m2.prefetch_file, "xiaotu-1.4.3.dmg", "mac: pending_path 正斜杠取 basename");
+  eq(m2.prefetch_state, "idle", "mac: 引擎检测态 → idle（无下载编排）");
+  eq(m2.prefetch, true, "mac: prefetch 缺省 true（mac 壳显式补 false）");
 }
 
 // ---- 用例 3：normalizeUpdateStatus 边界 ----

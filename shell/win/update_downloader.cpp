@@ -239,6 +239,7 @@ void ShellDownloader::persist_locked() {
       {"downloaded_sha256", downloaded_sha256_},
       {"last_result", last_result_},
       {"last_error", last_error_},
+      {"prefetch", prefetch_},
   };
   FILE* f = nullptr;
   _wfopen_s(&f, state_path().c_str(), L"wb, ccs=UTF-8");
@@ -284,6 +285,8 @@ void ShellDownloader::load_persisted() {
     last_result_ = j["last_result"].get<std::string>();
   if (j.contains("last_error") && j["last_error"].is_string())
     last_error_ = j["last_error"].get<std::string>();
+  const bool had_prefetch = j.contains("prefetch") && j["prefetch"].is_boolean();
+  if (had_prefetch) prefetch_ = j["prefetch"].get<bool>();
 
   // 收敛：下载中被杀 → 回 IDLE 可重下（bytes 清零）；取消同样回 IDLE。
   const auto phase = phase_.load();
@@ -305,6 +308,33 @@ void ShellDownloader::load_persisted() {
     pending_size_ = 0;
     downloaded_sha256_.clear();
     last_result_.clear();
+    persist_locked();
+    return;
+  }
+  // 引擎收缩前 prefetch 开关落在引擎状态文件里（updater_win.json）；
+  // 下载状态文件里没有这个键时迁移一次，之后以本文件为准。
+  if (!had_prefetch) {
+    FILE* ef = nullptr;
+    _wfopen_s(&ef, (fs::path(xiaotu::shell::app_data_dir()) /
+                    fs::path(win_encoding::utf8_to_wide(xiaotu::host::kWinUpdaterStateFile)))
+                       .c_str(),
+              L"rb, ccs=UTF-8");
+    if (ef) {
+      fseek(ef, 0, SEEK_END);
+      const long esz = ftell(ef);
+      fseek(ef, 0, SEEK_SET);
+      if (esz > 0) {
+        std::string etext(static_cast<std::size_t>(esz), '\0');
+        const size_t egot = fread(etext.data(), 1, etext.size(), ef);
+        etext.resize(egot);
+        const auto ej = nlohmann::json::parse(etext, nullptr, false);
+        if (!ej.is_discarded() && ej.is_object() && ej.contains("prefetch") &&
+            ej["prefetch"].is_boolean()) {
+          prefetch_ = ej["prefetch"].get<bool>();
+        }
+      }
+      fclose(ef);
+    }
     persist_locked();
   }
 }
@@ -466,6 +496,18 @@ std::string ShellDownloader::last_error() const {
   return last_error_;
 }
 
+void ShellDownloader::set_prefetch(bool v) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (prefetch_ == v) return;
+  prefetch_ = v;
+  persist_locked();
+}
+
+bool ShellDownloader::prefetch() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return prefetch_;
+}
+
 void ShellDownloader::sync_with_manifest(bool have_pending, const std::string& manifest_sha256) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (phase_.load() != DownloadPhase::kDone) return;
@@ -489,6 +531,8 @@ void ShellDownloader::sync_with_manifest(bool have_pending, const std::string& m
 
 void ShellDownloader::status_patch(nlohmann::json& j) const {
   std::lock_guard<std::mutex> lock(mutex_);
+  // prefetch 开关由壳产出（引擎不再携带）；引擎态与下载态合并后始终存在。
+  j["prefetch"] = prefetch_;
   const auto phase = phase_.load();
   if (phase == DownloadPhase::kIdle) return;  // 引擎状态为准
   switch (phase) {

@@ -144,13 +144,6 @@ bool valid_skip_days(int days);
 // 用失败次数而不是上次间隔，保证重启后仍能从持久化的计数恢复同一节奏。
 std::int64_t check_retry_delay(int failures);
 
-// install 桥方法的三种结果，对应 STARTED / UNAVAILABLE / NO_PENDING_UPDATE。
-enum class InstallDecision { kStarted, kUnavailable, kNoPendingUpdate };
-
-// 无安装器时优先返回不可用；有待安装版本（pending_build > current_build）才可启动安装。
-InstallDecision decide_install(bool installer_available, std::int64_t pending_build,
-                               std::int64_t current_build);
-
 // 清单是否比本机新（三仓统一口径）：
 //   version 更高，或 version 相同且远端 build > 本地 build；
 //   本地 build <= 0（未注入构建号）时同版本不比 build。
