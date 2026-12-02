@@ -456,10 +456,11 @@ bool ShellDownloader::download(const std::string& url, std::int64_t expect_size,
   }
 
   // 下载完成后校验（规则 2 等价物）：存在 + 大小 + SHA256。
-  std::string actual_sha = sha256_file(dest_w);
-  std::error_code ec;
+  // 复用 ec / actual_size / actual_sha（下载前复用检查已声明，同名重定义会 C2086）。
+  actual_sha = sha256_file(dest_w);
+  ec.clear();
   const auto sz = fs::file_size(dest, ec);
-  const std::int64_t actual_size = ec ? 0 : static_cast<std::int64_t>(sz);
+  actual_size = ec ? 0 : static_cast<std::int64_t>(sz);
   if (!xiaotu::shell::download_reusable(true, actual_size, expect_size, actual_sha,
                                         expect_sha256)) {
     remove_quiet(dest);
