@@ -270,7 +270,8 @@ void ShellDownloader::load_persisted() {
   std::lock_guard<std::mutex> lock(mutex_);
   std::string state_name;
   if (j.contains("state") && j["state"].is_string()) state_name = j["state"].get<std::string>();
-  xiaotu::shell::download_phase_from_name(state_name, phase_);
+  DownloadPhase parsed = DownloadPhase::kIdle;
+  if (xiaotu::shell::download_phase_from_name(state_name, parsed)) phase_ = parsed;
   if (j.contains("bytes_done") && j["bytes_done"].is_number_integer())
     bytes_done_ = j["bytes_done"].get<std::int64_t>();
   if (j.contains("bytes_total") && j["bytes_total"].is_number_integer())
