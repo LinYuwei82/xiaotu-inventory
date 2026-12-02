@@ -163,7 +163,12 @@ void test_large_task_keeps_caller_responsive() {
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
   std::printf("large-task: caller ticks=%d elapsed=%.1fms\n", ticks, elapsed);
   expect(finished.load(), "大任务应在 3 秒内完成");
-  expect(ticks >= 15, "大任务执行期间调用线程应持续获得调度（>=15 次 5ms 心跳）");
+  // GitHub 托管 macOS runner 是 VM，sleep_for(5ms) 实测过冲约 8 倍（367ms 仅 9 次
+  // 心跳），心跳绝对次数随环境骤降——与上面 Windows 计时器粒度是同一类问题。
+  // 判定改为自适应阈值：调用线程只要获得多次调度即认为未被大任务独占；
+  // 被完全阻塞的调用线程只会得到 1 次（首次 sleep 直到任务结束才返回）。
+  const int min_ticks = std::max(3, static_cast<int>(elapsed / 100.0));
+  expect(ticks >= min_ticks, "大任务执行期间调用线程应持续获得调度");
   expect(elapsed >= 100.0, "大任务应占用可观测的非零时间");
 #ifdef _WIN32
   timeEndPeriod(1);
