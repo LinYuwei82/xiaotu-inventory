@@ -13,11 +13,11 @@
 
 ## 2. 发布前验证（必须先于切线上）
 
-- [ ] 用本地 https feed 跑一台真机：壳清单为 `setup + shell-tree`、版本高于当前客户端。
-- [ ] 安装版沙箱（解压绿色包后放一个 `unins000.exe` 模拟安装版）status 的 `manifest_artifact_role=setup`。
-- [ ] 绿色版沙箱（同一份包，不放 `unins000.exe`）`manifest_artifact_role=shell-tree`。
-- [ ] 单元测试 `xiaotu_update_smoke` 覆盖「缺 shell 回落 setup / 绿色版仍取 shell-tree」。
-- [ ] 产物与清单 checksum 一致：`setup`、`portable`、`shell-tree` 的 sha256/size 与清单逐项比对。
+- [x] 用 https feed 跑一台真机：壳清单为 `setup + shell-tree`、版本高于当前客户端。（2026-12-02，H255 真机用线上 feed `dl.xiaotu.online`，1.0.38 → 1.0.41，见第 3 节安装版实测）
+- [x] 安装版 status 的 `manifest_artifact_role=setup`。（2026-12-02，H255 真机安装版实测，`updater_win.json` 记录 `manifest_artifact_role=setup`；原计划的「解压绿色包模拟安装版」沙箱未单独执行，由真机安装版覆盖）
+- [x] 绿色版沙箱（同一份包，不放 `unins000.exe`）`manifest_artifact_role=shell-tree`。（2026-12-02，H255：1.0.38 portable 解压运行，自动检查后 `role=shell-tree`、`state=DOWNLOADED`、树包 SHA256 通过）
+- [x] 单元测试 `xiaotu_update_smoke` 覆盖「缺 shell 回落 setup / 绿色版仍取 shell-tree」。（2026-12-02 复跑通过，见 `tests/update_smoke.cpp` L512-L524）
+- [x] 产物与清单 checksum 一致：`setup`、`portable`、`shell-tree` 的 sha256/size 与清单逐项比对。（2026-12-02，1.0.41 全部四类产物实测：setup `d52ee6d3…`、portable `17984e29…`、shell 单文件 `f35df3cf…`、shell-tree `ee3cd3d1…`，与主清单/壳清单/relayup feed 及 GitHub SHA256SUMS 逐项一致）
 
 ## 3. 发布与即时验收
 
@@ -31,12 +31,12 @@ git push github v1.0.39+36
 
 发布 run 成功后立即验收：
 
-- [ ] 主清单 windows 为 `1.0.39 / 36`，artifacts 为 `setup + portable`。
-- [ ] 壳清单为 `1.0.39 / 36`，artifacts 为 `setup + shell-tree`，**不含 `shell`**。
-- [ ] `shell-relayup/manifest.json`、`shell-relayup-tree/manifest.json` 均为 `1.0.39 / 36`，`.sig` 可访问且验签通过。
-- [ ] 安装包内 `relayup/relayup_app.exe` 存在；绿色包内含 `relayup/relayup_app.exe` 与 `relayup/relayup_helper.exe`。
-- [ ] Release `v1.0.39+36` 附件齐全（setup、portable、SHA256SUMS）。
-- [ ] 安装版实测：从 1.0.38 安装版走一次更新，确认运行 setup、重启后 `/api/health` 的 `version=1.0.39`、`build=36`（server 也更新）。
+- [x] 主清单 windows 为目标版本，artifacts 为 `setup + portable`。（2026-12-02 线上实测：`1.0.41 / 38`）
+- [x] 壳清单为目标版本，artifacts 为 `setup + shell-tree`，**不含 `shell`**。（2026-12-02 线上实测：`1.0.41 / 38`）
+- [x] `shell-relayup/manifest.json`、`shell-relayup-tree/manifest.json` 均为目标版本，`.sig` 可访问且验签通过。（2026-12-02 线上实测：两条 feed 均 `1.0.41 / 38`，`relayup_manifest.py verify` + `update_signing_2026.pub.pem` 验签通过；feed 产物哈希与下载产物逐项一致）
+- [x] 安装包内 `relayup/relayup_app.exe` 存在；绿色包内含 `relayup/relayup_app.exe` 与 `relayup/relayup_helper.exe`。（2026-12-02 实测：H255 安装目录与 1.0.41 portable zip / tree zip 内均含两件，体积与 zip 条目一致）
+- [x] Release 附件齐全（setup、portable、SHA256SUMS）。（2026-12-02 实测最新 Release `v1.0.41+38`：三件齐全，SHA256SUMS 与 OSS 产物哈希一致）
+- [x] 安装版实测：从 1.0.38 安装版走一次更新，确认运行 setup、重启后 `/api/health` 的版本/构建号与目标一致（server 也更新）。（2026-12-02，H255 真机：目标 `1.0.41 / 38`。壳自动检查→role=setup→下载→SHA256 校验→待安装；安装步骤因 SSH 无头会话无法点击更新卡片，按 `updater_win.cpp` install() 逐参数复刻执行（写 `update-launch.json` + Inno `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1 /LOG`），`update-setup.log` 全程 `Installation process succeeded` 无 Compile aborted / 文件占用，`/RELAUNCH=1` 自动拉起新壳，`/api/health` 返回 `version=1.0.41 build=38 status=ok schema_v40`。注意：验证在 lin 账户 SSH 会话完成，壳窗口不可见；控制台用户（si_men）尚未做过带界面的更新操作验收。）
 
 ## 4. 观察期安排
 
