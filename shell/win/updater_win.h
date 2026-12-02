@@ -1,13 +1,15 @@
-// 小兔进销存 Windows 桌面壳 —— 自动更新桥接层（P1：core/update_engine 薄端口）
+// 小兔进销存 Windows 桌面壳 —— 自动更新桥接层（引擎「检测 + 状态」+ 壳自管下载安装）
 //
-// 架构（状态机与判定在 core/update_engine）：
-//   状态机、清单判定、进度聚合、持久化全部在 core/update_engine；
-//   本类只做三件事：
-//     1. 提供平台端口实现（WinHTTP 传输 / BCrypt 哈希 / 协助器安装 /
-//        系统时钟 / updater_win.json 存储，含旧格式一次性迁移）；
-//     2. 桥方法 → 引擎调用 + 旧返回码映射（对外签名与返回码不变）；
-//     3. statusJson 直接输出引擎统一 status_json（P3 起，旧壳键适配已删，
-//        前端 normalizeUpdateStatus 按引擎字段归一）。
+// 架构（引擎收缩为检测/调度/持久化，见 core/update_engine）：
+//   1. 平台端口：WinHTTP 拉清单（WinTransport）/ 系统时钟 / updater_win.json
+//      存储（含旧格式一次性迁移）；
+//   2. 下载-校验编排归壳：ShellDownloader（update_downloader）分块下载 +
+//      .part 原子改名 + SHA256 校验 + 进度节流落盘 updater_download.json；
+//   3. 安装分流在壳：shell/shell-tree → relayup 交接（relayup 自己下载）；
+//      zip → explorer 手动覆盖；setup.exe → Inno 静默（run_install_flow）；
+//   4. 桥方法 → 引擎调用 + 旧返回码映射（对外签名与返回码不变）；
+//   5. statusJson = 引擎 status_json ⊕ 下载状态补丁（state 的 DOWNLOADING/DONE
+//      与 bytes_*/pending_* 由壳补齐，前端契约不变）。
 //
 //   shell/win/main.cpp 通过 ICoreWebView2::AddHostObjectToScript 把 UpdaterWin 暴露给前端，
 //   前端 JS 用 window.chrome.webview.hostObjects.updater_win.checkNow() 等调用。
@@ -79,11 +81,15 @@ class UpdaterWin {
   // 检查主体：在后台线程同步跑引擎 check + 预取，结果交给 cb。
   void doCheck(const Completion& cb);
 
-  // 安装主体：等预取 → 必要时补下载 → 校验并拉起 setup。
+  // 安装主体：等预取 → 需要本地包的通道补下载（带规则 2 等价复核）→ 分流安装。
   void installWorker(const Completion& cb);
 
-  // 安装收尾：引擎重校验 + 拉起 setup
-  void start_install(Completion cb);
+  // 安装分流（编排已从引擎 IInstaller 移到壳）：shell/shell-tree → relayup 交接
+  // （relayup 自己下载）；zip → explorer 手动覆盖；setup.exe → Inno 静默。
+  // pkg_path 为空表示 relayup 通道（不需要本地包）。
+  void run_install_flow(const Completion& cb, const std::string& role,
+                        const std::wstring& pkg_path, const std::string& version,
+                        std::int64_t build);
 
   // 平台端口 + 引擎（定义在 cpp，见 §5.1）
   struct Impl;

@@ -139,6 +139,15 @@ target_include_directories(xiaotu_shell_tree_precheck_test
 
 add_test(NAME shell_tree_precheck COMMAND xiaotu_shell_tree_precheck_test)
 
+# 壳自管下载纯逻辑：阶段名往返、复用判定、节流、URL 文件名推导。不依赖平台。
+add_executable(xiaotu_update_download_core_smoke
+               "${CMAKE_CURRENT_SOURCE_DIR}/update_download_core_smoke.cpp"
+               "${CMAKE_CURRENT_SOURCE_DIR}/../shell/common/update_download_core.cpp")
+target_include_directories(xiaotu_update_download_core_smoke
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shell/common")
+
+add_test(NAME update_download_core_smoke COMMAND xiaotu_update_download_core_smoke)
+
 # 编排层（update_engine）回归：假依赖驱动状态机全路径 + 五条内置规则 + 1.0.15 三 bug。
 add_executable(xiaotu_update_engine_smoke
                "${CMAKE_CURRENT_SOURCE_DIR}/update_engine_smoke.cpp")

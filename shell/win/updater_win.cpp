@@ -1,19 +1,21 @@
 // 小兔进销存 Windows 桌面壳 —— 自动更新桥接层（P1：core/update_engine 薄端口）
 //
-// 平台端口实现（状态机与判定在 core/update_engine）：
-//   状态机与五条内置规则全部在 core/update_engine；本文件只提供：
-//   - WinTransport：WinHTTP 拉清单 / 下载（写 .part → 进度回调 → 原子改名）
-//   - WinHasher：BCrypt SHA256（小写 hex）
-//   - WinInstaller（mote 模式，无协助器）：安装版 ShellExecuteW 静默跑 setup.exe
-//     （/RELAUNCH=1 替换与重启交给 Inno），壳 PostMessage WM_CLOSE 优雅退出
-//     （shutdown_child 经 Job Object 带走 server 树）；绿色版 explorer /select
-//     打开 zip 所在目录返回 MANUAL，用户手动解压覆盖。
-//     安装版/绿色版由 HKCU 卸载键判定形态，产物偏好经 check(prefs) 透传。
+// 平台端口实现（引擎收缩为「检测 + 状态」，下载-校验-安装编排在本文件与
+// update_downloader）：
+//   - WinTransport：WinHTTP 拉清单（下载编排已移至 ShellDownloader）
+//   - ShellDownloader（update_downloader）：壳自管下载执行体 —— 分块下载 +
+//     .part 原子改名 + SHA256 校验 + 进度节流落盘 updater_download.json；
+//     引擎五条下载规则的承接见 update_download_core.h 头注
+//   - 安装分流（本文件 run_install_flow）：壳/整树产物 → relayup 交接（relayup
+//     自己从 feed 下载/验签/替换/重启）；zip → explorer /select 手动覆盖；
+//     setup.exe → CreateProcessW 静默跑 Inno（/RELAUNCH=1 替换与重启交给 Inno），
+//     壳 PostMessage WM_CLOSE 优雅退出（shutdown_child 经 Job Object 带走 server 树）
 //   - SystemClock：UTC 秒
 //   - WinStore：读写 %LOCALAPPDATA%\com.simem.xiaotu\updater_win.json，
 //     检测旧格式键（download_state / pending_local_path / download_progress）
 //     时按 §5.3 一次性迁移为引擎 schema 并回写（输入侧兼容，1.1 删除）
-//   桥方法按 §5.4 映射旧返回码；statusJson 直接输出引擎 status_json（§2.4，P3）。
+//   桥方法按 §5.4 映射旧返回码；statusJson = 引擎 status_json ⊕ 下载状态补丁
+//   （state 的 DOWNLOADING/DONE 与 bytes_*/pending_* 由壳补齐，前端契约不变）。
 
 #include "updater_win.h"
 #include "update_guard.h"
@@ -37,6 +39,8 @@
 #include "host_contract.h"
 #include "shell_paths.h"
 #include "shell_relayup.h"
+#include "update_download_core.h"
+#include "update_downloader.h"
 #include "win_encoding/encoding.h"
 #include "xiaotu/update.h"
 #include "xiaotu/update_engine.h"
@@ -203,7 +207,8 @@ static bool revealInExplorer(const std::wstring& path) {
   return reinterpret_cast<INT_PTR>(rc) > 32;
 }
 
-// ---- WinHTTP 拉清单/下载 ----
+// ---- WinHTTP 拉清单/下载与 BCrypt SHA256 已迁至 update_downloader.cpp ----
+// （winhttp_get / sha256_file，清单拉取与安装前复核共用同一实现。）
 
 // 命令行参数加双引号（含空格路径）；内部引号按 Windows 规则翻倍。
 static std::wstring quoteArg(const std::wstring& arg) {
@@ -216,195 +221,10 @@ static std::wstring quoteArg(const std::wstring& arg) {
   return out;
 }
 
-static bool winhttpGet(const std::string& url, std::string& out_body,
-                       std::string& err_code, std::string& err_detail,
-                       std::int64_t* total_bytes = nullptr,
-                       std::function<bool(const std::string& chunk)> on_chunk = nullptr) {
-  // url 拆 host + path
-  std::string host = url;
-  auto pos = host.find("://");
-  if (pos != std::string::npos) host = host.substr(pos + 3);
-  std::string path = "/";
-  auto slash = host.find('/');
-  if (slash != std::string::npos) {
-    path = host.substr(slash);
-    host = host.substr(0, slash);
-  }
-  bool is_https = (url.find("https://") == 0);
-  // 允许 URL 显式带端口（本地端到端测试用 http://127.0.0.1:18089/...）；
-  // WinHttpConnect 的端口参数与主机名分开传，主机名里不能带冒号。
-  INTERNET_PORT port = is_https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
-  if (host.find(':') != std::string::npos && host.find(']') == std::string::npos) {
-    const auto colon = host.rfind(':');
-    try {
-      const int parsed = std::stoi(host.substr(colon + 1));
-      if (parsed > 0 && parsed <= 65535) {
-        port = static_cast<INTERNET_PORT>(parsed);
-        host = host.substr(0, colon);
-      }
-    } catch (const std::exception&) {
-      // 非数字端口：保留原样，让 WinHTTP 报出明确错误。
-    }
-  }
-  std::wstring host_w(host.begin(), host.end());
-  std::wstring path_w(path.begin(), path.end());
-
-  HINTERNET session = WinHttpOpen(L"XiaotuShell/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!session) {
-    err_code = "HTTP_OPEN_FAILED";
-    err_detail = std::to_string(GetLastError());
-    return false;
-  }
-  // 显式超时：WinHTTP 默认 resolve 无限等待，且慢速滴流下载永不报错，
-  // 界面会永久卡在「正在准备安装包」。resolve/connect/send 15s，
-  // receive 60s（按块计时，每块 60s 无数据才算超时）。
-  // 注意：WinHttpSetOption 的 lpBuffer 是 LPVOID，不能传 const DWORD*（MSVC 会报 C2664）。
-  DWORD resolve_timeout = 15000, connect_timeout = 15000;
-  DWORD send_timeout = 15000, receive_timeout = 60000;
-  WinHttpSetOption(session, WINHTTP_OPTION_RESOLVE_TIMEOUT, &resolve_timeout, sizeof(DWORD));
-  WinHttpSetOption(session, WINHTTP_OPTION_CONNECT_TIMEOUT, &connect_timeout, sizeof(DWORD));
-  WinHttpSetOption(session, WINHTTP_OPTION_SEND_TIMEOUT, &send_timeout, sizeof(DWORD));
-  WinHttpSetOption(session, WINHTTP_OPTION_RECEIVE_TIMEOUT, &receive_timeout, sizeof(DWORD));
-  HINTERNET connect = WinHttpConnect(session, host_w.c_str(), port, 0);
-  if (!connect) {
-    WinHttpCloseHandle(session);
-    err_code = "HTTP_CONNECT_FAILED";
-    err_detail = std::to_string(GetLastError());
-    return false;
-  }
-  HINTERNET request = WinHttpOpenRequest(connect, L"GET", path_w.c_str(), nullptr,
-                                         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                         is_https ? WINHTTP_FLAG_SECURE : 0);
-  if (!request) {
-    WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
-    err_code = "HTTP_REQUEST_FAILED";
-    err_detail = std::to_string(GetLastError());
-    return false;
-  }
-
-  bool ok = WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
-         && WinHttpReceiveResponse(request, nullptr);
-
-  DWORD status = 0;
-  DWORD status_size = sizeof(status);
-  WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                      &status, &status_size, WINHTTP_NO_HEADER_INDEX);
-
-  if (!ok || status >= 400) {
-    const DWORD last_error = GetLastError();
-    char buf[160];
-    snprintf(buf, sizeof(buf), "HTTP %lu (winhttp %lu)", status, last_error);
-    err_code = "HTTP_ERROR";
-    err_detail = buf;
-    WinHttpCloseHandle(request);
-    WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
-    return false;
-  }
-
-  // 读 Content-Length（可选）
-  DWORD content_len = 0;
-  DWORD cl_size = sizeof(content_len);
-  WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                      &content_len, &cl_size, WINHTTP_NO_HEADER_INDEX);
-  if (total_bytes) *total_bytes = content_len;
-
-  std::vector<char> chunk_buf(64 * 1024);
-  bool read_failed = false;
-  for (;;) {
-    DWORD got = 0;
-    if (!WinHttpReadData(request, chunk_buf.data(), static_cast<DWORD>(chunk_buf.size()), &got)) {
-      // 读失败不能当成正常结束：否则会写出截断的安装包，
-      // 最后以 SHA256 不符收场，掩盖真正的网络错误。
-      read_failed = true;
-      break;
-    }
-    if (got == 0) break;
-    if (on_chunk) {
-      if (!on_chunk(std::string(chunk_buf.data(), got))) {
-        // 取消
-        WinHttpCloseHandle(request);
-        WinHttpCloseHandle(connect);
-        WinHttpCloseHandle(session);
-        err_code = "CANCELED";
-        err_detail = "";
-        return false;
-      }
-    } else {
-      // 只有拉清单（无分块回调）才在内存里攒；下载安装包时逐块写盘，
-      // 不能再整包复制进内存（原来 100MB+ 的包会占两份）。
-      out_body.append(chunk_buf.data(), got);
-    }
-  }
-
-  WinHttpCloseHandle(request);
-  WinHttpCloseHandle(connect);
-  WinHttpCloseHandle(session);
-  if (read_failed) {
-    err_code = "HTTP_READ_FAILED";
-    err_detail = std::to_string(GetLastError());
-    return false;
-  }
-  return true;
-}
-
-// ---- BCrypt SHA256 ----
-
-static std::string sha256File(const std::wstring& path) {
-  BCRYPT_ALG_HANDLE algo = nullptr;
-  BCRYPT_HASH_HANDLE hash = nullptr;
-  BYTE* hash_out = nullptr;
-  DWORD hash_len = 0;
-  std::string result;
-
-  if (BCryptOpenAlgorithmProvider(&algo, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return "";
-  DWORD cb = 0;
-  // 拿不到摘要长度就不能继续，否则会按 0 字节算出一个空哈希
-  if (BCryptGetProperty(algo, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hash_len),
-                        sizeof(hash_len), &cb, 0) != 0 || hash_len == 0) {
-    BCryptCloseAlgorithmProvider(algo, 0);
-    return "";
-  }
-  if (BCryptCreateHash(algo, &hash, nullptr, 0, nullptr, 0, 0) != 0) {
-    BCryptCloseAlgorithmProvider(algo, 0);
-    return "";
-  }
-
-  FILE* f = nullptr;
-  _wfopen_s(&f, path.c_str(), L"rb");
-  if (!f) {
-    BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(algo, 0);
-    return "";
-  }
-  std::vector<char> buf(64 * 1024);
-  size_t n = 0;
-  while ((n = fread(buf.data(), 1, buf.size(), f)) > 0) {
-    BCryptHashData(hash, reinterpret_cast<PUCHAR>(buf.data()), static_cast<ULONG>(n), 0);
-  }
-  fclose(f);
-
-  hash_out = new BYTE[hash_len];
-  BCryptFinishHash(hash, hash_out, hash_len, 0);
-
-  char hex[65];
-  for (DWORD i = 0; i < hash_len; ++i) snprintf(hex + i * 2, 3, "%02x", hash_out[i]);
-  result = hex;
-
-  delete[] hash_out;
-  BCryptDestroyHash(hash);
-  BCryptCloseAlgorithmProvider(algo, 0);
-  return result;
-}
-
 // ---- 平台端口 + 引擎（方案 §5.1） ----
 
 struct UpdaterWin::Impl
     : xiaotu::ITransport,
-      xiaotu::IHasher,
-      xiaotu::IInstaller,
       xiaotu::IClock,
       xiaotu::IStore {
   std::unique_ptr<xiaotu::UpdateEngine> engine;
@@ -415,6 +235,8 @@ struct UpdaterWin::Impl
   // Windows 产物选择偏好：按安装版/绿色版形态与 relayup 可用性算好，
   // 每次 check() 透传给引擎（引擎不持有安装通道语义）。
   xiaotu::ArtifactPrefs artifact_prefs;
+  // 壳自管下载执行体：引擎收缩后下载-校验编排归壳（见 update_downloader.h）。
+  ShellDownloader downloader;
 
   static std::wstring statusPath() {
     return xiaotu::shell::app_data_dir() + L"\\" +
@@ -424,13 +246,13 @@ struct UpdaterWin::Impl
   // ITransport::fetch —— 拉清单；错误串沿用旧壳 "CODE:detail" 口径
   bool fetch(const std::string& url, std::string& body, std::string& err) override {
     std::string code, detail;
-    if (winhttpGet(url, body, code, detail)) return true;
+    if (winhttp_get(url, body, code, detail)) return true;
     err = code + (detail.empty() ? "" : ":" + detail);
     return false;
   }
 
-  // ITransport::download —— 写 dest.part → 进度回调 → 原子改名；
-  // 失败/取消留下的半截文件由引擎统一删除（规则 3）。
+  // ITransport::download —— 引擎收缩前旧下载管线的端口，已无调用方
+  //（壳走 ShellDownloader）；保留到引擎物理删除（C3）为止。
   bool download(const std::string& url, const fs::path& dest,
                 const xiaotu::ProgressFn& on_progress, const xiaotu::CancelFn& cancel,
                 std::string& err) override {
@@ -453,7 +275,7 @@ struct UpdaterWin::Impl
       if (on_progress) on_progress(downloaded, total);
       return true;
     };
-    bool ok = winhttpGet(url, body_unused, code, detail, &total, on_chunk);
+    bool ok = winhttp_get(url, body_unused, code, detail, &total, on_chunk);
     fclose(f);
     if (!ok) {
       _wremove(part_w.c_str());
@@ -466,140 +288,6 @@ struct UpdaterWin::Impl
       return false;
     }
     return true;
-  }
-
-  // IHasher::sha256_file
-  bool sha256_file(const fs::path& p, std::string& hex, std::string& err) override {
-    hex = sha256File(p.native());
-    if (hex.empty()) {
-      err = "SHA256_COMPUTE_FAILED";
-      return false;
-    }
-    return true;
-  }
-
-  // IInstaller::install —— mote 模式（无协助器，参考 mote/shell/win/updater_win.cpp）：
-  // 安装版：ShellExecuteW 直接静默跑 setup.exe，文件替换与重启全部外包给
-  //   Inno Setup（/CLOSEAPPLICATIONS 释放文件锁、/RELAUNCH=1 装完自动拉起新壳）。
-  //   返回 STARTED 后壳 PostMessage WM_CLOSE 优雅退出（Job Object 带走 server 树）。
-  // 绿色版：explorer /select 打开更新包所在目录，返回 MANUAL——用户关闭本程序后
-  //   手动解压覆盖，重开即完成更新。引擎 load() 会把 INSTALLING 回退 DONE、
-  //   pending 保留，覆盖前重开仍会继续提示待安装。
-  xiaotu::InstallResult install(const xiaotu::PendingPackage& pkg) override {
-    const std::wstring path = pkg.path.native();
-    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      return {false, "FAILED", "PENDING_MISSING"};
-    }
-    // 壳单文件 / 绿色版整树：走 relayup，分别用 file / archive 模式。
-    // 引擎已按清单完成下载 + SHA256 校验；relayup 会用自己签名的 feed 再校验一次，
-    // 然后拉起更新器等本进程退出后替换并重启。这里返回 STARTED，main.cpp 收到后
-    // PostMessage WM_CLOSE，WM_DESTROY → shutdown_child 先停 server 再退出。
-    const auto st = engine->status();
-    const std::string role = st.value("manifest_artifact_role", "");
-    const bool tree_role = role == "shell-tree" || isShellTreePackagePath(path);
-    const bool file_role = role == "shell" ||
-                           (!tree_role && isShellPackagePath(path));
-    if (tree_role || file_role) {
-      if (!relayup_ok) {
-        return {false, "FAILED", "RELAYUP_UNAVAILABLE"};
-      }
-      log_info(tree_role ? "更新：绿色版整树更新，交给 relayup（archive 模式）"
-                         : "更新：壳单文件更新，交给 relayup（file 模式）");
-      const auto outcome = xiaotu::shell::shell_relayup_run_update(
-          relayup_cfg, current_product_version(),
-          static_cast<int>(current_build_number()), tree_role);
-      if (outcome.ok) {
-        // 交接前落标记：更新器若没能拉起新壳，下次启动或看门狗据此提示手动安装。
-        xiaotu::shell::write_update_handoff(
-            current_product_version(), static_cast<int>(current_build_number()),
-            pkg.version, static_cast<int>(pkg.build));
-        return {true, xiaotu::host::kCodeStarted, ""};
-      }
-      log_warn("更新：relayup 交接失败 " + outcome.code + " " + outcome.message);
-      // 预检失败（目录不可写 / 有用户文件）回退到“打开更新包目录手动覆盖”。
-      if (tree_role &&
-          (outcome.code == "READONLY" || outcome.code == "USER_FILES")) {
-        (void)revealInExplorer(path);
-      }
-      return {false, "FAILED",
-              "RELAYUP_" + outcome.code + (outcome.message.empty() ? "" : ":" + outcome.message)};
-    }
-    const bool is_zip = path.size() >= 4 &&
-                        _wcsicmp(path.c_str() + path.size() - 4, L".zip") == 0;
-    if (is_zip) {
-      // 绿色版手动通道：只打开目录并选中 zip，不做自动替换（避免重新引入协助器）。
-      if (!revealInExplorer(path)) {
-        return {false, "FAILED", "OPEN_FAILED"};
-      }
-      return {true, xiaotu::host::kCodeManual, ""};
-    }
-    // 安装版：静默安装，替换+重启交给 Inno。
-    // 用 CreateProcessW 而非 ShellExecuteW：同步可判定（失败带真实
-    // GetLastError 诊断码），且加 CREATE_BREAKAWAY_FROM_JOB 防御壳被
-    // 外部 job 包裹时 setup 遭连坐（main.cpp job 侧已开 BREAKAWAY_OK）。
-    // 本 setup 为 PrivilegesRequired=lowest，无需 UAC 提升，可直接启动。
-    const std::wstring logs_dir = xiaotu::shell::app_data_dir() + L"\\logs";
-    CreateDirectoryW(logs_dir.c_str(), nullptr);
-    const std::wstring log_path = logs_dir + L"\\update-setup.log";
-    // 旧日志先删：下面用「日志文件是否出现」判断 Inno 是否真的跑起来了，
-    // 残留的旧文件会造成误判。
-    _wremove(log_path.c_str());
-
-    // 拉起前落盘本次安装标记：setup 会把本进程 taskkill 掉，只有这份文件
-    // 能让下一次启动判断「装成没装成」，失败时还能带上 Inno 日志尾部。
-    {
-      nlohmann::json marker = {
-          {"target_version", pkg.version},
-          {"target_build", pkg.build},
-          {"started_epoch", epochNow()},
-      };
-      FILE* mf = nullptr;
-      if (_wfopen_s(&mf, (xiaotu::shell::app_data_dir() + L"\\update-launch.json").c_str(), L"wb") == 0 && mf) {
-        const std::string text = marker.dump();
-        fwrite(text.data(), 1, text.size(), mf);
-        fclose(mf);
-      }
-    }
-
-    STARTUPINFOW setup_si{};
-    setup_si.cb = sizeof(setup_si);
-    setup_si.dwFlags = STARTF_USESHOWWINDOW;
-    setup_si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION setup_pi{};
-    // /LOG 是排错的关键：以前 /SUPPRESSMSGBOXES 会把安装器的错误框一起吞掉，
-    // 失败后既没有日志也没有提示，只能看到「窗口消失」。
-    std::wstring setup_cmd = quoteArg(path) +
-        L" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1 /LOG=" +
-        quoteArg(log_path);
-    std::vector<wchar_t> setup_buf(setup_cmd.begin(), setup_cmd.end());
-    setup_buf.push_back(L'\0');
-    if (!CreateProcessW(path.c_str(), setup_buf.data(), nullptr, nullptr, FALSE,
-                        CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &setup_si, &setup_pi)) {
-      return {false, "FAILED",
-              "SETUP_LAUNCH_FAILED=" + std::to_string(GetLastError())};
-    }
-    // 确认 Inno 真的启动（日志出现）再返回 STARTED；进程一创建就退出的坏包/
-    // 被杀软拦截不应该表现成「点安装就闪退」。最多等 8 秒。
-    bool log_seen = false;
-    bool exited = false;
-    DWORD exit_code = 0;
-    for (int waited = 0; waited < 8000; waited += 200) {
-      if (GetFileAttributesW(log_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        log_seen = true;
-        break;
-      }
-      if (WaitForSingleObject(setup_pi.hProcess, 200) == WAIT_OBJECT_0) {
-        exited = true;
-        GetExitCodeProcess(setup_pi.hProcess, &exit_code);
-        break;
-      }
-    }
-    CloseHandle(setup_pi.hThread);
-    CloseHandle(setup_pi.hProcess);
-    if (!log_seen && exited) {
-      return {false, "FAILED", "SETUP_EXITED_EARLY=" + std::to_string(exit_code)};
-    }
-    return {true, xiaotu::host::kCodeStarted, ""};
   }
 
   // IClock::now_epoch
@@ -716,14 +404,16 @@ UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
 
   xiaotu::UpdateEngine::Deps deps;
   deps.transport = impl_.get();
-  deps.hasher = impl_.get();
-  deps.installer = impl_.get();
   deps.clock = impl_.get();
   deps.store = impl_.get();
+  // hasher / installer 留空：下载-校验-安装编排已移至壳（ShellDownloader +
+  // run_install_flow），引擎的下载/安装管线不再被调用（物理删除在下一步）。
   impl_->engine = std::make_unique<xiaotu::UpdateEngine>(deps, std::move(cfg));
   // load() 内含：旧格式迁移、崩溃恢复（下载/安装中断回退）、
   // 已装覆盖的残留 pending 清理（1.0.4「装完仍提示待安装」回归点）。
   impl_->engine->load();
+  // 壳下载器的进度文件：收敛下载中断/DONE 缺文件等遗留状态。
+  impl_->downloader.load_persisted();
 }
 
 UpdaterWin::~UpdaterWin() {
@@ -835,6 +525,10 @@ void UpdaterWin::doCheck(const Completion& cb) {
   const std::string last_error = st.value("last_error", "");
 
   if (judged) {
+    // 规则 1 承接（见 update_download_core.h）：清单上的待更新版本变化
+    //（装完/跳过/无更新/清单换了新包）→ 删掉已下载旧包并重置。
+    impl_->downloader.sync_with_manifest(!st.value("manifest_setup_url", "").empty(),
+                                         st.value("manifest_sha256", ""));
     // 判定码映射（§5.4）：可用更新回版本号；其余「无更新」类（含已跳过、
     // 灰度未命中、通道不符）统一 NO_UPDATE，与旧壳前端文案一致。
     if (last_result == xiaotu::host::kCodeUpdateAvailable) {
@@ -871,20 +565,18 @@ void UpdaterWin::doCheck(const Completion& cb) {
 
 void UpdaterWin::downloadUpdate(Completion cb) {
   std::lock_guard<std::mutex> lock(thread_mutex_);
-  if (download_running_) {
+  if (download_running_ || impl_->downloader.running()) {
     // 已有下载在跑：前端应继续轮询状态，不要重复发起。
     if (cb) cb("ALREADY_RUNNING", "");
     return;
   }
+  // 引擎收缩后不再管 pending；只要清单给出待更新包（url+sha 齐备）即可下载。
   const auto st = impl_->engine->status();
-  const std::string state = st.value("state", "IDLE");
-  // 旧壳口径：清单没给出待更新包（sha/url 缺失、无待更新版本）→ NO_PENDING_UPDATE。
-  if (state != "UPDATE_AVAILABLE" && state != "FAILED" && state != "DONE") {
+  const std::string url = st.value("manifest_setup_url", "");
+  const std::string sha = st.value("manifest_sha256", "");
+  const std::int64_t size = st.value("manifest_size", 0);
+  if (st.value("version", "").empty() || url.empty() || sha.empty()) {
     log_warn("更新：下载被拒，没有待更新版本");
-    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "");
-    return;
-  }
-  if (st.value("manifest_setup_url", "").empty() || st.value("manifest_sha256", "").empty()) {
     if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "");
     return;
   }
@@ -893,19 +585,18 @@ void UpdaterWin::downloadUpdate(Completion cb) {
   if (download_thread_.joinable()) download_thread_.join();
   download_running_ = true;
   try {
-    download_thread_ = std::thread([this, cb] {
-      const bool ok = impl_->engine->download_pending();
+    download_thread_ = std::thread([this, cb, url, sha, size] {
+      // ShellDownloader 内含复用判定与 SHA256 校验（规则 2 等价物）。
+      const bool ok = impl_->downloader.download(url, size, sha, fs::path(downloadDir()));
       download_running_ = false;
-      const auto st2 = impl_->engine->status();
-      const std::string last_result = st2.value("last_result", "");
       if (ok) {
         log_info("更新：下载完成并通过 SHA256 校验");
         if (cb) cb("DOWNLOADED", "");
-      } else if (last_result == "CANCELED") {
+      } else if (impl_->downloader.last_result() == "CANCELED") {
         if (cb) cb("CANCELED", "");
       } else {
-        log_warn("更新：下载失败 " + st2.value("last_error", ""));
-        if (cb) cb("FAILED", st2.value("last_error", ""));
+        log_warn("更新：下载失败 " + impl_->downloader.last_error());
+        if (cb) cb("FAILED", impl_->downloader.last_error());
       }
     });
   } catch (const std::system_error&) {
@@ -919,8 +610,8 @@ void UpdaterWin::cancelPrefetch(Completion cb) {
     if (cb) cb("NOT_RUNNING", "");
     return;
   }
-  // 引擎置取消标志，transport 的分块回调读到后中断；半截文件由引擎删除。
-  impl_->engine->cancel_download();
+  // 置取消标志，下载执行体的分块回调读到后中断；半截文件由 ShellDownloader 删除（规则 3）。
+  impl_->downloader.cancel();
   if (cb) cb("CANCELED", "");
 }
 
@@ -950,47 +641,175 @@ void UpdaterWin::installWorker(const Completion& cb) {
   while (download_running_) std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
   const auto st = impl_->engine->status();
-  const std::string state = st.value("state", "IDLE");
-  const bool not_ready =
-      (state == "UPDATE_AVAILABLE" || state == "FAILED") &&
-      st.value("pending_path", "").empty();
-  if (!not_ready) {
-    start_install(cb);
+  const std::string version = st.value("version", "");
+  const std::int64_t build = st.value("manifest_build", 0);
+  const std::string url = st.value("manifest_setup_url", "");
+  const std::string sha = st.value("manifest_sha256", "");
+  const std::int64_t size = st.value("manifest_size", 0);
+  if (version.empty() || url.empty() || sha.empty()) {
+    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "");
     return;
   }
-  const bool have_pkg = !impl_->engine->status().value("pending_path", "").empty();
-  if (have_pkg || impl_->engine->download_pending()) {
-    start_install(cb);
-    return;
+
+  const std::string role = st.value("manifest_artifact_role", "");
+  const bool relayup_channel = (role == "shell-tree" || role == "shell");
+  std::wstring pkg_path;
+  if (!relayup_channel) {
+    // Inno 静默 / 绿色包手动通道需要本地包：已有文件通过复核（规则 2 等价物：
+    // 存在 + 大小 + SHA256，防杀软隔离/截断）直接复用，否则补下载。
+    const fs::path dest = fs::path(downloadDir()) /
+                          fs::path(win_encoding::utf8_to_wide(
+                              xiaotu::shell::basename_from_url(url)));
+    std::error_code ec;
+    const bool exists = fs::exists(dest, ec);
+    std::int64_t actual_size = 0;
+    if (exists && !ec) {
+      actual_size = static_cast<std::int64_t>(fs::file_size(dest, ec));
+    }
+    const std::string actual_sha = exists ? sha256_file(dest.wstring()) : "";
+    if (!xiaotu::shell::download_reusable(exists, actual_size, size, actual_sha, sha)) {
+      download_running_ = true;
+      const bool ok = impl_->downloader.download(url, size, sha, fs::path(downloadDir()));
+      download_running_ = false;
+      if (!ok) {
+        const std::string lr = impl_->downloader.last_result();
+        log_warn("更新：安装前补下载失败 " + impl_->downloader.last_error());
+        if (cb) cb(lr == "CANCELED" ? "CANCELED" : "FAILED", impl_->downloader.last_error());
+        return;
+      }
+    }
+    pkg_path = dest.wstring();
   }
-  const auto s = impl_->engine->status();
-  const std::string lr = s.value("last_result", "");
-  log_warn("更新：安装前补下载失败 " + s.value("last_error", ""));
-  if (cb) cb(lr == "CANCELED" ? "CANCELED" : "FAILED", s.value("last_error", ""));
+  run_install_flow(cb, role, pkg_path, version, build);
 }
 
-void UpdaterWin::start_install(Completion cb) {
-  // 引擎在进入 INSTALLING 前强制重校验大小 + SHA256（规则 2）：
-  // 下载完成后文件可能被杀软隔离、截断或清理，安装器带 /CLOSEAPPLICATIONS，
-  // 一旦拉起就会先关掉本程序——坏包照跑就表现为「点安装直接闪退、回不来」。
-  const auto res = impl_->engine->try_install();
-  if (res.started) {
-    // MANUAL=绿色版已打开目录待用户手动覆盖；STARTED=setup 已启动静默安装。
-    log_info("更新：安装流程已启动 code=" + res.code);
-    if (cb) cb(res.code, "");
+void UpdaterWin::run_install_flow(const Completion& cb, const std::string& role,
+                                  const std::wstring& pkg_path, const std::string& version,
+                                  std::int64_t build) {
+  const bool tree_role = role == "shell-tree" ||
+                         (!pkg_path.empty() && isShellTreePackagePath(pkg_path));
+  const bool file_role = role == "shell" ||
+                         (!tree_role && !pkg_path.empty() && isShellPackagePath(pkg_path));
+  if (tree_role || file_role) {
+    // 壳单文件 / 绿色版整树：走 relayup，分别用 file / archive 模式。
+    // relayup 自己从 feed 下载/验签/暂存，然后拉起更新器等本进程退出后替换并重启。
+    // 这里返回 STARTED，main.cpp 收到后 PostMessage WM_CLOSE，
+    // WM_DESTROY → shutdown_child 先停 server 再退出。
+    if (!impl_->relayup_ok) {
+      if (cb) cb("OPEN_FAILED", "RELAYUP_UNAVAILABLE");
+      return;
+    }
+    log_info(tree_role ? "更新：绿色版整树更新，交给 relayup（archive 模式）"
+                       : "更新：壳单文件更新，交给 relayup（file 模式）");
+    const auto outcome = xiaotu::shell::shell_relayup_run_update(
+        impl_->relayup_cfg, current_product_version(),
+        static_cast<int>(current_build_number()), tree_role);
+    if (outcome.ok) {
+      // 交接前落标记：更新器若没能拉起新壳，下次启动或看门狗据此提示手动安装。
+      xiaotu::shell::write_update_handoff(
+          current_product_version(), static_cast<int>(current_build_number()),
+          version, static_cast<int>(build));
+      log_info("更新：安装流程已启动 code=STARTED");
+      if (cb) cb(xiaotu::host::kCodeStarted, "");
+      return;
+    }
+    log_warn("更新：relayup 交接失败 " + outcome.code + " " + outcome.message);
+    // 新流程整树包不在本地预下载，预检失败（目录不可写 / 有用户文件）无法再
+    // 「打开更新包目录手动覆盖」，透传错误码由前端提示手动更新。
+    if (cb) cb("OPEN_FAILED",
+               "RELAYUP_" + outcome.code +
+                   (outcome.message.empty() ? "" : ":" + outcome.message));
     return;
   }
-  if (res.code == xiaotu::host::kCodeNoPendingUpdate) {
-    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "");
-  } else if (res.code == "VERIFY_FAILED") {
-    log_warn("更新：安装前校验失败，已丢弃坏包 " + res.error);
-    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "PACKAGE_INVALID");
-  } else if (res.code == xiaotu::host::kCodeUnavailable) {
-    if (cb) cb("UPDATE_UNAVAILABLE", res.error);
-  } else {
-    log_warn("更新：启动安装程序失败 " + res.error);
-    if (cb) cb("OPEN_FAILED", res.error);
+  const bool is_zip = pkg_path.size() >= 4 &&
+                      _wcsicmp(pkg_path.c_str() + pkg_path.size() - 4, L".zip") == 0;
+  if (is_zip) {
+    // 绿色版手动通道：只打开目录并选中 zip，不做自动替换（避免重新引入协助器）。
+    if (!revealInExplorer(pkg_path)) {
+      if (cb) cb("OPEN_FAILED", "OPEN_FAILED");
+      return;
+    }
+    log_info("更新：安装流程已启动 code=MANUAL");
+    if (cb) cb(xiaotu::host::kCodeManual, "");
+    return;
   }
+  if (pkg_path.empty() ||
+      GetFileAttributesW(pkg_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (cb) cb(xiaotu::host::kCodeNoPendingUpdate, "PENDING_MISSING");
+    return;
+  }
+  // 安装版：静默安装，替换+重启交给 Inno。
+  // 用 CreateProcessW 而非 ShellExecuteW：同步可判定（失败带真实
+  // GetLastError 诊断码），且加 CREATE_BREAKAWAY_FROM_JOB 防御壳被
+  // 外部 job 包裹时 setup 遭连坐（main.cpp job 侧已开 BREAKAWAY_OK）。
+  // 本 setup 为 PrivilegesRequired=lowest，无需 UAC 提升，可直接启动。
+  const std::wstring logs_dir = xiaotu::shell::app_data_dir() + L"\\logs";
+  CreateDirectoryW(logs_dir.c_str(), nullptr);
+  const std::wstring log_path = logs_dir + L"\\update-setup.log";
+  // 旧日志先删：下面用「日志文件是否出现」判断 Inno 是否真的跑起来了，
+  // 残留的旧文件会造成误判。
+  _wremove(log_path.c_str());
+
+  // 拉起前落盘本次安装标记：setup 会把本进程 taskkill 掉，只有这份文件
+  // 能让下一次启动判断「装成没装成」，失败时还能带上 Inno 日志尾部。
+  {
+    nlohmann::json marker = {
+        {"target_version", version},
+        {"target_build", build},
+        {"started_epoch", epochNow()},
+    };
+    FILE* mf = nullptr;
+    if (_wfopen_s(&mf, (xiaotu::shell::app_data_dir() + L"\\update-launch.json").c_str(), L"wb") == 0 && mf) {
+      const std::string text = marker.dump();
+      fwrite(text.data(), 1, text.size(), mf);
+      fclose(mf);
+    }
+  }
+
+  STARTUPINFOW setup_si{};
+  setup_si.cb = sizeof(setup_si);
+  setup_si.dwFlags = STARTF_USESHOWWINDOW;
+  setup_si.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION setup_pi{};
+  // /LOG 是排错的关键：以前 /SUPPRESSMSGBOXES 会把安装器的错误框一起吞掉，
+  // 失败后既没有日志也没有提示，只能看到「窗口消失」。
+  std::wstring setup_cmd = quoteArg(pkg_path) +
+      L" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1 /LOG=" +
+      quoteArg(log_path);
+  std::vector<wchar_t> setup_buf(setup_cmd.begin(), setup_cmd.end());
+  setup_buf.push_back(L'\0');
+  if (!CreateProcessW(pkg_path.c_str(), setup_buf.data(), nullptr, nullptr, FALSE,
+                      CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &setup_si, &setup_pi)) {
+    log_warn("更新：启动安装程序失败 SETUP_LAUNCH_FAILED=" + std::to_string(GetLastError()));
+    if (cb) cb("OPEN_FAILED",
+               "SETUP_LAUNCH_FAILED=" + std::to_string(GetLastError()));
+    return;
+  }
+  // 确认 Inno 真的启动（日志出现）再返回 STARTED；进程一创建就退出的坏包/
+  // 被杀软拦截不应该表现成「点安装就闪退」。最多等 8 秒。
+  bool log_seen = false;
+  bool exited = false;
+  DWORD exit_code = 0;
+  for (int waited = 0; waited < 8000; waited += 200) {
+    if (GetFileAttributesW(log_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      log_seen = true;
+      break;
+    }
+    if (WaitForSingleObject(setup_pi.hProcess, 200) == WAIT_OBJECT_0) {
+      exited = true;
+      GetExitCodeProcess(setup_pi.hProcess, &exit_code);
+      break;
+    }
+  }
+  CloseHandle(setup_pi.hThread);
+  CloseHandle(setup_pi.hProcess);
+  if (!log_seen && exited) {
+    if (cb) cb("OPEN_FAILED", "SETUP_EXITED_EARLY=" + std::to_string(exit_code));
+    return;
+  }
+  // MANUAL=绿色版已打开目录待用户手动覆盖；STARTED=setup 已启动静默安装。
+  log_info("更新：安装流程已启动 code=STARTED");
+  if (cb) cb(xiaotu::host::kCodeStarted, "");
 }
 
 void UpdaterWin::setOptions(bool auto_check, bool prefetch, Completion cb) {
@@ -1000,10 +819,13 @@ void UpdaterWin::setOptions(bool auto_check, bool prefetch, Completion cb) {
 }
 
 std::string UpdaterWin::statusJson() const {
-  // P3 起直接输出引擎统一 status_json（方案 §2.4）：
-  // 旧壳键 download_state/download_progress/pending_local_path 的适配已删除，
-  // 前端 normalizeUpdateStatus 按引擎字段归一。
-  return impl_->engine->status_json();
+  // 引擎只产出检测/调度状态（IDLE/CHECKING/UPDATE_AVAILABLE/FAILED）；
+  // 下载阶段（DOWNLOADING/DONE 与 bytes_*/pending_*/last_result）由
+  // ShellDownloader 合并补齐，键名与前端契约保持不变。
+  nlohmann::json j = nlohmann::json::parse(impl_->engine->status_json(), nullptr, false);
+  if (j.is_discarded() || !j.is_object()) j = nlohmann::json::object();
+  impl_->downloader.status_patch(j);
+  return j.dump(2);
 }
 
 void UpdaterWin::checkMinSupportedVersion(Completion cb) {

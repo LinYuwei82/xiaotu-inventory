@@ -1,0 +1,86 @@
+#pragma once
+
+// 壳自管下载执行体（引擎收缩为「检测 + 状态」后，下载-校验编排移交壳侧）。
+//
+// 职责（引擎五条内置规则中与下载相关部分的承接点）：
+//   - WinHTTP 分块下载 + .part 原子改名 + 失败删半截文件（规则 3）；
+//   - SHA256 校验（BCrypt），下载完成后与复用判定共用 download_reusable（规则 2）；
+//   - 进度节流落盘 updater_download.json（规则 4），重启后恢复；
+//   - sync_with_manifest 承接规则 1：清单 sha 变化 → 删旧文件重置。
+//
+// 本类是同步执行体：由 UpdaterWin 的下载线程调用 download()，取消经 cancel()。
+// 状态快照经 status_patch 合并进 statusJson（键名与引擎旧契约一致，前端无感）。
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+
+#include "update_download_core.h"
+
+#include <nlohmann/json.hpp>
+
+namespace xiaotu::updater {
+
+// HTTP GET：on_chunk 为空时整体读进 out_body（拉清单）；非空时逐块回调
+// （返回 false = 取消），out_body 不累积（下载安装包逐块写盘）。
+// total_bytes 带回 Content-Length（服务器未返回时为 0）。err_code/detail 沿用
+// 旧壳 "CODE:detail" 口径。winhttp_get 与 sha256_file 也供 updater_win.cpp
+// 的清单拉取与安装前复核使用。
+bool winhttp_get(const std::string& url, std::string& out_body, std::string& err_code,
+                 std::string& err_detail, std::int64_t* total_bytes = nullptr,
+                 const std::function<bool(const std::string& chunk)>& on_chunk = nullptr);
+
+// BCrypt SHA256（小写 hex）；失败返回空串。
+std::string sha256_file(const std::wstring& path);
+
+class ShellDownloader {
+ public:
+  // load_persisted：读 updater_download.json 并收敛（RUNNING→IDLE、
+  // DONE 但文件丢失→IDLE）。构造后在 ensure_directory 之后调用。
+  void load_persisted();
+
+  // 同步下载（含复用）：本地已有文件通过 download_reusable 判定时直接置 DONE
+  // 返回 true，不重复下载。返回 false 时 phase 为 kFailed / kCanceled。
+  bool download(const std::string& url, std::int64_t expect_size,
+                const std::string& expect_sha256, const std::filesystem::path& download_dir);
+
+  // 置取消标志：下载线程的分块回调读到后中断，半截文件由本类删除。
+  void cancel();
+
+  // 引擎规则 1 承接：清单上的待更新版本变化（sha 不同 / 无待更新）→
+  // 删掉已下载文件并重置为 IDLE。
+  void sync_with_manifest(bool have_pending, const std::string& manifest_sha256);
+
+  // 把下载状态合并进引擎 status JSON（原地修改）：
+  // kRunning→state=DOWNLOADING、kDone→state=DONE、kFailed→state=FAILED，
+  // 并补 bytes_done / bytes_total / pending_path / pending_size / last_result。
+  // kIdle 不改写（引擎状态为准）。
+  void status_patch(nlohmann::json& j) const;
+
+  bool running() const { return phase_.load() == DownloadPhase::kRunning; }
+  // 最近一次下载结果（download 返回 false 时供调用方区分 CANCELED / FAILED）。
+  std::string last_result() const;
+  std::string last_error() const;
+
+ private:
+  std::filesystem::path state_path() const;
+  void persist_locked();  // 调用方需持 mutex_
+
+  std::atomic<DownloadPhase> phase_{DownloadPhase::kIdle};
+  std::atomic<bool> cancel_flag_{false};
+
+  // 状态字段由 mutex_ 保护（download 线程写、status_patch 读）。
+  mutable std::mutex mutex_;
+  std::int64_t bytes_done_ = 0;
+  std::int64_t bytes_total_ = 0;
+  std::string pending_path_;   // UTF-8 窄串，与引擎旧 pending_path 口径一致
+  std::int64_t pending_size_ = 0;
+  std::string downloaded_sha256_;
+  std::string last_result_;
+  std::string last_error_;
+};
+
+}  // namespace xiaotu::updater

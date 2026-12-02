@@ -278,6 +278,8 @@ endif()
 add_executable(xiaotu-shell WIN32
   main.cpp
   updater_win.cpp
+  update_downloader.cpp
+  "${CMAKE_CURRENT_SOURCE_DIR}/../common/update_download_core.cpp"
   update_guard.cpp
   shell_paths.cpp
   shell_log.cpp

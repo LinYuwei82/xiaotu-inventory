@@ -33,6 +33,8 @@ inline constexpr const char* kMacAutoCheckKey = "XiaotuAutoCheckEnabled";
 // Windows：%LOCALAPPDATA%\\com.simem.xiaotu\\ 下的文件。
 inline constexpr const char* kWinAppDirName = "com.simem.xiaotu";
 inline constexpr const char* kWinUpdaterStateFile = "updater_win.json";
+// 壳自管下载器的进度持久化（引擎收缩后下载编排归壳，进度独立落盘）。
+inline constexpr const char* kWinUpdaterDownloadFile = "updater_download.json";
 
 // ---- 打印纸型 ----
 // 打印纸型的纯计算部分：与 Cocoa / Win32 解耦，便于在 C++ 测试里直接断言
