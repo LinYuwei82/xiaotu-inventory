@@ -19,7 +19,7 @@
 
 - 命令行：`xiaotu-server --backup --data <数据目录>` 立即生成一份手装备份；失败返回非零。
 - HTTP：`POST /api/backup`（管理员 + `setting.write`），返回 `file`、`bytes`、`at`，不返回绝对路径；并发备份返回 409 `BACKUP_BUSY`。
-- 在线恢复不提供 HTTP 接口，继续使用 `--restore`，且必须先停服。
+- 在线恢复：管理员可在「系统 → 备份与恢复」向导中提交（`/api/restore/backups|precheck|apply|result`），提交后进入维护态并优雅退出，下次启动前完成替换；无法启动界面时仍可用 `--restore`，且必须先停服。
 
 ## systemd timer（推荐）
 
