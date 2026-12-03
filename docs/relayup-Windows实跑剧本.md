@@ -43,7 +43,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\relayup\windows_e2e.ps
 
 1. 编译 old（build 30）与 new（build 31）两份 `xiaotu-server.exe`，都链接 relayup。
 2. 构建 v2 `relayup_app.exe` 并复制到 `tools`。
-3. 生成/复用 Ed25519 密钥，写 `feed\manifest.json`、`manifest.json.sig`。
+3. 生成/复用 Ed25519 密钥，写 `feed\manifest.payload.json`，用 `relayup_sign seal` 生成 v3 信封 `feed\manifest.json`（无 detached `.sig`）。
 4. 连续执行两次 `--set-password admin`（第二次才清掉 `must_change_password`）。
 5. 清空上次的 timeline/intent/backups/work，启动 old 并等待 `/api/health` 返回 build 30。
 6. 调用 `e2e_driver.py`：登录、造商品、起一个约 7 秒的慢上传、同时触发 `POST /api/update/install`。
