@@ -72,7 +72,9 @@ class ManifestWhitelistTest(unittest.TestCase):
     def test_normalize_and_file(self) -> None:
         self.assertEqual(wl.normalize_whitelist(["a,b", " b ,c", "", "a"]), ["a", "b", "c"])
         path = self.root / "wl.txt"
-        path.write_text("\ufeff# 注释\nID-1\n\n ID-2 \nID-1\n", encoding="utf-8")
+        path.write_text(
+            "\ufeff# 注释\nID-1\n\n ID-2  # 12600K\nID-1\n", encoding="utf-8"
+        )
         self.assertEqual(wl.read_whitelist_file(path), ["ID-1", "ID-2"])
 
     def test_apply_all_platforms_and_rollout_zero(self) -> None:

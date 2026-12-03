@@ -49,11 +49,11 @@ def normalize_whitelist(values: list[str]) -> list[str]:
 
 
 def read_whitelist_file(path: Path) -> list[str]:
-    """一行一个 install_id；空行与 # 注释忽略，允许 UTF-8 BOM。"""
+    """一行一个 install_id；空行、整行注释与行尾 # 注释忽略，允许 UTF-8 BOM。"""
     entries: list[str] = []
     for line in path.read_text(encoding="utf-8-sig").splitlines():
-        item = line.strip()
-        if not item or item.startswith("#"):
+        item = line.split("#", 1)[0].strip()
+        if not item:
             continue
         if item not in entries:
             entries.append(item)
