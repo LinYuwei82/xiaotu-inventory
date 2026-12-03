@@ -11,7 +11,7 @@ macOS 优先的进销存软件：**一套 C++20 代码，两种运行形态**。
 - 不带参数启动 = **单机版**：内嵌服务只监听 `127.0.0.1` 的随机端口，生成一次性 token，用系统 WKWebView 打开本地页面。
 - `--server` 启动 = **网络版**：监听 `0.0.0.0`，用浏览器访问；使用用户名与口令登录（首次需先给内置管理员设置口令）。
 
-当前仓库版本 1.0.42（构建号 39；版本读仓库根 `VERSION.txt`、构建号读 `BUILD.txt`，发布号用 annotated tag `xiaotu-v<ver>+<build>`）。1.0.42 只有 Windows 产物，正在分档灰度；macOS 段本次不推送（版本以发布清单为准）。按 [docs/进销存技术方案.md](docs/进销存技术方案.md) 的里程碑口径：M1–M3 与 M5 已完成；M4 除针式套打真机验证外已完成（纸型、边距、缩放与打印列勾选已落地，真机验收仍为阻塞项）；M6 的 macOS `.dmg` 打包脚本已完成，用户手册主体已完成（主体校对至 1.0.16，版本与更新章节已按 1.0.38 复核，1.0.17 之后的新增功能以发行说明为准），Windows 桌面版统一由 `windows-app` preset 构建（服务端 + WebView2 壳），自研更新桥与前端更新卡片均已接入（core 引擎只做检测与状态，下载/校验/安装编排归壳——Windows 走 `shell/win/update_downloader` 与 relayup/Inno 分流，macOS 安装走 Sparkle）；1.0.36 起 Windows 壳端自动更新由随包 relayup 接管，绿色版 `archive` 模式整树替换程序目录，失败自动回滚；1.0.38 起 relayup 0.3.3 修复非 ASCII 安装路径并增加壳侧看门狗，1.0.38 起恢复自动更新；1.0.39 起安装版改为 Inno 全量更新（壳与 server 一起升级，会完整安装一次并重启），壳清单同时提供 setup 与 shell-tree、不再下发 shell 单文件，线上主清单 Windows 段为 1.0.42/39、macOS 段为 1.0.41/38，均已到 10% 灰度（逐档放量）；1.0.35 及更早（旧路径，行为不稳定）、1.0.36/1.0.37（内置 relayup 0.3.2，中文路径会失败）均建议直接手动安装一次 1.0.41，一键打包用 `tools/package/package_windows.ps1`，安装/卸载真机验收见 [docs/Windows验收清单.md](docs/Windows验收清单.md)，自动化脚本见 [tools/win/README.md](tools/win/README.md)；Windows 代码签名暂不购买证书，签名脚本与 CI 已就绪，详见 [docs/未签名分发注意事项.md](docs/未签名分发注意事项.md)。macOS `.dmg` 已用 Developer ID 签名、公证并 staple。
+当前仓库版本 1.0.42（构建号 39；版本读仓库根 `VERSION.txt`、构建号读 `BUILD.txt`，发布号用 annotated tag `xiaotu-v<ver>+<build>`）。1.0.42 只有 Windows 产物，正在分档灰度；macOS 段本次不推送（版本以发布清单为准）。按 [docs/进销存技术方案.md](docs/进销存技术方案.md) 的里程碑口径：M1–M3 与 M5 已完成；M4 除针式套打真机验证外已完成（纸型、边距、缩放与打印列勾选已落地，真机验收仍为阻塞项）；M6 的 macOS `.dmg` 打包脚本已完成，用户手册主体已完成（适用版本 1.0.41，主体校对至 1.0.41；1.0.42 仅更新器变更，功能差异以发行说明为准），Windows 桌面版统一由 `windows-app` preset 构建（服务端 + WebView2 壳），自研更新桥与前端更新卡片均已接入（core 引擎只做检测与状态，下载/校验/安装编排归壳——Windows 走 `shell/win/update_downloader` 与 relayup/Inno 分流，macOS 安装走 Sparkle）；1.0.36 起 Windows 壳端自动更新由随包 relayup 接管，绿色版 `archive` 模式整树替换程序目录，失败自动回滚；1.0.38 起 relayup 0.3.3 修复非 ASCII 安装路径并增加壳侧看门狗，1.0.38 起恢复自动更新；1.0.39 起安装版改为 Inno 全量更新（壳与 server 一起升级，会完整安装一次并重启），壳清单同时提供 setup 与 shell-tree、不再下发 shell 单文件；1.0.41 起随包 relayup 升级到 0.3.7，修复含中文目录的树哈希误判；线上主清单 Windows 段为 1.0.42/39、macOS 段为 1.0.41/38，均已到 10% 灰度（逐档放量）；1.0.35 及更早（旧路径，行为不稳定）、1.0.36/1.0.37（内置 relayup 0.3.2，中文路径会失败）均建议直接手动安装一次 1.0.42，一键打包用 `tools/package/package_windows.ps1`，安装/卸载真机验收见 [docs/Windows验收清单.md](docs/Windows验收清单.md)，自动化脚本见 [tools/win/README.md](tools/win/README.md)；Windows 代码签名暂不购买证书，签名脚本与 CI 已就绪，详见 [docs/未签名分发注意事项.md](docs/未签名分发注意事项.md)。macOS `.dmg` 已用 Developer ID 签名、公证并 staple。
 
 已打通：**商品（分类 / 条码 / 税率）/ 单位 / 仓库 / 职员 / 客户 / 供应商档案（支持 Excel 批量导入导出，客户/供应商已建立 partner 统一往来台账（档案仍在 customer/supplier，partner 首次引用时补建）并支持合并与撤销）→ 库存、应收、应付、资金账户四类期初导入 → 采购入库、销售出库、采购退货、销售退货、其他入库、其他出库、调拨、盘点、成本调整（草稿与反审核）→ 采购订单 / 销售订单确认与转出库（可记录业务员）→ 库存余额与流水 → 应收应付台账与核销（按 partner 维度归集）→ 收付款单与资金账户 → 往来对账单 → 15 个报表接口（15 类输出）的导出与打印 → 自定义打印模板**，并具备内置 `admin` 用户、三角色权限、审计日志（含来源 IP 与请求号）、单据幂等与乐观锁、登录失败锁定与强制改密、成本口径参数（含税价 / 不含税净额，可切换并标注切换日）、前端离线提示与表单草稿、打印纸型 / 边距 / 缩放与 Cmd+P、报表导出流式化（不再有 10 万行上限）与 macOS `.dmg` 打包。桌面壳提供撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选编辑菜单；单据录入时商品下拉显示编码、名称与规格，数量框旁显示单位；桌面版支持直接「导出 PDF」。成本重算保持只读核对，差异通过成本调整单落账。
 
@@ -114,8 +114,8 @@ macOS 产物是 `.app` bundle（图标、Info.plist、前端资源都在 bundle 
 另有一个不依赖 WebView 的命令行产物 `build/release/server/xiaotu-server`，用于网络版与浏览器开发。
 
 构建目标有三个业务目标：`xiaotu_core`（纯业务）、`xiaotu_server`（HTTP 服务与内嵌静态资源）、`xiaotu-inventory`（macOS WKWebView 壳），另有命令行入口 `xiaotu-server` 与 `tests/CMakeLists.txt` 里的一组 ctest 目标（`core_smoke`、`config_smoke`、`session_smoke`、`platform_paths_smoke`、`xlsx_smoke`、`masterdata_smoke`、`opening_smoke`、`report_smoke`、`api_smoke`、`system_shutdown_smoke`、`backup_smoke`、`print_paper_smoke`、`update_*_smoke` 等）。
-Preset 对应关系：`macos-release` / `macos-dev`（构建名 `release` / `dev`）用于 macOS 全量构建；
-`windows-release` / `windows-dev` 用于 Windows，`windows-app` 用于 Windows 桌面版（服务端 + WebView2 壳，产物同 `build/windows`），`linux-ci` 用于 Linux 与 CI（构建目录 `build/ci-linux`）；三个非 macOS preset 均已设置 `XIAOTU_BUILD_SHELL=OFF`。
+Preset 对应关系：`macos-release` / `macos-dev` / `macos-community`（构建名 `release` / `dev` / `community`）用于 macOS 全量构建；
+`windows-release` / `windows-dev` 用于 Windows，`windows-app` 用于 Windows 桌面版（服务端 + WebView2 壳，产物同 `build/windows`，并设置 `XIAOTU_BUILD_WIN_SHELL=ON`），`linux-ci` 用于 Linux 与 CI（构建目录 `build/ci-linux`）；所有非 macOS preset 的 `XIAOTU_BUILD_SHELL` 均为 `OFF`。
 依赖全部内嵌在 `third_party/`（SQLite amalgamation、cpp-httplib、nlohmann/json、phc-winner-argon2 参考实现，均为 CC0 / Apache-2.0 / MIT 许可），构建不依赖网络；安装 vcpkg 后自动优先使用 vcpkg 版本。
 
 单机版壳默认构建。只做服务端 / 业务逻辑开发时，可在任意平台关闭：
@@ -403,10 +403,11 @@ xiaotu-inventory/
 ├── web/                           # 前端（无构建步骤）
 │   ├── index.html / app.js / styles.css   # app.js 仅入口，加载 app/ 下的模块
 │   ├── app/                       # ES modules（基础层、单据、订单、报表、打印、更新等）
-│   └── gen/                       # ← 生成物（列表页/表单页 + pages.json）
+│   ├── gen/                       # ← 生成物（列表页/表单页 + pages.json）
+│   └── tests/                     # 前端 node --test（API 401、原生桥、DOM stub 等）
 ├── tests/                         # ctest 目标：core/config/session/platform_paths/xlsx/masterdata/opening/report/api/backup/print_paper/update_* 等
 ├── packaging/                     # Windows 分发打包（win/：Inno Setup 脚本、make-zip.ps1、sign.ps1、首次安装验证）
-├── deploy/                        # config.toml 示例、systemd 单元、nginx 与备份/更新 cron
+├── deploy/                        # config.toml 示例、systemd 单元、nginx、备份/更新 cron 与 rollout_whitelist.txt
 ├── docs/                          # 用户手册、技术方案、部署与配置、并发压测等
 └── tools/
     ├── codegen/                   # 代码生成器（Python + Jinja2）
@@ -415,11 +416,14 @@ xiaotu-inventory/
     │   ├── schema/editions.json   # 版本能力与额度（社区版 / 全功能版）
     │   └── templates/*.j2
     ├── ci/                        # check.sh 与平台代码泄漏检查
+    ├── frontend/                  # 前端 import 循环检查（check_import_cycles.mjs + baseline）
+    ├── hooks/                     # 提交钩子（pre-commit 公钥门禁、setup-hooks.ps1）
     ├── loadtest/mixed_load.py     # 并发压测脚本
     ├── nightly/                   # 定时任务（nightly.sh 与 launchd plist）
+    ├── relayup/                   # relayup 端到端驱动（e2e_driver.py、windows_e2e.ps1）
     ├── win/                       # Windows 构建/校验辅助（build.ps1、verify.ps1、ui-checks.ps1 等）
-    ├── release/                   # 发布：publish_macos.sh（macOS 完整发布）、publish_windows.sh / .ps1（Windows 发布）+ 三仓库共享的 manifest_v2.py / guard.py / gen_build.py / release_tag.py / check_version_bump.py / update_compare_vectors.json 及 .sha256
-    └── package/                   # 打包 + selftest：package_macos.sh（dmg）、package_windows.ps1（zip + setup.exe）、cleanup_oss_versions.sh、rollout_oss.sh、rollout_tiers.sh（分档放量，回读线上比例）、test_release_scripts.py、test_update_manifest.py
+    ├── release/                   # 发布：publish_macos.sh、publish_windows.sh / .ps1、publish_release.sh、relayup_manifest.py、make_tree_zip.py + 三仓库共享的 manifest_v2.py / guard.py / gen_build.py / release_tag.py / check_version_bump.py / update_compare_vectors.json 及 .sha256
+    └── package/                   # 打包 + selftest：package_macos.sh（dmg）、package_windows.ps1（zip + setup.exe）、manifest_whitelist.py、cleanup_oss_versions.sh、rollout_oss.sh、rollout_tiers.sh（分档放量，回读线上比例）、test_release_scripts.py、test_update_manifest.py
 ```
 
 ## 6. 开发细节
@@ -471,7 +475,7 @@ tools/package/package_macos.sh
 ```bash
 python3 tools/release/release_tag.py create --dry-run   # 断言来源在项目根内、build 大于本项目历史最大值
 python3 tools/release/release_tag.py create --push      # 创建并推送 xiaotu-v<ver>+<build>
-python3 tools/release/release_tag.py parse --tag xiaotu-v1.0.41+38 --ensure-latest   # CI 校验递增
+python3 tools/release/release_tag.py parse --tag xiaotu-v1.0.42+39 --ensure-latest   # CI 校验递增
 ```
 
 - tag 的 semver 必须等于 `VERSION.txt`，build 必须等于 `BUILD.txt` 且大于本项目已发布的最大 build；tag 不可删除重打。
@@ -491,6 +495,6 @@ macOS：`BUILD=<BUILD.txt 的值> PRODUCT=xiaotu tools/release/publish_macos.sh`
 - 开发参考（代码生成、单据引擎、横切逻辑、CI）：`docs/开发参考.md`
 - 技术方案：`docs/进销存技术方案.md`
 - 数据库结构：`core/migrations/`（当前 v40；`core/src/migrations.cpp` 为加载器）
-- API：`/api/health`、`/api/session`、`/api/items`、`/api/items/import`、`/api/items/export`、`/api/items/template`、`/api/warehouses`、`/api/suppliers`、`/api/suppliers/import`、`/api/suppliers/export`、`/api/suppliers/template`、`/api/customers`、`/api/customers/import`、`/api/customers/export`、`/api/customers/template`、`/api/units`、`/api/users`、`/api/audit-logs`、`/api/ar-ap`、`/api/settlements`、`/api/settlements/{id}/reverse`、`/api/reports/stock-balance`、`/api/reports/stock-ledger`、`/api/reports/goods-flow`、`/api/reports/inventory-summary`、`/api/reports/sales-profit`、`/api/reports/ar-ap-aging`、`/api/reports/fund-ledger`、`/api/reports/fund-balances`、`/api/reports/statement`（报表接口加 `?format=csv` 或 `?format=xlsx` 导出）、`/api/documents`、`/api/documents/page`、`/api/documents/{id}`、`/api/documents/{id}/approve`、`/api/documents/{id}/reverse`、`/api/documents/{id}/convert`、`/api/documents/{id}/close`、`/api/cost-adjustments/drafts`、`/api/fund-accounts`、`/api/print-templates`、`/api/print-templates/{id}/default`、`/api/print/targets`、`/api/print/render`、`/api/stock/balances`、`/api/stock/ledger`、`/api/stock/cost-recalc`
+- API：`/api/health`、`/api/session`、`/api/items`、`/api/items/import`、`/api/items/export`、`/api/items/template`、`/api/warehouses`、`/api/suppliers`、`/api/suppliers/import`、`/api/suppliers/export`、`/api/suppliers/template`、`/api/customers`、`/api/customers/import`、`/api/customers/export`、`/api/customers/template`、`/api/units`、`/api/users`、`/api/audit-logs`、`/api/ar-ap`、`/api/settlements`、`/api/settlements/{id}/reverse`、`/api/reports/stock-balance`、`/api/reports/stock-ledger`、`/api/reports/goods-flow`、`/api/reports/inventory-summary`、`/api/reports/sales-profit`、`/api/reports/sales-summary`、`/api/reports/sales-detail`、`/api/reports/purchase-summary`、`/api/reports/purchase-detail`、`/api/reports/other-flow-summary`、`/api/reports/dashboard`、`/api/reports/ar-ap-aging`、`/api/reports/fund-ledger`、`/api/reports/fund-balances`、`/api/reports/statement`（报表接口加 `?format=csv` 或 `?format=xlsx` 导出）、`/api/documents`、`/api/documents/page`、`/api/documents/{id}`、`/api/documents/{id}/approve`、`/api/documents/{id}/reverse`、`/api/documents/{id}/convert`、`/api/documents/{id}/close`、`/api/cost-adjustments/drafts`、`/api/fund-accounts`、`/api/print-templates`、`/api/print-templates/{id}/default`、`/api/print/targets`、`/api/print/render`、`/api/stock/balances`、`/api/stock/ledger`、`/api/stock/cost-recalc`
 
 `GET /api/documents` 的两种返回形态：不带 `keyword`、`date_from`、`date_to`、`status`、`amount_min`、`amount_max`、`page`、`page_size` 中任一参数时，仍返回原来的 JSON 数组（兼容旧调用）；带任一参数时返回 `{rows, total_count, total_amount_cents, page, page_size}`。关键字覆盖单号 / 往来单位 / 业务员 / 备注四项，日期与金额均为闭区间，`status` 取 `draft` / `approved` / `reversed`，`page_size` 上限 100（默认 20），合计与列表使用同一套 WHERE、不受分页影响。新前端可直接用 `GET /api/documents/page`：参数同上，但始终返回 `{rows, total_count, total_amount_cents, page, page_size}` 对象，不随参数有无切换形态。
