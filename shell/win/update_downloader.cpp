@@ -5,13 +5,17 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <system_error>
 #include <vector>
 
 #include "host_contract.h"
 #include "shell_paths.h"
 #include "win_encoding/encoding.h"
+#include "xiaotu/log.h"
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -222,6 +226,15 @@ fs::path part_path_of(const fs::path& p) {
   return out;
 }
 
+// 文件 mtime → Unix 秒；读不到按 0（最旧）处理，只影响历史包保留排序。
+std::int64_t file_mtime_epoch(const fs::path& p) {
+  std::error_code ec;
+  const auto ftime = fs::last_write_time(p, ec);
+  if (ec) return 0;
+  const auto sys = std::chrono::system_clock::now() + (ftime - fs::file_time_type::clock::now());
+  return std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
+}
+
 }  // namespace
 
 fs::path ShellDownloader::state_path() const {
@@ -250,6 +263,7 @@ void ShellDownloader::persist_locked() {
 }
 
 void ShellDownloader::load_persisted() {
+  state_corrupt_ = false;
   FILE* f = nullptr;
   _wfopen_s(&f, state_path().c_str(), L"rb, ccs=UTF-8");
   if (!f) return;
@@ -258,6 +272,8 @@ void ShellDownloader::load_persisted() {
   fseek(f, 0, SEEK_SET);
   if (sz <= 0) {
     fclose(f);
+    // 正常落盘不会写出空文件；空文件与解析失败同按损坏处理（跳过目录清理）。
+    state_corrupt_ = true;
     return;
   }
   std::string text(static_cast<std::size_t>(sz), '\0');
@@ -265,7 +281,10 @@ void ShellDownloader::load_persisted() {
   fclose(f);
   text.resize(got);
   nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-  if (j.is_discarded() || !j.is_object()) return;  // 损坏文件按空状态起步
+  if (j.is_discarded() || !j.is_object()) {
+    state_corrupt_ = true;  // 损坏文件按空状态起步，并禁止本轮目录清理
+    return;
+  }
 
   std::lock_guard<std::mutex> lock(mutex_);
   std::string state_name;
@@ -573,6 +592,106 @@ void ShellDownloader::status_patch(nlohmann::json& j) const {
   j["pending_path"] = pending_path_;
   j["pending_size"] = pending_size_;
   if (!last_result_.empty()) j["last_result"] = last_result_;
+}
+
+int keep_history_from_env() {
+  constexpr int kDefault = 1;
+  constexpr int kMax = 20;
+  wchar_t raw[16] = {};
+  const DWORD len = GetEnvironmentVariableW(L"XIAOTU_SHELL_DOWNLOAD_KEEP_HISTORY", raw,
+                                            static_cast<DWORD>(sizeof(raw) / sizeof(raw[0])));
+  if (len == 0 || len >= sizeof(raw) / sizeof(raw[0])) return kDefault;
+  int value = _wtoi(raw);
+  if (value < 0) value = 0;
+  if (value > kMax) value = kMax;
+  return value;
+}
+
+bool ShellDownloader::prune_downloads(const fs::path& download_dir, int keep_history) {
+  // 目录遍历/规范化的增量操作理论上会抛（项被占用、权限变化等）。清理只是
+  // 启动期兜底，任何异常都只能记日志，绝不能把壳的启动/安装一起带走。
+  try {
+    std::string pending_path;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (phase_.load() == DownloadPhase::kRunning) {
+        log_info("更新：下载进行中，跳过 downloads 目录清理");
+        return false;
+      }
+      if (state_corrupt_) {
+        log_warn("更新：updater_download.json 损坏，跳过 downloads 目录清理");
+        return false;
+      }
+      pending_path = pending_path_;
+    }
+
+    std::error_code ec;
+    const fs::path dir = fs::absolute(download_dir, ec);
+    if (ec) {
+      log_warn("更新：downloads 目录路径解析失败，跳过清理：" + ec.message());
+      return false;
+    }
+    if (!fs::is_directory(dir, ec) || ec) return false;  // 首次运行尚无目录
+
+    // pending_path 可信性校验：只允许 downloads 目录的直接子项。越界时整轮跳过，
+    // 绝不按记录去删目录外的任意路径。
+    fs::path pending_file;
+    if (!pending_path.empty()) {
+      const fs::path recorded = win_encoding::path_from_utf8(pending_path);
+      const fs::path recorded_norm = fs::weakly_canonical(recorded, ec);
+      const fs::path dir_norm = fs::weakly_canonical(dir, ec);
+      if (ec || _wcsicmp(recorded_norm.parent_path().c_str(), dir_norm.c_str()) != 0) {
+        log_warn("更新：pending_path 不在 downloads 目录内，跳过清理：" + pending_path);
+        return false;
+      }
+      pending_file = recorded_norm.filename();
+    }
+
+    std::vector<xiaotu::shell::DownloadDirEntry> entries;
+    fs::directory_iterator it(dir, ec);
+    if (ec) {
+      log_warn("更新：读取 downloads 目录失败，跳过清理：" + ec.message());
+      return false;
+    }
+    for (const auto& item : it) {
+      std::error_code item_ec;
+      xiaotu::shell::DownloadDirEntry entry;
+      entry.name = win_encoding::wide_to_utf8(item.path().filename().wstring());
+      entry.is_directory = item.is_directory(item_ec);
+      if (!entry.is_directory && !item_ec) entry.mtime_epoch = file_mtime_epoch(item.path());
+      entries.push_back(std::move(entry));
+    }
+
+    const std::string pending_name =
+        pending_file.empty() ? std::string() : win_encoding::wide_to_utf8(pending_file.wstring());
+    const auto plan =
+        xiaotu::shell::plan_download_retention(entries, pending_name, keep_history);
+
+    int removed = 0;
+    int failed = 0;
+    for (const auto& name : plan.remove) {
+      std::error_code remove_ec;
+      const fs::path target = dir / win_encoding::path_from_utf8(name);
+      if (fs::remove(target, remove_ec)) {
+        ++removed;
+        log_info("更新：downloads 目录清理，删除 " + name);
+      } else if (remove_ec) {
+        ++failed;  // 失败只记日志：清理不能阻断启动或安装
+        log_warn("更新：downloads 目录清理失败（" + name + "）：" + remove_ec.message());
+      }
+    }
+    log_info("更新：downloads 目录清理完成：保留 " + std::to_string(plan.keep.size()) +
+             " 项，删除 " + std::to_string(removed) + " 项" +
+             (failed > 0 ? "，失败 " + std::to_string(failed) + " 项" : "") +
+             "（历史包保留最近 " + std::to_string(keep_history) + " 个）");
+    return true;
+  } catch (const std::exception& e) {
+    log_warn(std::string("更新：downloads 目录清理异常，已跳过：") + e.what());
+    return false;
+  } catch (...) {
+    log_warn("更新：downloads 目录清理异常，已跳过");
+    return false;
+  }
 }
 
 }  // namespace xiaotu::updater

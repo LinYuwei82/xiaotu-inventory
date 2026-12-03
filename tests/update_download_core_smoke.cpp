@@ -3,10 +3,13 @@
 
 #include "update_download_core.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -104,6 +107,90 @@ int main() {
   const auto dest = xiaotu::shell::basename_from_url("https://dl.example.com/d/p.zip");
   std::filesystem::path joined = std::filesystem::temp_directory_path() / dest;
   check(joined.filename().string() == "p.zip", "推导结果可拼进目录");
+
+  // ---- 下载目录保留策略（目录级） ----
+  const auto recognized = [](const char* n) {
+    return xiaotu::shell::is_recognized_install_package(n);
+  };
+  check(recognized("xiaotu-1.0.42-win64-setup.exe"), "识别 setup 安装包");
+  check(recognized("xiaotu-1.0.42-win64-portable.zip"), "识别 portable 绿色包");
+  check(recognized("xiaotu-shell-1.0.42-win64.exe"), "识别壳单文件产物");
+  check(recognized("xiaotu-shell-1.0.42-win64-tree.zip"), "识别壳整树产物");
+  check(recognized("xiaotu-inventory-1.0.42-win64.zip"), "识别旧命名绿色包");
+  check(!recognized("notes.txt"), "不识别普通文件");
+  check(!recognized("setup.exe"), "不识别无 xiaotu 前缀的文件");
+  check(!recognized("xiaotu-notes-win64.exe"), "不识别非壳的 xiaotu exe");
+  check(!recognized("xiaotu-1.0.42-win64-setup.exe.part"), ".part 本身按包装名判定");
+
+  const auto entry = [](std::string name, std::int64_t mtime, bool is_dir = false) {
+    xiaotu::shell::DownloadDirEntry e;
+    e.name = std::move(name);
+    e.mtime_epoch = mtime;
+    e.is_directory = is_dir;
+    return e;
+  };
+  const auto has = [](const std::vector<std::string>& v, const std::string& n) {
+    return std::find(v.begin(), v.end(), n) != v.end();
+  };
+
+  {
+    const std::string pending = "xiaotu-1.0.42-win64-setup.exe";
+    std::vector<xiaotu::shell::DownloadDirEntry> entries = {
+        entry(pending, 500),
+        entry("xiaotu-1.0.42-win64-setup.exe.part", 500),   // pending 的同名 .part：保留
+        entry("xiaotu-1.0.41-win64-setup.exe", 300),        // 最近 1 个历史包：保留
+        entry("xiaotu-1.0.41-win64-setup.exe.part", 300),   // dest 仍在：不动
+        entry("xiaotu-1.0.40-win64-setup.exe", 100),        // 历史包：删除
+        entry("xiaotu-1.0.40-win64-portable.zip", 200),     // 历史包：删除
+        entry("xiaotu-1.0.40-win64-portable.zip.part", 200),// 随被删包一并删除
+        entry("xiaotu-1.0.30-win64-setup.exe.part", 50),    // 孤儿 .part：回收
+        entry("notes.txt", 999),                            // 无法识别：跳过
+        entry("random.part", 999),                          // 无法识别 .part：跳过
+        entry("xiaotu-1.0.39-win64-setup.exe", 999, true),  // 同名目录：跳过
+    };
+    const auto plan = xiaotu::shell::plan_download_retention(entries, pending, 1);
+    check(has(plan.keep, pending), "pending dest 保留");
+    check(has(plan.keep, "xiaotu-1.0.42-win64-setup.exe.part"), "pending 的 .part 保留");
+    check(has(plan.keep, "xiaotu-1.0.41-win64-setup.exe"), "最近 1 个历史包保留");
+    check(!has(plan.remove, "xiaotu-1.0.41-win64-setup.exe.part"), "dest 仍在的 .part 不动");
+    check(has(plan.remove, "xiaotu-1.0.40-win64-setup.exe"), "更早的历史包删除");
+    check(has(plan.remove, "xiaotu-1.0.40-win64-portable.zip"), "更早的 portable 删除");
+    check(has(plan.remove, "xiaotu-1.0.40-win64-portable.zip.part"), "被删包的 .part 一并删除");
+    check(has(plan.remove, "xiaotu-1.0.30-win64-setup.exe.part"), "孤儿 .part 回收");
+    check(!has(plan.remove, "notes.txt") && !has(plan.keep, "notes.txt"), "普通文件跳过");
+    check(!has(plan.remove, "random.part") && !has(plan.keep, "random.part"),
+          "无法识别的 .part 跳过");
+    check(!has(plan.remove, "xiaotu-1.0.39-win64-setup.exe"), "目录跳过");
+  }
+
+  {
+    // N=0：只保留 pending；N 很大：历史包全留。
+    std::vector<xiaotu::shell::DownloadDirEntry> entries = {
+        entry("xiaotu-1.0.42-win64-setup.exe", 500),
+        entry("xiaotu-1.0.41-win64-setup.exe", 400),
+        entry("xiaotu-1.0.40-win64-setup.exe", 300),
+    };
+    const auto none = xiaotu::shell::plan_download_retention(
+        entries, "xiaotu-1.0.42-win64-setup.exe", 0);
+    check(none.remove.size() == 2 && none.keep.size() == 1, "N=0 仅保留 pending");
+    const auto all = xiaotu::shell::plan_download_retention(
+        entries, "xiaotu-1.0.42-win64-setup.exe", 99);
+    check(all.remove.empty() && all.keep.size() == 3, "N 足够大时全部保留");
+  }
+
+  {
+    // 无 pending：孤儿 .part 仍回收；大小写不一致也按同一文件处理。
+    std::vector<xiaotu::shell::DownloadDirEntry> entries = {
+        entry("XIAOTU-1.0.42-WIN64-SETUP.EXE", 500),
+        entry("xiaotu-1.0.41-win64-setup.exe", 400),
+        entry("xiaotu-1.0.30-win64-setup.exe.part", 100),
+    };
+    const auto plan = xiaotu::shell::plan_download_retention(
+        entries, "xiaotu-1.0.42-Win64-Setup.exe", 0);
+    check(has(plan.keep, "XIAOTU-1.0.42-WIN64-SETUP.EXE"), "pending 大小写不敏感匹配");
+    check(has(plan.remove, "xiaotu-1.0.41-win64-setup.exe"), "无大小写歧义的历史包正常删除");
+    check(has(plan.remove, "xiaotu-1.0.30-win64-setup.exe.part"), "无 pending 时孤儿 .part 回收");
+  }
 
   if (g_failures == 0) {
     std::printf("update_download_core_smoke: all passed\n");

@@ -71,12 +71,21 @@ class ShellDownloader {
   void set_prefetch(bool v);
   bool prefetch() const;
 
+  // 下载目录保留策略（规则见 update_download_core.h）：只清理可识别安装包与
+  // .part；pending 及其 .part 保留；历史包保留最近 keep_history 个；回收 dest
+  // 已丢失的孤儿 .part。状态文件损坏 / pending_path 不在目录内时整轮跳过并
+  // 写日志；任何失败只记日志，不阻断启动或安装。返回是否实际执行了清理。
+  bool prune_downloads(const std::filesystem::path& download_dir, int keep_history);
+
  private:
   std::filesystem::path state_path() const;
   void persist_locked();  // 调用方需持 mutex_
 
   std::atomic<DownloadPhase> phase_{DownloadPhase::kIdle};
   std::atomic<bool> cancel_flag_{false};
+
+  // 状态文件损坏（load_persisted 判定）：此时 pending 记录不可信，跳过目录清理。
+  bool state_corrupt_ = false;
 
   // 状态字段由 mutex_ 保护（download 线程写、status_patch 读）。
   mutable std::mutex mutex_;
@@ -89,5 +98,9 @@ class ShellDownloader {
   std::string last_error_;
   bool prefetch_ = true;
 };
+
+// 历史安装包保留个数：默认 1，可用环境变量
+// XIAOTU_SHELL_DOWNLOAD_KEEP_HISTORY 覆盖（夹在 0..20）。
+int keep_history_from_env();
 
 }  // namespace xiaotu::updater

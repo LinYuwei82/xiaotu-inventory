@@ -374,6 +374,10 @@ UpdaterWin::UpdaterWin() : impl_(std::make_unique<Impl>()) {
   impl_->engine->load();
   // 壳下载器的进度文件：收敛下载中断/DONE 缺文件等遗留状态。
   impl_->downloader.load_persisted();
+  // downloads 目录级保留：pending 与最近 N 个历史包保留，回收孤儿 .part。
+  // 规则与失败策略见 update_download_core.h / prune_downloads（只记日志，不阻断）。
+  impl_->downloader.prune_downloads(fs::path(downloadDir()),
+                                    xiaotu::updater::keep_history_from_env());
 }
 
 UpdaterWin::~UpdaterWin() {

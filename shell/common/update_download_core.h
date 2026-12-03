@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace xiaotu::shell {
 
@@ -55,5 +56,32 @@ bool should_persist_progress(std::int64_t now_epoch, std::int64_t last_persist_e
 // （download_dir + basename_from_url）完全一致，旧版本已下载的文件升级后无需
 // 重下。返回窄串由平台层自行转宽拼接路径（Windows 上避免 ACP 转换陷阱）。
 std::string basename_from_url(const std::string& url);
+
+// ---- 下载目录保留策略（目录级） ----
+// 壳侧 downloads 目录长期堆积历史安装包的回收规则（纯逻辑，平台层负责执行删除）：
+//   - 只处理「能识别的安装包」与 .part，其余文件与目录一律跳过，避免误删用户
+//     或其它进程放进去的东西；
+//   - 当前 pending（updater_download.json 记录的 dest）及其同名 .part 一律保留，
+//     不论它是否属于历史包；
+//   - 其余历史安装包按 mtime 从新到旧保留最近 keep_history 个，其余删除
+//     （被删包的 .part 一并删除）；
+//   - 孤儿 .part（去掉 .part 后的 dest 已不存在，且不被 pending 引用）回收；
+//     dest 仍在的 .part 不动（下载尚未完成但宿主仍在）。
+bool is_recognized_install_package(std::string_view name);
+
+struct DownloadDirEntry {
+  std::string name;              // 文件名（UTF-8，不含目录）
+  bool is_directory = false;
+  std::int64_t mtime_epoch = 0;  // 秒；未知填 0（排序视为最旧）
+};
+
+struct RetentionPlan {
+  std::vector<std::string> remove;  // 应删除的文件名
+  std::vector<std::string> keep;    // 明确保留的识别项（含 pending，便于日志）
+};
+
+// pending_name 为空表示无 pending；keep_history < 0 按 0 处理。
+RetentionPlan plan_download_retention(const std::vector<DownloadDirEntry>& entries,
+                                      const std::string& pending_name, int keep_history);
 
 }  // namespace xiaotu::shell
