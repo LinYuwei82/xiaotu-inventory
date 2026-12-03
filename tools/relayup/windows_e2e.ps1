@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  xiaotu + relayup v2 Windows 实跑剧本（成功链路 / 探针失败回滚链路）。
+  xiaotu + relayup v3 统一信封 Windows 实跑剧本（成功链路 / 探针失败回滚链路）。
 
 .DESCRIPTION
   在构建机上编译 old/new 两份真实 xiaotu 服务（链接 relayup 源码），生成 relayup
@@ -83,7 +83,7 @@ if (-not $SkipBuild) {
     Copy-Item -Force "$Repo\build\relayup-e2e\server\xiaotu-server.exe" `
       "$target\xiaotu-server.exe"
   }
-  # v2 更新器必须从当前 relayup 源码重编，不能复用旧 build 目录里的 v1 产物。
+  # v3 更新器必须从当前 relayup 源码（≥0.4.0）重编，不能复用旧 build 目录里的 v1/v2 产物。
   cmake --build "$Repo\build\relayup-e2e" --target relayup_app -j 8
   Assert-Ok 'build relayup_app'
   $updater = Get-ChildItem "$Repo\build\relayup-e2e" -Recurse -Filter relayup_app.exe |
@@ -110,16 +110,16 @@ if (-not (Test-Path "$Root\keys\e2e.secret")) {
 Copy-Item -Force $newExe "$Root\feed\xiaotu-server.exe"
 $hash = (Get-FileHash -Algorithm SHA256 $newExe).Hash.ToLower()
 $size = (Get-Item $newExe).Length
-$manifest = [ordered]@{
+$payload = [ordered]@{
   version = '1.0.35'; build = $BuildNew; channel = 'stable'
-  signature_url = 'manifest.json.sig'
   artifact = [ordered]@{ url = 'xiaotu-server.exe'; sha256 = $hash; size = $size; archive = $false }
 }
-[IO.File]::WriteAllText("$Root\feed\manifest.json", ($manifest | ConvertTo-Json -Depth 6),
+[IO.File]::WriteAllText("$Root\feed\manifest.payload.json", ($payload | ConvertTo-Json -Depth 6),
                         (New-Object System.Text.UTF8Encoding($false)))
-& $sign sign --key "$Root\keys\e2e.secret" --input "$Root\feed\manifest.json" `
-  --output "$Root\feed\manifest.json.sig" | Out-Null
-Assert-Ok 'relayup_sign sign'
+# v3：feed/manifest.json 是统一信封；裸 base64 公钥可信链下不得声明 key_id。
+& $sign seal --key "$Root\keys\e2e.secret" --input "$Root\feed\manifest.payload.json" `
+  --output "$Root\feed\manifest.json" | Out-Null
+Assert-Ok 'relayup_sign seal'
 
 # admin 首次设置会置 must_change_password；第二次设置才会清掉。
 $env:XIAOTU_PASSWORD = 'testpass'

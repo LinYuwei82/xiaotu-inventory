@@ -174,14 +174,12 @@ SIGNING_KEY="${SIGNING_KEY:-$DEFAULT_KEY}"
 SIGNING_PUB="${SIGNING_KEY%.pem}.pub.pem"
 [ -f "$SIGNING_PUB" ] || { echo "公钥不存在：$SIGNING_PUB" >&2; exit 1; }
 
-# ---- relayup 清单：旧清单继续给旧更新器，新清单给 1.0.33 起随包分发的 relayup ----
+# ---- relayup 清单：旧清单继续给旧更新器，新清单给随包分发的 relayup（v3 统一信封，需 ≥0.4.0） ----
 RELAYUP_ENABLE="${RELAYUP_ENABLE:-auto}"
 RELAYUP_ARTIFACT_LOCAL=""
 RELAYUP_MANIFEST_LOCAL=""
-RELAYUP_SIG_LOCAL=""
 RELAYUP_ARTIFACT_KEY=""
 RELAYUP_MANIFEST_KEY=""
-RELAYUP_SIG_KEY=""
 if [ "$RELAYUP_ENABLE" != "false" ] && [ "$NOTES_ONLY" != "true" ]; then
   RELAYUP_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-server-${VERSION}-win64.exe"
   RELAYUP_READY=0
@@ -215,18 +213,15 @@ PY_RELAYUP_EXTRACT
     [ -f "$RELAYUP_ARTIFACT_LOCAL" ] || { echo "relayup 产物不存在：$RELAYUP_ARTIFACT_LOCAL" >&2; exit 1; }
     RELAYUP_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-server-${VERSION}-win64.exe"
     RELAYUP_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/relayup/manifest.json"
-    RELAYUP_SIG_KEY="$PRODUCT_DIR/updates/$CHANNEL/relayup/manifest.json.sig"
     RELAYUP_MANIFEST_LOCAL="$DIST_DIR/relayup/manifest.json"
-    RELAYUP_SIG_LOCAL="$DIST_DIR/relayup/manifest.json.sig"
     python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
       --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
       --artifact "$RELAYUP_ARTIFACT_LOCAL" \
       --artifact-url "$CDN_DOMAIN/$RELAYUP_ARTIFACT_KEY" \
-      --signature-url "manifest.json.sig" \
       --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
       --out-dir "$DIST_DIR/relayup"
     python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
-      --manifest "$RELAYUP_MANIFEST_LOCAL" --signature "$RELAYUP_SIG_LOCAL" \
+      --manifest "$RELAYUP_MANIFEST_LOCAL" \
       --pub "$SIGNING_PUB" --artifact "$RELAYUP_ARTIFACT_LOCAL"
   fi
 fi
@@ -361,16 +356,12 @@ SHELL_ARTIFACT_LOCAL=""
 SHELL_TREE_ARTIFACT_LOCAL=""
 SHELL_MANIFEST_LOCAL=""
 SHELL_RELAYUP_MANIFEST_LOCAL=""
-SHELL_RELAYUP_SIG_LOCAL=""
 SHELL_TREE_MANIFEST_LOCAL=""
-SHELL_TREE_SIG_LOCAL=""
 SHELL_ARTIFACT_KEY=""
 SHELL_TREE_ARTIFACT_KEY=""
 SHELL_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell/manifest.json"
 SHELL_RELAYUP_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell-relayup/manifest.json"
-SHELL_RELAYUP_SIG_KEY="$SHELL_RELAYUP_MANIFEST_KEY.sig"
 SHELL_TREE_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell-relayup-tree/manifest.json"
-SHELL_TREE_SIG_KEY="$SHELL_TREE_MANIFEST_KEY.sig"
 
 if [ "$NOTES_ONLY" != "true" ]; then
   if [ "$SHELL_UPDATE_MODE" = "auto" ]; then
@@ -403,16 +394,14 @@ PY_SHELL_EXTRACT
       SHELL_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-shell-${VERSION}-win64.exe"
       # relayup 壳 feed：单文件 artifact，relaunch_exe=xiaotu-shell.exe。
       SHELL_RELAYUP_MANIFEST_LOCAL="$DIST_DIR/shell-relayup/manifest.json"
-      SHELL_RELAYUP_SIG_LOCAL="$DIST_DIR/shell-relayup/manifest.json.sig"
       python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
         --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
         --artifact "$SHELL_ARTIFACT_LOCAL" \
         --artifact-url "$CDN_DOMAIN/$SHELL_ARTIFACT_KEY" \
-        --signature-url "manifest.json.sig" \
         --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
         --out-dir "$DIST_DIR/shell-relayup"
       python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
-        --manifest "$SHELL_RELAYUP_MANIFEST_LOCAL" --signature "$SHELL_RELAYUP_SIG_LOCAL" \
+        --manifest "$SHELL_RELAYUP_MANIFEST_LOCAL" \
         --pub "$SIGNING_PUB" --artifact "$SHELL_ARTIFACT_LOCAL"
       if [ "$SHELL_UPDATE_MODE" = "full" ]; then
         # 全量发布不给安装版 shell 选项：安装版回落到 setup（Inno 全量），
@@ -429,16 +418,14 @@ PY_SHELL_EXTRACT
         python3 "$REPO_ROOT/tools/release/make_tree_zip.py" \
           --src "$ZIP_PATH" --out "$SHELL_TREE_ARTIFACT_LOCAL"
         SHELL_TREE_MANIFEST_LOCAL="$DIST_DIR/shell-relayup-tree/manifest.json"
-        SHELL_TREE_SIG_LOCAL="$SHELL_TREE_MANIFEST_LOCAL.sig"
         python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
           --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
           --artifact "$SHELL_TREE_ARTIFACT_LOCAL" --archive \
           --artifact-url "$CDN_DOMAIN/$SHELL_TREE_ARTIFACT_KEY" \
-          --signature-url "manifest.json.sig" \
           --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
           --out-dir "$DIST_DIR/shell-relayup-tree"
         python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
-          --manifest "$SHELL_TREE_MANIFEST_LOCAL" --signature "$SHELL_TREE_SIG_LOCAL" \
+          --manifest "$SHELL_TREE_MANIFEST_LOCAL" \
           --pub "$SIGNING_PUB" --artifact "$SHELL_TREE_ARTIFACT_LOCAL" --archive
         SHELL_ARTIFACTS+=("shell-tree=$SHELL_TREE_ARTIFACT_LOCAL")
       fi
@@ -671,8 +658,6 @@ if [ "$OSS_SKIP" != "true" ]; then
       echo "===== ④d 上传壳 relayup 清单 → $SHELL_RELAYUP_MANIFEST_KEY"
       oss_upload "$SHELL_RELAYUP_MANIFEST_LOCAL" "$SHELL_RELAYUP_MANIFEST_KEY" \
         "no-cache, max-age=60" "application/json"
-      oss_upload "$SHELL_RELAYUP_SIG_LOCAL" "$SHELL_RELAYUP_SIG_KEY" \
-        "no-cache, max-age=60" "text/plain; charset=utf-8"
       if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
         echo "===== ④d 上传壳整树归档 → $SHELL_TREE_ARTIFACT_KEY"
         oss_upload "$SHELL_TREE_ARTIFACT_LOCAL" "$SHELL_TREE_ARTIFACT_KEY" \
@@ -680,8 +665,6 @@ if [ "$OSS_SKIP" != "true" ]; then
         echo "===== ④d 上传壳整树 relayup 清单 → $SHELL_TREE_MANIFEST_KEY"
         oss_upload "$SHELL_TREE_MANIFEST_LOCAL" "$SHELL_TREE_MANIFEST_KEY" \
           "no-cache, max-age=60" "application/json"
-        oss_upload "$SHELL_TREE_SIG_LOCAL" "$SHELL_TREE_SIG_KEY" \
-          "no-cache, max-age=60" "text/plain; charset=utf-8"
       fi
     fi
     echo "===== ④d 上传壳清单 → $SHELL_MANIFEST_KEY"
@@ -694,8 +677,6 @@ if [ "$OSS_SKIP" != "true" ]; then
       "public, max-age=31536000, immutable" "application/octet-stream"
     oss_upload "$RELAYUP_MANIFEST_LOCAL" "$RELAYUP_MANIFEST_KEY" \
       "no-cache, max-age=60" "application/json"
-    oss_upload "$RELAYUP_SIG_LOCAL" "$RELAYUP_SIG_KEY" \
-      "no-cache, max-age=60" "text/plain; charset=utf-8"
   fi
   echo ""
   echo "===== ④b 线上门禁"
@@ -778,7 +759,7 @@ echo "→ 立即验证："
 if [ "$OSS_SKIP" = "true" ]; then
   echo "  python3 tools/release/manifest_v2.py verify --manifest $MANIFEST_LOCAL --pub $SIGNING_PUB --artifact setup=$SETUP_PATH"
   if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
-    echo "  python3 tools/release/relayup_manifest.py verify --manifest $RELAYUP_MANIFEST_LOCAL --signature $RELAYUP_SIG_LOCAL --pub $SIGNING_PUB --artifact $RELAYUP_ARTIFACT_LOCAL"
+    echo "  python3 tools/release/relayup_manifest.py verify --manifest $RELAYUP_MANIFEST_LOCAL --pub $SIGNING_PUB --artifact $RELAYUP_ARTIFACT_LOCAL"
   fi
 else
   echo "  curl -s $MANIFEST_PUBLIC | python3 -m json.tool | head -15"

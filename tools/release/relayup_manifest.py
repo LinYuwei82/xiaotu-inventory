@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""生成 relayup v2 清单（原始字节 Ed25519 detached 签名）。
+"""生成 relayup v3 统一信封（manifest.json 即签名信封，无 detached .sig）。
 
-与 manifest_v2.py 的区别：旧清单签名的是“去 signature 后规范化 JSON”的字节；
-relayup 验签的是 manifest.json 的**原始字节**，签名放在 manifest.json.sig。
+v3 起 feed 里的 manifest.json 是信封本体：
+  {"relayup":1,"payload_b64":"<清单原始字节的规范 base64>",
+   "signature_b64":"<Ed25519 签名的规范 base64>","key_id":"可选"}
+签名覆盖 payload 原始字节；信封内 base64 必须规范（decode→re-encode 一致）。
+清单 payload 根上不得出现 signature / signature_url / key_id。
+需要按密钥绑定时显式传 --key-id；缺省不声明 = 验签接受任一可信公钥。
 
 用法：
   relayup_manifest.py generate --version 1.0.33 --build 29 --channel stable \
@@ -13,7 +17,6 @@ relayup 验签的是 manifest.json 的**原始字节**，签名放在 manifest.j
       --out-dir dist/relayup
 
   relayup_manifest.py verify --manifest dist/relayup/manifest.json \
-      --signature dist/relayup/manifest.json.sig \
       --pub ~/.config/xiaotu-updates/update_signing_2026.pub.pem \
       --artifact dist/xiaotu-server-1.0.33-win64.exe
 """
@@ -30,6 +33,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manifest_v2  # noqa: E402
+
+ENVELOPE_VERSION = 1
 
 
 def die(message: str) -> None:
@@ -55,12 +60,35 @@ def archive_expanded_size(path: Path) -> int:
         die(f"--archive 只支持 zip 归档：{path}")
 
 
-def write_manifest(path: Path, body: dict) -> bytes:
-    # 固定格式，保证签名字节与线上文件完全一致；不要再用其他 json.dumps 设置重写。
-    data = (json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return data
+def dump_json_newline(body: dict) -> bytes:
+    # 固定格式，保证签名字节与落盘文件完全一致；不要再用其他 json.dumps 设置重写。
+    return (json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def canonical_b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def decode_canonical_b64(text: str, what: str) -> bytes:
+    stripped = "".join(text.split())
+    try:
+        raw = base64.b64decode(stripped, validate=True)
+    except Exception:
+        die(f"{what} 不是合法 base64")
+    if canonical_b64(raw) != stripped:
+        die(f"{what} 不是规范 base64（decode→re-encode 不一致）")
+    return raw
+
+
+def build_envelope(payload: bytes, signature: bytes, key_id: str) -> bytes:
+    body = {
+        "relayup": ENVELOPE_VERSION,
+        "payload_b64": canonical_b64(payload),
+        "signature_b64": canonical_b64(signature),
+    }
+    if key_id:
+        body["key_id"] = key_id
+    return dump_json_newline(body)
 
 
 def cmd_generate(args: argparse.Namespace) -> int:
@@ -70,11 +98,10 @@ def cmd_generate(args: argparse.Namespace) -> int:
     if not args.artifact_url.startswith("https://"):
         die(f"--artifact-url 必须是 https 绝对地址：{args.artifact_url}")
 
-    body = {
+    payload = {
         "version": args.version,
         "build": int(args.build),
         "channel": args.channel,
-        "signature_url": args.signature_url,
         "artifact": {
             "url": args.artifact_url,
             "sha256": sha256_file(artifact),
@@ -83,35 +110,51 @@ def cmd_generate(args: argparse.Namespace) -> int:
         },
     }
     if args.archive:
-        body["artifact"]["expanded_size"] = archive_expanded_size(artifact)
-    out_dir = Path(args.out_dir)
-    manifest_path = out_dir / "manifest.json"
-    signature_path = out_dir / "manifest.json.sig"
-    data = write_manifest(manifest_path, body)
+        payload["artifact"]["expanded_size"] = archive_expanded_size(artifact)
+    payload_bytes = dump_json_newline(payload)
 
     seed = manifest_v2.load_private_seed(Path(args.key))
-    signature = manifest_v2.ed25519_sign(seed, data)
-    signature_path.write_text(base64.b64encode(signature).decode("ascii") + "\n",
-                              encoding="ascii")
+    signature = manifest_v2.ed25519_sign(seed, payload_bytes)
+    envelope = build_envelope(payload_bytes, signature, args.key_id)
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = out_dir / "manifest.json"
+    payload_path = out_dir / "manifest.payload.json"
+    manifest_path.write_bytes(envelope)
+    payload_path.write_bytes(payload_bytes)
 
     if args.pub:
         pub = manifest_v2.load_public_bytes(Path(args.pub))
-        if not manifest_v2.ed25519_verify(pub, data, signature):
+        if not manifest_v2.ed25519_verify(pub, payload_bytes, signature):
             die("本地验签失败")
-    print(f"[relayup-manifest] manifest={manifest_path}")
-    print(f"[relayup-manifest] signature={signature_path}")
-    print(f"[relayup-manifest] artifact sha256={body['artifact']['sha256']} "
-          f"size={body['artifact']['size']}")
+    print(f"[relayup-manifest] envelope={manifest_path}")
+    print(f"[relayup-manifest] payload={payload_path}")
+    print(f"[relayup-manifest] artifact sha256={payload['artifact']['sha256']} "
+          f"size={payload['artifact']['size']}")
     return 0
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    manifest = Path(args.manifest).read_bytes()
-    signature = base64.b64decode(Path(args.signature).read_text(encoding="ascii").strip())
+    envelope = json.loads(Path(args.manifest).read_bytes())
+    if not isinstance(envelope, dict) or "relayup" not in envelope:
+        die("不是 v3 统一信封（缺少 relayup 字段，feed 应发布 seal 信封而非裸清单）")
+    if envelope["relayup"] != ENVELOPE_VERSION:
+        die(f"信封版本不匹配：{envelope['relayup']}")
+    if "signature" in envelope or "signature_url" in envelope:
+        die("信封根上不得出现 signature/signature_url（v2 拼写已废弃）")
+    payload = decode_canonical_b64(envelope.get("payload_b64", ""), "payload_b64")
+    signature = decode_canonical_b64(envelope.get("signature_b64", ""), "signature_b64")
+    if len(signature) != 64:
+        die(f"签名长度应为 64 字节，实际 {len(signature)}")
+
     pub = manifest_v2.load_public_bytes(Path(args.pub))
-    if not manifest_v2.ed25519_verify(pub, manifest, signature):
+    if not manifest_v2.ed25519_verify(pub, payload, signature):
         die("清单签名验证失败")
-    body = json.loads(manifest)
+    body = json.loads(payload)
+    for legacy in ("signature", "signature_url", "key_id"):
+        if legacy in body:
+            die(f"payload 根上不得出现 {legacy}")
     artifact_meta = body.get("artifact") or {}
     if args.artifact:
         expected = artifact_meta.get("sha256")
@@ -125,7 +168,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
             actual_expanded = archive_expanded_size(Path(args.artifact))
             if expanded != actual_expanded:
                 die(f"expanded_size 不一致：manifest={expanded} actual={actual_expanded}")
-    print("[relayup-manifest] signature ok")
+    declared = envelope.get("key_id")
+    print(f"[relayup-manifest] envelope ok（key_id={declared or '未声明'}）")
     return 0
 
 
@@ -142,15 +186,15 @@ def main() -> int:
     gen.add_argument("--artifact-url", required=True)
     gen.add_argument("--archive", action="store_true",
                      help="整树归档（zip），生成 archive=true 与 expanded_size")
-    gen.add_argument("--signature-url", default="manifest.json.sig")
+    gen.add_argument("--key-id", default="",
+                     help="仅在需要按密钥绑定时声明进信封；缺省不声明")
     gen.add_argument("--key", required=True)
     gen.add_argument("--pub", default="")
     gen.add_argument("--out-dir", required=True)
     gen.set_defaults(func=cmd_generate)
 
     ver = sub.add_parser("verify")
-    ver.add_argument("--manifest", required=True)
-    ver.add_argument("--signature", required=True)
+    ver.add_argument("--manifest", required=True, help="v3 信封 manifest.json")
     ver.add_argument("--pub", required=True)
     ver.add_argument("--artifact", default="")
     ver.add_argument("--archive", action="store_true",

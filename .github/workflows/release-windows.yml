@@ -385,7 +385,7 @@ jobs:
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
 
-          # 壳更新：独立 v2 壳清单 + relayup 源。
+          # 壳更新：独立 v2 壳清单 + relayup 源（feed 为 v3 统一信封，无 detached .sig）。
           #   全量发布给安装版 setup（Inno 全量，壳与 server 一起换）、给绿色版
           #   shell-tree（relayup archive 整树替换）。清单里**不写 shell**：安装版若
           #   选到 artifacts.shell，file 模式只替换 xiaotu-shell.exe，server 会永远
@@ -492,9 +492,7 @@ jobs:
           $env:UPLOAD_SHELL_TREE = "dist/xiaotu-shell-$v-win64-tree.zip"
           $env:UPLOAD_SHELL_MANIFEST = 'dist/shell/manifest.json'
           $env:UPLOAD_SHELL_RELAYUP_MANIFEST = 'dist/shell-relayup/manifest.json'
-          $env:UPLOAD_SHELL_RELAYUP_SIG = 'dist/shell-relayup/manifest.json.sig'
           $env:UPLOAD_SHELL_TREE_RELAYUP_MANIFEST = 'dist/shell-relayup-tree/manifest.json'
-          $env:UPLOAD_SHELL_TREE_RELAYUP_SIG = 'dist/shell-relayup-tree/manifest.json.sig'
           $notesFile = "docs/release-notes-$v.html"
           if (Test-Path -LiteralPath $notesFile) {
             $env:UPLOAD_NOTES_PATH = $notesFile
@@ -519,12 +517,8 @@ jobs:
                "application/zip", "public, max-age=31536000, immutable"),
               ("UPLOAD_SHELL_RELAYUP_MANIFEST", "xiaotu/updates/{ch}/shell-relayup/manifest.json",
                "application/json", "no-cache, max-age=60"),
-              ("UPLOAD_SHELL_RELAYUP_SIG", "xiaotu/updates/{ch}/shell-relayup/manifest.json.sig",
-               "text/plain; charset=utf-8", "no-cache, max-age=60"),
               ("UPLOAD_SHELL_TREE_RELAYUP_MANIFEST", "xiaotu/updates/{ch}/shell-relayup-tree/manifest.json",
                "application/json", "no-cache, max-age=60"),
-              ("UPLOAD_SHELL_TREE_RELAYUP_SIG", "xiaotu/updates/{ch}/shell-relayup-tree/manifest.json.sig",
-               "text/plain; charset=utf-8", "no-cache, max-age=60"),
               ("UPLOAD_SHELL_MANIFEST", "xiaotu/updates/{ch}/shell/manifest.json",
                "application/json", "no-cache, max-age=60"),
           ]
@@ -600,8 +594,6 @@ jobs:
             dist/manifest.json
             dist/shell/manifest.json
             dist/shell-relayup/manifest.json
-            dist/shell-relayup/manifest.json.sig
             dist/shell-relayup-tree/manifest.json
-            dist/shell-relayup-tree/manifest.json.sig
           if-no-files-found: warn
           retention-days: 14

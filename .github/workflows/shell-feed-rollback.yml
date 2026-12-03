@@ -133,9 +133,7 @@ jobs:
           $env:CHANNEL = '${{ inputs.channel }}'
           $env:UPLOAD_SHELL_MANIFEST = 'dist/shell/manifest.json'
           $env:UPLOAD_SHELL_RELAYUP_MANIFEST = 'dist/shell-relayup/manifest.json'
-          $env:UPLOAD_SHELL_RELAYUP_SIG = 'dist/shell-relayup/manifest.json.sig'
           $env:UPLOAD_SHELL_TREE_RELAYUP_MANIFEST = 'dist/shell-relayup-tree/manifest.json'
-          $env:UPLOAD_SHELL_TREE_RELAYUP_SIG = 'dist/shell-relayup-tree/manifest.json.sig'
           $py = @'
           import os, oss2
           ak, sk = os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"]
@@ -147,12 +145,8 @@ jobs:
                "application/json", "no-cache, max-age=60"),
               ("UPLOAD_SHELL_RELAYUP_MANIFEST", f"xiaotu/updates/{ch}/shell-relayup/manifest.json",
                "application/json", "no-cache, max-age=60"),
-              ("UPLOAD_SHELL_RELAYUP_SIG", f"xiaotu/updates/{ch}/shell-relayup/manifest.json.sig",
-               "text/plain; charset=utf-8", "no-cache, max-age=60"),
               ("UPLOAD_SHELL_TREE_RELAYUP_MANIFEST", f"xiaotu/updates/{ch}/shell-relayup-tree/manifest.json",
                "application/json", "no-cache, max-age=60"),
-              ("UPLOAD_SHELL_TREE_RELAYUP_SIG", f"xiaotu/updates/{ch}/shell-relayup-tree/manifest.json.sig",
-               "text/plain; charset=utf-8", "no-cache, max-age=60"),
           ]
           for env_key, key, ct, cc in jobs:
               with open(os.environ[env_key], "rb") as f:
@@ -187,19 +181,22 @@ jobs:
           import base64, json, os, sys, urllib.request
           sys.path.insert(0, "tools/release")
           import manifest_v2
+          import relayup_manifest
           from pathlib import Path
           seed = manifest_v2.load_private_seed(Path(sys.argv[1]))
           pub = manifest_v2.ed25519_pubkey(seed)
           for name in ("shell-relayup", "shell-relayup-tree"):
               base = f"https://dl.xiaotu.online/xiaotu/updates/{sys.argv[2]}/{name}/manifest.json"
               req = urllib.request.Request(base, headers={"Cache-Control": "no-cache"})
-              data = urllib.request.urlopen(req, timeout=30).read()
-              sig_req = urllib.request.Request(base + ".sig", headers={"Cache-Control": "no-cache"})
-              sig = base64.b64decode(urllib.request.urlopen(sig_req, timeout=30).read().strip())
-              if not manifest_v2.ed25519_verify(pub, data, sig):
+              envelope = json.loads(urllib.request.urlopen(req, timeout=30).read())
+              if envelope.get("relayup") != 1:
+                  raise SystemExit(f"{name} 线上清单不是 v3 统一信封")
+              payload = relayup_manifest.decode_canonical_b64(envelope["payload_b64"], "payload_b64")
+              sig = relayup_manifest.decode_canonical_b64(envelope["signature_b64"], "signature_b64")
+              if not manifest_v2.ed25519_verify(pub, payload, sig):
                   raise SystemExit(f"{name} 线上验签失败")
-              body = json.loads(data)
-              print(f"  OK {name} 验签通过 version={body.get('version')} build={body.get('build')}")
+              body = json.loads(payload)
+              print(f"  OK {name} 信封验签通过 version={body.get('version')} build={body.get('build')}")
           '@
           $py | Out-File "$env:RUNNER_TEMP\rollback_verify.py" -Encoding utf8
           python "$env:RUNNER_TEMP\rollback_verify.py" $keyPath $ch
