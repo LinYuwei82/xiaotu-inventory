@@ -31,7 +31,8 @@
 # 参数：
 #   --manifest PATH     已签名 v2 清单（默认 dist/manifest.json）
 #   --platform NAME     all / macos / windows（默认 all）
-#   --steps LIST        逗号分隔、递增且以 100 结尾（默认 1,10,50,100）
+#   --steps LIST        逗号分隔、递增且以 100 结尾（默认 1,10,50,100）；
+#                       单独给 0 表示停量（关闭随机灰度，仅白名单放行）
 #   --interval DUR      每档停留时长，支持 s/m/h/d（默认 24h）
 #   --product NAME      仅支持 xiaotu（默认 xiaotu；DevCard / Mote 已迁出本仓库）
 #   --channel NAME      stable / beta（默认 stable，且必须与清单一致）
@@ -186,16 +187,25 @@ INTERVAL_SECONDS="$(parse_duration "$INTERVAL" || true)"
 
 IFS=',' read -r -a STEP_LIST <<< "$STEPS"
 [ "${#STEP_LIST[@]}" -gt 0 ] || { echo "--steps 不能为空" >&2; exit 1; }
-PREV=0
+# 单独的 0 是停量档：关闭随机灰度、只放行白名单；不需要以 100 收尾。
+STOP_ONLY="false"
+if [ "${#STEP_LIST[@]}" -eq 1 ] && [ "${STEP_LIST[0]}" = "0" ]; then
+  STOP_ONLY="true"
+fi
+PREV=-1
 for step in "${STEP_LIST[@]}"; do
   [[ "$step" =~ ^[0-9]+$ ]] || { echo "非数字档位：$step" >&2; exit 1; }
-  [ "$step" -ge 1 ] && [ "$step" -le 100 ] || {
-    echo "档位必须在 1–100：$step" >&2; exit 1; }
+  [ "$step" -ge 0 ] && [ "$step" -le 100 ] || {
+    echo "档位必须在 0–100：$step" >&2; exit 1; }
   [ "$step" -gt "$PREV" ] || { echo "档位必须严格递增：$STEPS" >&2; exit 1; }
   PREV="$step"
 done
-[ "${STEP_LIST[${#STEP_LIST[@]}-1]}" = "100" ] || {
-  echo "最后一档必须是 100：$STEPS" >&2; exit 1; }
+if [ "$STOP_ONLY" != "true" ]; then
+  [ "${STEP_LIST[0]}" -ge 1 ] || {
+    echo "0（停量档）只能单独使用，不能与其它档位混排：$STEPS" >&2; exit 1; }
+  [ "${STEP_LIST[${#STEP_LIST[@]}-1]}" = "100" ] || {
+    echo "最后一档必须是 100：$STEPS" >&2; exit 1; }
+fi
 
 MANIFEST_KEY="$PRODUCT/updates/$CHANNEL/manifest.json"
 MANIFEST_PUBLIC="$CDN_DOMAIN/$MANIFEST_KEY"
@@ -338,9 +348,17 @@ for step in "${STEP_LIST[@]}"; do
   OUT="$ARCHIVE_DIR/manifest-${step}.json"
   echo ""
   echo "===== [$INDEX/$TOTAL] rollout=${step}%（${PLATFORM}）"
-  "$VENV_PY" "$REPO_ROOT/tools/release/manifest_v2.py" resign \
-    --manifest "$MANIFEST" --key "$SIGNING_KEY" --rollout "$step" \
-    --platform "$PLATFORM" --out "$OUT"
+  if [ "$step" = "0" ]; then
+    # 停量档：manifest_v2.py resign 只接受 1–100，0 由本地工具重签；
+    # 工具只改 rollout_percent，白名单字段原样保留。
+    python3 "$REPO_ROOT/tools/package/manifest_whitelist.py" \
+      --manifest "$MANIFEST" --key "$SIGNING_KEY" --rollout 0 \
+      --platform "$PLATFORM" --out "$OUT"
+  else
+    "$VENV_PY" "$REPO_ROOT/tools/release/manifest_v2.py" resign \
+      --manifest "$MANIFEST" --key "$SIGNING_KEY" --rollout "$step" \
+      --platform "$PLATFORM" --out "$OUT"
+  fi
   "$VENV_PY" "$REPO_ROOT/tools/release/manifest_v2.py" verify \
     --manifest "$OUT" --pub "$SIGNING_PUB" >/dev/null
   echo "  ✓ 已重签并验签：$OUT"

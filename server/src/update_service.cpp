@@ -375,8 +375,9 @@ UpdateCheckResult check_for_update(const UpdateSettings& settings, const UpdateQ
     result.error_message = "当前通道没有可用清单";
     return result;
   }
+  // 本地配置只能收紧、不能放大清单比例；0 与清单 0 一样表示停量（仅白名单放行）。
   result.manifest.rollout_percent =
-      std::min(result.manifest.rollout_percent, std::clamp(settings.rollout_percent, 1, 100));
+      std::min(result.manifest.rollout_percent, std::clamp(settings.rollout_percent, 0, 100));
 
   result.manifest_ok = true;
   result.decision = evaluate_manifest(result.manifest, query, now_epoch);
@@ -392,8 +393,27 @@ UpdateCheckResult check_for_update(const UpdateSettings& settings, const UpdateQ
       result.decision.update_available = true;
       result.decision.mandatory = true;
       result.decision.reason = "MIN_SUPPORTED";
+      result.decision.rollout_reason = "MANDATORY";
       result.decision.code = "UPDATE_REQUIRED";
     }
+  }
+
+  // 灰度可观测：命中时记录 install_id / 桶号 / 比例 / 原因，事后能核对某台设备
+  // 为什么升级（WHITELIST=白名单，RANDOM=随机分桶，MANDATORY=强制更新）。
+  // 100% 且非白名单命中属于常态，不记；未命中记 Debug，避免每次检查都刷屏。
+  const std::string install_id = query.install_id.empty() ? "-" : query.install_id;
+  if (result.decision.update_available &&
+      (result.manifest.rollout_percent < 100 || result.decision.rollout_reason == "WHITELIST")) {
+    log_info("更新命中：install_id=" + install_id + " version=" + result.manifest.version +
+             " build=" + std::to_string(result.manifest.build) +
+             " bucket=" + std::to_string(result.decision.rollout_bucket) +
+             " percent=" + std::to_string(result.decision.rollout_percent) +
+             " reason=" + result.decision.rollout_reason);
+  } else if (result.decision.code == "NOT_IN_ROLLOUT") {
+    log_debug("更新未命中灰度：install_id=" + install_id + " version=" +
+              result.manifest.version + " build=" + std::to_string(result.manifest.build) +
+              " bucket=" + std::to_string(result.decision.rollout_bucket) +
+              " percent=" + std::to_string(result.decision.rollout_percent));
   }
   return result;
 }

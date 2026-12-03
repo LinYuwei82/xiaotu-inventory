@@ -307,6 +307,18 @@ if [ -f "$SETUP_PATH" ]; then
 fi
 PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# 灰度白名单：写入已签名 v2 清单的 platforms.windows.rollout_whitelist。
+# 文件不存在表示不带白名单；改名单后必须重签并重新上传清单。
+ROLLOUT_WHITELIST_FILE="${ROLLOUT_WHITELIST_FILE:-$REPO_ROOT/deploy/rollout_whitelist.txt}"
+apply_rollout_whitelist() {
+  local target="$1"
+  [ -s "$ROLLOUT_WHITELIST_FILE" ] || return 0
+  echo "写入灰度白名单：$target ← $ROLLOUT_WHITELIST_FILE"
+  python3 "$REPO_ROOT/tools/package/manifest_whitelist.py" \
+    --manifest "$target" --key "$SIGNING_KEY" \
+    --file "$ROLLOUT_WHITELIST_FILE" --platform windows --out "$target"
+}
+
 SETUP_KEY="$PRODUCT_DIR/$V2_SETUP_NAME"
 SETUP_PUBLIC_URL="$CDN_DOMAIN/$SETUP_KEY"
 [ -n "$ZIP_SHA256" ] && ZIP_KEY="$PRODUCT_DIR/$V2_ZIP_NAME" && ZIP_PUBLIC_URL="$CDN_DOMAIN/$ZIP_KEY"
@@ -441,6 +453,7 @@ PY_SHELL_EXTRACT
         --out "$SHELL_MANIFEST_LOCAL" --rollout "${ROLLOUT_PERCENT:-100}")
       [ -n "$RELEASE_NOTES_URL" ] && SHELL_MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
       python3 "$REPO_ROOT/tools/release/manifest_v2.py" "${SHELL_MANIFEST_ARGS[@]}"
+      apply_rollout_whitelist "$SHELL_MANIFEST_LOCAL"
       for _artifact in "${SHELL_ARTIFACTS[@]}"; do
         python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
           --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" --artifact "$_artifact"
@@ -456,6 +469,7 @@ PY_SHELL_EXTRACT
         --rollout "${ROLLOUT_PERCENT:-100}")
       [ -n "$RELEASE_NOTES_URL" ] && SHELL_MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
       python3 "$REPO_ROOT/tools/release/manifest_v2.py" "${SHELL_MANIFEST_ARGS[@]}"
+      apply_rollout_whitelist "$SHELL_MANIFEST_LOCAL"
       python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
         --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" \
         --artifact "setup=$SETUP_PATH"
@@ -603,6 +617,7 @@ fi
 echo ""
 echo "===== ① 生成 manifest.json（v2）"
 python3 "$MANIFEST_V2_PY" "${MANIFEST_ARGS[@]}"
+apply_rollout_whitelist "$MANIFEST_LOCAL"
 
 # ---- ② 本地验签 ----
 echo ""

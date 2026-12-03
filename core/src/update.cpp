@@ -90,6 +90,61 @@ bool read_bool(const nlohmann::json& body, const char* key, bool& out, ManifestE
   return true;
 }
 
+// 可选字符串数组（灰度白名单）。缺失或 null 视为空；元素必须是非空字符串。
+bool read_string_array(const nlohmann::json& body, const char* key, std::vector<std::string>& out,
+                       ManifestError& error) {
+  const auto it = body.find(key);
+  if (it == body.end() || it->is_null()) {
+    return true;
+  }
+  if (!it->is_array()) {
+    set_error(error, "MANIFEST_ROLLOUT_WHITELIST_INVALID",
+              std::string("字段类型错误：") + key + " 必须是字符串数组");
+    return false;
+  }
+  std::vector<std::string> parsed;
+  parsed.reserve(it->size());
+  for (const auto& item : *it) {
+    if (!item.is_string()) {
+      set_error(error, "MANIFEST_ROLLOUT_WHITELIST_INVALID",
+                std::string(key) + " 只能包含字符串");
+      return false;
+    }
+    std::string id = item.get<std::string>();
+    if (id.empty()) {
+      set_error(error, "MANIFEST_ROLLOUT_WHITELIST_INVALID",
+                std::string(key) + " 不能包含空 install_id");
+      return false;
+    }
+    parsed.push_back(std::move(id));
+  }
+  out = std::move(parsed);
+  return true;
+}
+
+// install_id 比较：UUID 在 macOS 侧为大写、Windows 侧为小写，按大小写不敏感比较，
+// 避免运维复制 ID 时因大小写不一致导致白名单失效。分桶仍用原始字符串，规则不变。
+bool same_install_id(std::string_view a, std::string_view b) {
+  if (a.empty() || b.empty() || a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool install_id_whitelisted(const std::vector<std::string>& whitelist, std::string_view install_id) {
+  if (install_id.empty()) {
+    return false;
+  }
+  return std::any_of(whitelist.begin(), whitelist.end(),
+                     [install_id](const std::string& id) { return same_install_id(id, install_id); });
+}
+
 constexpr std::uint32_t kSha256Init[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
                                           0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
 
@@ -325,8 +380,9 @@ bool validate_manifest_fields(UpdateManifest& parsed, bool v2, ManifestError& er
       return false;
     }
   }
-  if (parsed.rollout_percent < 1 || parsed.rollout_percent > 100) {
-    set_error(error, "MANIFEST_ROLLOUT_INVALID", "rollout_percent 必须在 1–100");
+  // 0 是停量档：关闭随机灰度，只放行白名单；1–100 为正常比例。
+  if (parsed.rollout_percent < 0 || parsed.rollout_percent > 100) {
+    set_error(error, "MANIFEST_ROLLOUT_INVALID", "rollout_percent 必须在 0–100");
     return false;
   }
   if (parsed.mandatory) {
@@ -369,6 +425,7 @@ bool parse_manifest_v2_section(const nlohmann::json& section, const std::string&
       !read_string(section, "min_os", parsed.min_os, false, error) ||
       !read_string(section, "notes_url", parsed.release_notes_url, false, error) ||
       !read_int(section, "rollout_percent", rollout, false, error) ||
+      !read_string_array(section, "rollout_whitelist", parsed.rollout_whitelist, error) ||
       !read_bool(section, "mandatory", parsed.mandatory, error) ||
       !read_string(section, "mandatory_reason", parsed.mandatory_reason, false, error) ||
       !read_string(section, "mandatory_deadline", parsed.mandatory_deadline, false, error)) {
@@ -530,6 +587,10 @@ bool parse_manifest(const nlohmann::json& body, std::string_view platform, Updat
   read_string(body, "mandatory_reason", parsed.mandatory_reason, false, error);
   read_string(body, "mandatory_deadline", parsed.mandatory_deadline, false, error);
   read_string(body, "signature", parsed.signature, true, error);
+  if (error.code.empty() &&
+      !read_string_array(body, "rollout_whitelist", parsed.rollout_whitelist, error)) {
+    return false;
+  }
   if (!error.code.empty()) {
     return false;
   }
@@ -686,6 +747,8 @@ ResumeDecision decide_resume(bool paused) {
 UpdateDecision evaluate_manifest(const UpdateManifest& manifest, const UpdateQuery& query,
                                  std::int64_t now_epoch) {
   UpdateDecision decision;
+  // 比例始终回填，便于 API/日志在 NOT_IN_ROLLOUT / NO_UPDATE 时也能看到当前档位。
+  decision.rollout_percent = manifest.rollout_percent;
   if (manifest.platform != query.platform) {
     decision.code = "PLATFORM_MISMATCH";
     return decision;
@@ -749,19 +812,37 @@ UpdateDecision evaluate_manifest(const UpdateManifest& manifest, const UpdateQue
     }
   }
   const int bucket = rollout_bucket(query.install_id, manifest.build);
-  if (!manifest.mandatory && !rollout_allows(manifest.rollout_percent, bucket)) {
-    decision.code = "NOT_IN_ROLLOUT";
-    return decision;
+  decision.rollout_bucket = bucket;
+  decision.rollout_percent = manifest.rollout_percent;
+  const bool whitelisted = install_id_whitelisted(manifest.rollout_whitelist, query.install_id);
+
+  // 白名单优先：命中即放行，不再看分桶。白名单为空或 install_id 缺失时不影响原规则。
+  if (!whitelisted) {
+    // rollout_percent = 0 是停量档：除白名单外一律不下发（含 mandatory），
+    // 用于出问题后立即止血；1–100 仍保持「强制更新绕过灰度」的历史语义。
+    if (manifest.rollout_percent <= 0) {
+      decision.code = "NOT_IN_ROLLOUT";
+      decision.rollout_reason = "NONE";
+      return decision;
+    }
+    // 白名单之外的设备仍走原有分桶规则，算法与阈值完全不变。
+    if (!manifest.mandatory && !rollout_allows(manifest.rollout_percent, bucket)) {
+      decision.code = "NOT_IN_ROLLOUT";
+      decision.rollout_reason = "NONE";
+      return decision;
+    }
   }
   if (!manifest.mandatory && !query.skipped_version.empty() &&
       query.skipped_version == manifest.version && now_epoch < query.skip_until_epoch) {
     decision.code = "SKIPPED";
+    decision.rollout_reason = whitelisted ? "WHITELIST" : (manifest.mandatory ? "MANDATORY" : "RANDOM");
     return decision;
   }
 
   decision.update_available = true;
   decision.mandatory = manifest.mandatory;
   decision.reason = manifest.mandatory_reason;
+  decision.rollout_reason = whitelisted ? "WHITELIST" : (manifest.mandatory ? "MANDATORY" : "RANDOM");
   decision.code = manifest.mandatory ? "UPDATE_REQUIRED" : "UPDATE_AVAILABLE";
   return decision;
 }

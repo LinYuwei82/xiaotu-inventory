@@ -173,7 +173,9 @@ XIAOTU_UPDATE_TOOL=/opt/xiaotu/tools/package/update_manifest.py \
 
 ### 5. 灰度放行与回滚
 
-清单是签名的，**不能直接改 `platforms.<platform>.rollout_percent`**（会导致签名失效）。使用 `manifest_v2.py resign` 只改放量比例并重新签名，其余字段原样保留。
+清单是签名的，**不能直接改 `platforms.<platform>.rollout_percent` / `rollout_whitelist`**（会导致签名失效）。使用 `manifest_v2.py resign` 改比例，或用 `tools/package/manifest_whitelist.py` 改白名单，都会重新签名并保留其余字段。
+
+灰度 = 白名单优先 + 名单外按 `rollout_percent` 分桶。白名单文件默认 `deploy/rollout_whitelist.txt`（一行一个 `install_id`），发布脚本会写进清单；`rollout_percent=0` 是停量档，除白名单外一律不升级。
 
 自动逐档放量（默认 1% → 10% → 50% → 100%，每档 24 小时）：
 
@@ -213,10 +215,22 @@ python3 tools/release/manifest_v2.py resign \
 ```
 
 - `--out` 缺省时原地覆盖输入清单；建议先归档原始清单。
-- 只接受 1–100 的 `--rollout`；版本、构建号、URL、sha256、强制字段等不可在重签时改写。
+- `--rollout` 接受 1–100（0 由 `manifest_whitelist.py` 或 `rollout_oss.sh --steps 0` 写入停量档）；版本、构建号、URL、sha256、强制字段等不可在重签时改写。
 - 重签会重新计算 Ed25519 签名，`updated_at` 沿用原值（不参与刷新），同一输入连续重签输出一致。
 
-放量观察：每档至少 24 小时，确认 `/api/update/check` 返回符合预期，且无启动失败/回退日志后再进入下一档。服务端读取 `min(清单 rollout, 配置 rollout_percent)`；单机版壳按安装 UUID + 目标 build 稳定分桶，强制更新不受比例限制。
+白名单 / 停量：
+
+```bash
+# 写入白名单（可同时改比例；--platform all/macos/windows）
+python3 tools/package/manifest_whitelist.py \
+  --manifest dist/manifest.json --key ~/keys/update_signing.pem \
+  --file deploy/rollout_whitelist.txt --platform all --rollout 10
+
+# 出问题立即停量：白名单外全部不升级
+tools/package/rollout_oss.sh --manifest dist/manifest.json --steps 0 --platform all --yes
+```
+
+放量观察：每档至少 24 小时，确认 `/api/update/check` 返回符合预期，且无启动失败/回退日志后再进入下一档。服务端读取 `min(清单 rollout, 配置 rollout_percent)`；单机版壳按安装 UUID + 目标 build 稳定分桶，白名单命中不受比例限制，`rollout_percent=0` 时名单外一律不升级。命中原因见日志 `reason=WHITELIST|RANDOM|MANDATORY` 与 `/api/update/check` 的 `rollout_reason`。
 
 回滚：
 

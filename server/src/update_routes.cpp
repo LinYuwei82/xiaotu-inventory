@@ -100,6 +100,14 @@ void HttpServer::register_update_routes() {
     body["check_after_seconds"] = 86400;
     body["server_version"] = info_.version;
     body["api_version"] = current_api_version();
+    // 灰度命中可观测：客户端与日志可用同一组字段核对「为什么升级」。
+    body["rollout_reason"] = result.decision.rollout_reason.empty()
+                                 ? nlohmann::json(nullptr)
+                                 : nlohmann::json(result.decision.rollout_reason);
+    body["rollout_bucket"] = result.decision.rollout_bucket >= 0
+                                 ? nlohmann::json(result.decision.rollout_bucket)
+                                 : nlohmann::json(nullptr);
+    body["rollout_percent"] = result.decision.rollout_percent;
     if (result.decision.intermediate_required) {
       body["intermediate"] = {{"version", result.decision.intermediate.version},
                               {"build", result.decision.intermediate.build},
@@ -161,6 +169,15 @@ void HttpServer::register_update_routes() {
                  body["min_supported_version"] = info_.update_min_supported_version.empty()
                                                      ? nlohmann::json(nullptr)
                                                      : nlohmann::json(info_.update_min_supported_version);
+                 body["rollout_reason"] = result.manifest_ok && !result.decision.rollout_reason.empty()
+                                               ? nlohmann::json(result.decision.rollout_reason)
+                                               : nlohmann::json(nullptr);
+                 body["rollout_bucket"] = result.manifest_ok && result.decision.rollout_bucket >= 0
+                                               ? nlohmann::json(result.decision.rollout_bucket)
+                                               : nlohmann::json(nullptr);
+                 body["rollout_percent"] = result.manifest_ok
+                                               ? result.decision.rollout_percent
+                                               : 0;
                  if (result.manifest_ok) {
                    body["up_to_date"] = result.decision.code == "NO_UPDATE";
                    body["code"] = result.decision.code;

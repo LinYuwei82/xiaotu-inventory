@@ -36,5 +36,5 @@ credit_limit_mode = "warn"
 # manifest_url = "https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json"
 # manifest_file = "/srv/xiaotu-updates/stable/manifest.json"
 # channel = "stable"
-# rollout_percent = 100
+# rollout_percent = 100   # 0–100；0=停量（仅清单白名单放行），1–100 为随机灰度
 # 安装时由管理员二次确认；服务端停接单并完成 checkpoint/更新前备份后交由 relayup 替换并重启，失败自动回滚。

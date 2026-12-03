@@ -29,7 +29,7 @@ std::filesystem::path write_manifest(const std::string& name, const std::string&
 }
 
 std::string manifest_json(const std::string& version, long long build, int schema_min,
-                          int schema_max, int rollout) {
+                          int schema_max, int rollout, const std::string& whitelist_field = "") {
   return R"({
   "manifest_version": 1,
   "key_id": "2026-01",
@@ -53,6 +53,7 @@ std::string manifest_json(const std::string& version, long long build, int schem
   "api_max": 2,
   "rollout_percent": )" +
          std::to_string(rollout) + R"(,
+  )" + whitelist_field + R"(
   "signature": "c2ln"
 })";
 }
@@ -191,6 +192,22 @@ int main() {
   result = xiaotu::check_for_update(settings, query(), 0);
   check(!result.decision.update_available && result.decision.code == "NOT_IN_ROLLOUT",
         "灰度未命中时不下发");
+
+  // 白名单优先 + 服务端配置 0 停量：白名单内仍下发，名单外一律不发。
+  settings.manifest_file =
+      write_manifest("whitelist.json",
+                     manifest_json("1.4.2", 2026111301, 28, 32, 0,
+                                   R"("rollout_whitelist": ["install-1"],)"))
+          .string();
+  settings.rollout_percent = 0;
+  result = xiaotu::check_for_update(settings, query(), 0);
+  check(result.decision.update_available && result.decision.rollout_reason == "WHITELIST",
+        "白名单命中时即使配置 0 也下发");
+  auto outsider = query();
+  outsider.install_id = "install-2";
+  result = xiaotu::check_for_update(settings, outsider, 0);
+  check(!result.decision.update_available && result.decision.code == "NOT_IN_ROLLOUT",
+        "停量档下白名单外不下发");
 
   // 验签工具本身失败（非零退出）必须判为验签失败，而不是当成通过：
   // 这一条覆盖的是「子进程启动/退出码回传」链路，与上面的签名内容无关。

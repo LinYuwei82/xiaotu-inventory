@@ -6,6 +6,7 @@
 #include <random>
 #include <utility>
 
+#include "xiaotu/log.h"
 #include "xiaotu/update_signature.h"
 
 namespace xiaotu {
@@ -369,6 +370,21 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
 
   const UpdateQuery q = build_query_locked();
   const UpdateDecision dec = evaluate_manifest(manifest, q, t);
+  // 灰度可观测：与 server 同一口径记录命中原因（WHITELIST / RANDOM / MANDATORY），
+  // 事后可从壳日志核对某台设备为什么升级。100% 且非白名单命中属于常态，不记。
+  const std::string install_id = q.install_id.empty() ? "-" : q.install_id;
+  if (dec.update_available &&
+      (manifest.rollout_percent < 100 || dec.rollout_reason == "WHITELIST")) {
+    log_info("更新命中：install_id=" + install_id + " version=" + manifest.version +
+             " build=" + std::to_string(manifest.build) + " bucket=" +
+             std::to_string(dec.rollout_bucket) + " percent=" +
+             std::to_string(dec.rollout_percent) + " reason=" + dec.rollout_reason);
+  } else if (dec.code == "NOT_IN_ROLLOUT") {
+    log_debug("更新未命中灰度：install_id=" + install_id + " version=" + manifest.version +
+              " build=" + std::to_string(manifest.build) + " bucket=" +
+              std::to_string(dec.rollout_bucket) + " percent=" +
+              std::to_string(dec.rollout_percent));
+  }
   // 两壳旧口径：可用更新一律记 UPDATE_AVAILABLE（前端只认这个码），
   // 强制与否由 mandatory 字段表达；evaluate_manifest 的 UPDATE_REQUIRED
   // 仅服务端自查使用，透传会让壳把强制更新误判成「无更新」。

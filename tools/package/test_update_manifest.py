@@ -119,7 +119,10 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(dump(first), dump(second))
 
     def test_resign_invalid_rollout_rejected(self) -> None:
-        for value in (0, 101, -1):
+        # 0 是停量档，允许；越界仍拒绝。
+        resigned = um.resign_manifest(self.body, self.private, rollout=0)
+        self.assertEqual(resigned["rollout_percent"], 0)
+        for value in (101, -1):
             with self.assertRaises(ValueError):
                 um.resign_manifest(self.body, self.private, rollout=value)
 

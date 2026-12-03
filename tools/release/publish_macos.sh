@@ -474,6 +474,16 @@ echo ""
 echo "===== ① 生成 manifest.json（v2）"
 python3 "$MANIFEST_V2_PY" "${MANIFEST_ARGS[@]}"
 
+# 灰度白名单：与 rollout_percent 一起写进已签名清单（服务端与壳读同一份）。
+# 文件不存在表示本次不带白名单；改名单后必须重签并重新上传清单。
+ROLLOUT_WHITELIST_FILE="${ROLLOUT_WHITELIST_FILE:-$REPO_ROOT/deploy/rollout_whitelist.txt}"
+if [ -s "$ROLLOUT_WHITELIST_FILE" ]; then
+  echo "写入灰度白名单：$ROLLOUT_WHITELIST_FILE"
+  python3 "$REPO_ROOT/tools/package/manifest_whitelist.py" \
+    --manifest "$MANIFEST_LOCAL" --key "$SIGNING_KEY" \
+    --file "$ROLLOUT_WHITELIST_FILE" --platform macos --out "$MANIFEST_LOCAL"
+fi
+
 # ---- ② 生成 appcast.xml（Sparkle 专用，不在 v2 范围）----
 APPCAST_ARGS=(
   generate

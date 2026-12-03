@@ -222,8 +222,8 @@ void assign(ConfigValues& values, const std::string& section, const std::string&
   }
   if (section == "update" && key == "rollout_percent") {
     const std::int64_t value = parse_int(raw, path, line_no);
-    if (value < 1 || value > 100) {
-      fail(path, line_no, "update.rollout_percent 应在 1–100 之间");
+    if (value < 0 || value > 100) {
+      fail(path, line_no, "update.rollout_percent 应在 0–100 之间（0 表示停量，仅白名单放行）");
     }
     values.update_rollout_percent = static_cast<int>(value);
     return;

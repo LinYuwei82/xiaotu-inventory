@@ -192,8 +192,9 @@ def resign_manifest(
     missing = REQUIRED_FIELDS - set(body)
     if missing:
         raise ValueError(f"清单缺少字段：{', '.join(sorted(missing))}")
-    if rollout is not None and not 1 <= int(rollout) <= 100:
-        raise ValueError("rollout 必须在 1–100 之间（core 解析器不接受 0）")
+    # 0 是停量档（仅白名单放行），1–100 是正常灰度比例。
+    if rollout is not None and not 0 <= int(rollout) <= 100:
+        raise ValueError("rollout 必须在 0–100 之间（0 表示停量，仅白名单放行）")
     if channel is not None and channel not in {"stable", "beta"}:
         raise ValueError("channel 只能是 stable 或 beta")
 
@@ -351,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--schema-max", required=True, type=int)
     gen.add_argument("--api-min", default=1, type=int)
     gen.add_argument("--api-max", default=1, type=int)
-    gen.add_argument("--rollout", default=100, type=int, choices=range(1, 101))
+    gen.add_argument("--rollout", default=100, type=int, choices=range(0, 101))
     gen.add_argument(
         "--upgrade-step",
         action="append",

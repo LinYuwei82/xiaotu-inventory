@@ -56,6 +56,10 @@ struct UpdateManifest {
   int api_min = 0;
   int api_max = 0;
   int rollout_percent = 100;
+  // 灰度白名单：命中的 install_id 不受 rollout_percent 限制（仍受版本/通道/平台等前置
+  // 条件约束）。清单可选字段，缺失或空数组表示没有白名单；比较 install_id 时忽略
+  // 大小写（UUID 在两端可能一个大写一个小写），但分桶规则仍使用原始 install_id。
+  std::vector<std::string> rollout_whitelist;
   std::string signature;
   // 可选的升级路径，按 schema 升序；本地 schema 低于 schema_min 时用于指引中间版本。
   std::vector<UpgradeStep> upgrade_path;
@@ -125,6 +129,12 @@ struct UpdateDecision {
   // code == INTERMEDIATE_REQUIRED 时给出应先升级到的版本；其余情况为空。
   bool intermediate_required = false;
   UpgradeStep intermediate;
+  // 灰度判定可观测字段：update_available 时 reason 为 WHITELIST / RANDOM / MANDATORY；
+  // 未命中灰度时为 NONE；未走到灰度判定（NO_UPDATE / 平台不匹配等）时为空。
+  // bucket 为 install_id + 目标 build 的稳定分桶值（0–99），未计算时为 -1。
+  std::string rollout_reason;
+  int rollout_bucket = -1;
+  int rollout_percent = 0;
 };
 
 // now_epoch 为 UTC 秒。纯函数，便于测试注入时钟。

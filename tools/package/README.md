@@ -182,7 +182,9 @@ PRODUCT=xiaotu OSS_BUCKET=xiaotu-update OSS_REGION=cn-hongkong \
 - 只改清单；appcast 不随比例变化，不重传。每档归档到 `dist/rollout/<product>-<channel>-<时间戳>/`。
 - 每档上传后轮询 CDN，确认目标平台的 `rollout_percent` 生效才进入下一档；超时即停，当前档保持生效。
 - Ctrl-C 停在当前档；重跑时从下一档开始即可。`--interval` 支持 `30s` / `90m` / `12h` / `2d`。
-- 强制更新（`mandatory=true`）不受比例限制；网络版服务端实际比例取 `min(清单 rollout, 配置 rollout_percent)`。
+- 强制更新（`mandatory=true`）在 1–100 档不受比例限制；网络版服务端实际比例取 `min(清单 rollout, 配置 rollout_percent)`。
+- 白名单优先：清单里的 `rollout_whitelist` 命中即放行，名单外仍按 `rollout_percent` 分桶。名单来源 `deploy/rollout_whitelist.txt`，发布脚本会自动写入并重签。
+- 停量：`--steps 0` 单独使用，上传 0% 后即结束（不会继续升档）；白名单仍可收到更新，名单外一律不升级。白名单改动用 `tools/package/manifest_whitelist.py`。
 
 ## 清理 OSS 旧版本
 
