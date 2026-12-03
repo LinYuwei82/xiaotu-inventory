@@ -102,6 +102,8 @@ import { formatBytes, mandatoryActive, mandatoryReasonText, normalizeUpdateStatu
             : "—",
         ],
         !sparkle && prefetchRunning ? ["后台下载", prefetchText(status)] : null,
+        // 灰度白名单按 install_id 命中；放在关于页便于内测用户直接复制给维护人员。
+        ["安装 ID", status.install_id || "—"],
       ].filter(Boolean);
       // 强制升级：到期后阻塞式提示，不提供“跳过此版本”；截止前仍按普通更新提示。
       const reason = mandatoryReasonText(status.reason);
@@ -309,6 +311,7 @@ import { formatBytes, mandatoryActive, mandatoryReasonText, normalizeUpdateStatu
           `${data.auto_check === false ? "自动检查已关闭" : "自动检查已开启"}；` +
             `${data.prefetch === false ? "不自动下载" : "发现新版本自动下载"}（config.toml）`,
         ],
+        ["安装 ID", data.install_id || "—"],
       ];
       if (data.manifest_warning) {
         rows.push(["清单提示", data.manifest_warning]);

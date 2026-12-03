@@ -413,10 +413,18 @@ UpdateCheckResult check_for_update(const UpdateSettings& settings, const UpdateQ
              " percent=" + std::to_string(result.decision.rollout_percent) +
              " reason=" + result.decision.rollout_reason);
   } else if (result.decision.code == "NOT_IN_ROLLOUT") {
-    log_debug("更新未命中灰度：install_id=" + install_id + " version=" +
-              result.manifest.version + " build=" + std::to_string(result.manifest.build) +
-              " bucket=" + std::to_string(result.decision.rollout_bucket) +
-              " percent=" + std::to_string(result.decision.rollout_percent));
+    const std::string message = "更新未命中灰度：install_id=" + install_id +
+                                " version=" + result.manifest.version + " build=" +
+                                std::to_string(result.manifest.build) + " bucket=" +
+                                std::to_string(result.decision.rollout_bucket) + " percent=" +
+                                std::to_string(result.decision.rollout_percent) +
+                                " reason=" + result.decision.rollout_reason;
+    // 0 档是停量操作，必须能在默认日志里看到；随机桶未命中仍只记 Debug。
+    if (result.decision.rollout_reason == "ROLLOUT_ZERO_BLOCKED") {
+      log_info(message);
+    } else {
+      log_debug(message);
+    }
   }
   return result;
 }

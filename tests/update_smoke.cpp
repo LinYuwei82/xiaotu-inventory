@@ -304,8 +304,10 @@ int main() {
   check(xiaotu::parse_manifest(staged_body, staged, error), "灰度清单应通过");
   auto staged_query = query();
   staged_query.install_id = staged_id;
-  check(!xiaotu::evaluate_manifest(staged, staged_query, 0).update_available,
-        "未命中灰度桶不下发");
+  const auto staged_decision = xiaotu::evaluate_manifest(staged, staged_query, 0);
+  check(!staged_decision.update_available &&
+            staged_decision.rollout_reason == "RANDOM_MISS",
+        "未命中灰度桶不下发，原因记为 RANDOM_MISS");
 
   // 跳过天数范围：1–30 的整数。
   check(xiaotu::valid_skip_days(1) && xiaotu::valid_skip_days(30), "1 与 30 天应合法");
@@ -576,8 +578,8 @@ int main() {
   outside.install_id = "11111111-2222-3333-4444-555555555555";
   auto outside_decision = xiaotu::evaluate_manifest(v2_whitelist, outside, 0);
   check(!outside_decision.update_available && outside_decision.code == "NOT_IN_ROLLOUT" &&
-            outside_decision.rollout_reason == "NONE",
-        "rollout=0 时白名单外不下发");
+            outside_decision.rollout_reason == "ROLLOUT_ZERO_BLOCKED",
+        "rollout=0 时白名单外不下发，原因记为 ROLLOUT_ZERO_BLOCKED");
 
   auto zero_mandatory_body = v2_whitelist_body;
   zero_mandatory_body["platforms"]["windows"]["mandatory"] = true;

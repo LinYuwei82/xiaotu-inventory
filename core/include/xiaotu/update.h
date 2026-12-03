@@ -130,7 +130,8 @@ struct UpdateDecision {
   bool intermediate_required = false;
   UpgradeStep intermediate;
   // 灰度判定可观测字段：update_available 时 reason 为 WHITELIST / RANDOM / MANDATORY；
-  // 未命中灰度时为 NONE；未走到灰度判定（NO_UPDATE / 平台不匹配等）时为空。
+  // 未命中时随机桶为 RANDOM_MISS、0 档硬闸为 ROLLOUT_ZERO_BLOCKED；
+  // 未走到灰度判定（NO_UPDATE / 平台不匹配等）时为空。
   // bucket 为 install_id + 目标 build 的稳定分桶值（0–99），未计算时为 -1。
   std::string rollout_reason;
   int rollout_bucket = -1;

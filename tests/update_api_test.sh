@@ -193,6 +193,9 @@ echo "$status_json" | grep -q '"configured":false' || {
 echo "$status_json" | grep -q '未配置更新清单' || {
   echo "FAIL: 状态接口应带未配置原因: $status_json" >&2; exit 1;
 }
+echo "$status_json" | grep -q '"install_id":"server:' || {
+  echo "FAIL: 状态接口应返回 install_id（供白名单收集）: $status_json" >&2; exit 1;
+}
 echo "$status_json" | grep -q '"current":' || {
   echo "FAIL: 状态接口应返回当前版本: $status_json" >&2; exit 1;
 }

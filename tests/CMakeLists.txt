@@ -160,21 +160,48 @@ add_test(NAME update_engine_smoke COMMAND xiaotu_update_engine_smoke)
 # node 只在 ctest 执行时才需要，缺它不应阻塞配置：默认不注册这两个用例并明确提示。
 # CI/发布用 -DXIAOTU_REQUIRE_WEB_TESTS=ON 把它变成硬门禁，避免"以为测了实际被跳过"。
 option(XIAOTU_REQUIRE_WEB_TESTS "缺少 node 时配置失败（CI/发布用）" OFF)
-find_program(XIAOTU_NODE NAMES node node.exe)
-if(XIAOTU_NODE)
-  add_test(NAME update_web_normalize
-           COMMAND "${XIAOTU_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/update_web_normalize_test.mjs")
-  add_test(NAME web_core_format
-           COMMAND "${XIAOTU_NODE}" --test
-                   "${CMAKE_CURRENT_SOURCE_DIR}/web_core_format_test.mjs")
-elseif(XIAOTU_REQUIRE_WEB_TESTS)
+# 允许显式指定 node（CI/发布机），避免依赖 PATH 或上次配置留下的缓存。
+set(XIAOTU_NODE "" CACHE FILEPATH "node 可执行文件路径；留空自动查找")
+# find_program 会缓存结果：机器上 node 被移动/删除后，旧缓存会让 ctest 报
+# "Unable to find executable ... Not Run"，看似通过数因机器而异。这里先校验缓存，
+# 失效就重新查找，并补充 Windows 常见安装目录。
+if(XIAOTU_NODE AND NOT EXISTS "${XIAOTU_NODE}")
+  message(STATUS "XIAOTU_NODE 缓存已失效，重新查找：${XIAOTU_NODE}")
+  unset(XIAOTU_NODE CACHE)
+  unset(XIAOTU_NODE)
+endif()
+find_program(XIAOTU_NODE NAMES node node.exe
+  HINTS
+    "$ENV{USERPROFILE}/nodejs-lts"
+    "$ENV{LOCALAPPDATA}/nodejs-lts"
+    "$ENV{ProgramFiles}/nodejs")
+if(XIAOTU_REQUIRE_WEB_TESTS AND NOT (XIAOTU_NODE AND EXISTS "${XIAOTU_NODE}"))
   message(FATAL_ERROR
     "已启用 XIAOTU_REQUIRE_WEB_TESTS，但未找到 node。\n"
-    "请安装 Node.js 并确保 node 在 PATH 中；本地只做编译验证可去掉该开关。")
+    "请安装 Node.js，或用 -DXIAOTU_NODE=/path/to/node 显式指定；本地只做编译验证可去掉该开关。")
+endif()
+if(XIAOTU_NODE AND EXISTS "${XIAOTU_NODE}")
+  message(STATUS "前端纯逻辑测试使用 node：${XIAOTU_NODE}")
 else()
   message(STATUS
-    "未找到 node：不注册前端纯逻辑测试 update_web_normalize / web_core_format（不影响构建）")
+    "未找到 node：update_web_normalize / web_core_format 会在 ctest 中显式标记为 SKIPPED"
+    "（可用 -DXIAOTU_NODE=/path/to/node 指定）")
 endif()
+# 用脚本包一层：node 缺失时输出固定标记并被 CTest 记为 Skipped，而不是
+# "Unable to find executable / Not Run" 这种因机器而异的失败。
+add_test(NAME update_web_normalize
+         COMMAND "${CMAKE_COMMAND}"
+                 "-DNODE_EXECUTABLE=${XIAOTU_NODE}"
+                 "-DNODE_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/update_web_normalize_test.mjs"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/run_node_test.cmake")
+add_test(NAME web_core_format
+         COMMAND "${CMAKE_COMMAND}"
+                 "-DNODE_EXECUTABLE=${XIAOTU_NODE}"
+                 "-DNODE_TEST_FLAG=--test"
+                 "-DNODE_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/web_core_format_test.mjs"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/run_node_test.cmake")
+set_tests_properties(update_web_normalize web_core_format PROPERTIES
+                     SKIP_REGULAR_EXPRESSION "SKIP: node not found")
 
 add_executable(xiaotu_update_service_smoke
                "${CMAKE_CURRENT_SOURCE_DIR}/update_service_smoke.cpp")

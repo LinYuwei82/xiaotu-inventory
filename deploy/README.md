@@ -230,7 +230,7 @@ python3 tools/package/manifest_whitelist.py \
 tools/package/rollout_oss.sh --manifest dist/manifest.json --steps 0 --platform all --yes
 ```
 
-放量观察：每档至少 24 小时，确认 `/api/update/check` 返回符合预期，且无启动失败/回退日志后再进入下一档。服务端读取 `min(清单 rollout, 配置 rollout_percent)`；单机版壳按安装 UUID + 目标 build 稳定分桶，白名单命中不受比例限制，`rollout_percent=0` 时名单外一律不升级。命中原因见日志 `reason=WHITELIST|RANDOM|MANDATORY` 与 `/api/update/check` 的 `rollout_reason`。
+放量观察：每档至少 24 小时，确认 `/api/update/check` 返回符合预期，且无启动失败/回退日志后再进入下一档。服务端读取 `min(清单 rollout, 配置 rollout_percent)`；单机版壳按安装 UUID + 目标 build 稳定分桶，白名单命中不受比例限制。`rollout_percent=0` 是硬闸：除白名单外一律不升级，`mandatory` 与 `min_supported_version` 在 0 档不生效；需要紧急强推请设为 1 或更高。命中/未命中原因见日志与 `/api/update/check` 的 `rollout_reason`：`WHITELIST` / `RANDOM` / `MANDATORY` / `ROLLOUT_ZERO_BLOCKED` / `RANDOM_MISS`。
 
 回滚：
 

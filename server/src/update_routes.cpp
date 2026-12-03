@@ -155,6 +155,7 @@ void HttpServer::register_update_routes() {
                  // 后台策略只读展示：由 config.toml 的 [update] 段决定，运行中不提供切换。
                  body["auto_check"] = info_.update_auto_check;
                  body["prefetch"] = info_.update_prefetch;
+                 body["install_id"] = query.install_id;
                  body["current"] = {{"version", info_.version},
                                     {"build", current_build_number()},
                                     {"schema_version", services_.db.schema_version()},

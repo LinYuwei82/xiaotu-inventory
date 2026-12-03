@@ -822,13 +822,15 @@ UpdateDecision evaluate_manifest(const UpdateManifest& manifest, const UpdateQue
     // 用于出问题后立即止血；1–100 仍保持「强制更新绕过灰度」的历史语义。
     if (manifest.rollout_percent <= 0) {
       decision.code = "NOT_IN_ROLLOUT";
-      decision.rollout_reason = "NONE";
+      // 0 档是硬闸，单独用 ROLLOUT_ZERO_BLOCKED 表示，避免和随机桶未命中、
+      // 强制更新混在一起；事后看日志/API 能一眼判断是停量还是比例没到。
+      decision.rollout_reason = "ROLLOUT_ZERO_BLOCKED";
       return decision;
     }
     // 白名单之外的设备仍走原有分桶规则，算法与阈值完全不变。
     if (!manifest.mandatory && !rollout_allows(manifest.rollout_percent, bucket)) {
       decision.code = "NOT_IN_ROLLOUT";
-      decision.rollout_reason = "NONE";
+      decision.rollout_reason = "RANDOM_MISS";
       return decision;
     }
   }

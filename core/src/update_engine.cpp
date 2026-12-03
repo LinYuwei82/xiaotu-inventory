@@ -380,10 +380,18 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
              std::to_string(dec.rollout_bucket) + " percent=" +
              std::to_string(dec.rollout_percent) + " reason=" + dec.rollout_reason);
   } else if (dec.code == "NOT_IN_ROLLOUT") {
-    log_debug("更新未命中灰度：install_id=" + install_id + " version=" + manifest.version +
-              " build=" + std::to_string(manifest.build) + " bucket=" +
-              std::to_string(dec.rollout_bucket) + " percent=" +
-              std::to_string(dec.rollout_percent));
+    const std::string message = "更新未命中灰度：install_id=" + install_id +
+                                " version=" + manifest.version + " build=" +
+                                std::to_string(manifest.build) + " bucket=" +
+                                std::to_string(dec.rollout_bucket) + " percent=" +
+                                std::to_string(dec.rollout_percent) +
+                                " reason=" + dec.rollout_reason;
+    // 0 档停量必须显式可见；随机桶未命中只记 Debug。
+    if (dec.rollout_reason == "ROLLOUT_ZERO_BLOCKED") {
+      log_info(message);
+    } else {
+      log_debug(message);
+    }
   }
   // 两壳旧口径：可用更新一律记 UPDATE_AVAILABLE（前端只认这个码），
   // 强制与否由 mandatory 字段表达；evaluate_manifest 的 UPDATE_REQUIRED
