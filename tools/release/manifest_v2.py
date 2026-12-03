@@ -56,6 +56,8 @@ MANDATORY_REASONS = ("SECURITY", "PROTOCOL", "REGULATORY", "MIN_SUPPORTED")
 # v2 安装包命名：<product>-<version>-<os>-<arch>-<type>.<ext>
 ROLE_EXT = {
     "dmg": "macos-arm64.dmg",
+    # macOS 自动更新包：与 DMG 同源的 .app，顶层仅一个 .app，供 Fenestra 解包交换。
+    "zip": "macos-arm64.zip",
     "setup": "win64-setup.exe",
     "portable": "win64-portable.zip",
     # 桌面壳单文件（relayup file 模式），远端命名为 <product>-shell-<ver>-win64.exe。
@@ -64,7 +66,7 @@ ROLE_EXT = {
     "shell-tree": "win64-tree.zip",
 }
 PLATFORM_ROLES = {
-    "macos": ("dmg",),
+    "macos": ("dmg", "zip"),
     "windows": ("setup", "portable", "shell", "shell-tree"),
 }
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -466,8 +468,8 @@ def build_platform_section(args: argparse.Namespace) -> Dict[str, Any]:
             "sha256": sha256_file(path),
         }
 
-    if args.platform == "macos" and "dmg" not in artifacts:
-        die("macos 平台缺少必需产物 dmg")
+    if args.platform == "macos" and not ("dmg" in artifacts or "zip" in artifacts):
+        die("macos 平台至少需要 dmg 或 zip 产物")
     if args.platform == "windows" and not ("setup" in artifacts or "portable" in artifacts
                                            or "shell" in artifacts
                                            or "shell-tree" in artifacts):
@@ -748,7 +750,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--build", required=True, type=int, help="构建号（纯数字、单调递增，macOS/Windows 都必填）")
     gen.add_argument("--min-os", default="")
     gen.add_argument("--artifact", action="append", default=[],
-                     help="产物，格式 role=path，role ∈ dmg/setup/portable，可重复")
+                     help="产物，格式 role=path；macOS 支持 dmg/zip，Windows 支持 setup/portable，可重复")
     gen.add_argument("--notes-url", default="")
     gen.add_argument("--rollout", default=100, type=int)
     gen.add_argument("--mandatory", action="store_true")

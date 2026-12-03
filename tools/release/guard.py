@@ -44,7 +44,7 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-GUARD_VERSION = "1.2.0"  # +doctor 子命令, +glob/shutil/os imports
+GUARD_VERSION = "1.3.0"  # +--win-update fenestra：Windows Fenestra 绿色包 WebView2Loader.dll 门禁
 DEFAULT_BASE = "https://dl.xiaotu.online"
 
 PRODUCTS: Dict[str, Dict[str, Any]] = {
@@ -76,6 +76,7 @@ HEADERS = {
     "dmg": ("application/octet-stream", "immutable"),
     "setup": ("application/octet-stream", "immutable"),
     "zip": ("application/zip", "immutable"),
+    "app-zip": ("application/zip", "immutable"),
     "manifest.json": ("application/json", "max-age=60"),
     "appcast.xml": (("application/xml", "application/rss+xml"), "max-age=60"),
     "edSignature": ("text/plain", "max-age=300"),
@@ -301,11 +302,15 @@ def appcast_key(product: str, channel: str) -> str:
 # v2 安装包命名：<product>-<version>-<os>-<arch>-<type>.<ext>
 V2_ROLE_EXT = {
     "dmg": "macos-arm64.dmg",
+    "zip": "macos-arm64.zip",
+    "app-zip": "macos-arm64.zip",
     "setup": "win64-setup.exe",
     "portable": "win64-portable.zip",
 }
-# guard 内部 role → v2 artifacts key
-V2_ROLE_MAP = {"dmg": "dmg", "setup": "setup", "zip": "portable"}
+# guard 内部 role → v2 artifacts key。Windows 的 zip 是 portable；
+# macOS 的 app-zip 是独立的 zip key，不能映射到 Windows portable。
+V2_ROLE_MAP = {"dmg": "dmg", "setup": "setup", "zip": "portable",
+               "app-zip": "zip"}
 V2_PLATFORM = {"mac": "macos", "win": "windows"}
 V2_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -510,7 +515,7 @@ def existing_artifact_ok(url: str, size: int, md5: str) -> None:
 
 
 def check_mac_embed(path: Path, product: str, channel: str, base: str, version: str,
-                    schema: str) -> None:
+                    schema: str, update_mode: str = "sparkle") -> None:
     if sys.platform != "darwin":
         warn("非 macOS 环境，跳过 DMG 内嵌地址检查与签名/公证验证")
         return
@@ -539,31 +544,69 @@ def check_mac_embed(path: Path, product: str, channel: str, base: str, version: 
                 die(f"DMG 内嵌 App 未通过 spctl Gatekeeper 评估：\n    {combined}\n"
                     "    期望 source=Notarized Developer ID（已公证的 Developer ID 签名）")
             ok(f"DMG 内 App 签名/公证：{combined.splitlines()[0] if combined else 'Notarized Developer ID'}")
+
+            got = str(info.get("CFBundleShortVersionString", ""))
+            if got != version:
+                die(f"DMG 内版本 {got} 与文件名版本 {version} 不一致")
+            # CFBundleVersion（构建号）必须是纯数字 > 0（与 ShortVersionString 分离）
+            got_build = str(info.get("CFBundleVersion", ""))
+            if not got_build.isdigit() or int(got_build) <= 0:
+                die(f"DMG 内 CFBundleVersion（{got_build}）必须是纯数字 > 0；"
+                    "CMake 需传 -DMOTE_BUILD=<数字>（package_macos.sh 已强制）")
+            ok(f"DMG 内嵌版本/build：{got} / {got_build}")
+            feed = str(info.get("SUFeedURL", ""))
+            if update_mode == "fenestra":
+                if feed or info.get("SUPublicEDKey"):
+                    die("Fenestra App 不应包含 SUFeedURL / SUPublicEDKey")
+                want_manifest = f"{base}/{manifest_v2_key(product, channel)}"
+                # 地址以编译期 UTF-8 字符串进入主可执行文件；Info.plist 不再承载它。
+                exe_name = str(info.get("CFBundleExecutable", "MoteFenestra"))
+                exe_path = app_path / "Contents" / "MacOS" / exe_name
+                if not exe_path.is_file():
+                    die(f"Fenestra App 缺少主可执行文件：{exe_path}")
+                if want_manifest.encode("utf-8") not in exe_path.read_bytes():
+                    die(f"Fenestra 可执行文件未包含清单地址：{want_manifest}")
+                frameworks = app_path / "Contents" / "Frameworks" / "Sparkle.framework"
+                if frameworks.exists():
+                    die("Fenestra App 仍携带 Sparkle.framework")
+                ok(f"Fenestra 内嵌 v2 清单地址正确（{want_manifest}）")
+            else:
+                want_feed = f"{base}/{appcast_key(product, channel)}"
+                if feed != want_feed:
+                    die(f"DMG 内 SUFeedURL 与发布地址不一致：\n    包内 {feed or '(空)'}\n    应为 {want_feed}")
+                if not info.get("SUPublicEDKey"):
+                    die("DMG 内 App 缺少 SUPublicEDKey")
+                ok(f"DMG 内嵌地址正确（{feed}）")
+            spec = product_spec(product)
+            if "XiaotuUpdateManifestURL" in spec.get("mac_extra", {}):
+                want = f"{base}/{manifest_v2_key(product, channel) if schema == 'v2' else manifest_key(product, channel, 'mac')}"
+                got_url = str(info.get("XiaotuUpdateManifestURL", ""))
+                if got_url != want:
+                    die(f"DMG 内 XiaotuUpdateManifestURL 与发布地址不一致：{got_url or '(空)'} != {want}")
         finally:
             subprocess.run(["hdiutil", "detach", mnt, "-quiet"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    got = str(info.get("CFBundleShortVersionString", ""))
-    if got != version:
-        die(f"DMG 内版本 {got} 与文件名版本 {version} 不一致")
-    # CFBundleVersion（构建号）必须是纯数字 > 0（Sparkle 2.7+ 规范：与 ShortVersionString 分离）
-    got_build = str(info.get("CFBundleVersion", ""))
-    if not got_build.isdigit() or int(got_build) <= 0:
-        die(f"DMG 内 CFBundleVersion（{got_build}）必须是纯数字 > 0；"
-            "CMake 需传 -DMOTE_BUILD=<数字>（package_macos.sh 已强制）")
-    ok(f"DMG 内嵌版本/build：{got} / {got_build}")
-    feed = str(info.get("SUFeedURL", ""))
-    want_feed = f"{base}/{appcast_key(product, channel)}"
-    if feed != want_feed:
-        die(f"DMG 内 SUFeedURL 与发布地址不一致：\n    包内 {feed or '(空)'}\n    应为 {want_feed}")
-    if not info.get("SUPublicEDKey"):
-        die("DMG 内 App 缺少 SUPublicEDKey")
-    spec = product_spec(product)
-    if "XiaotuUpdateManifestURL" in spec.get("mac_extra", {}):
-        want = f"{base}/{manifest_v2_key(product, channel) if schema == 'v2' else manifest_key(product, channel, 'mac')}"
-        got_url = str(info.get("XiaotuUpdateManifestURL", ""))
-        if got_url != want:
-            die(f"DMG 内 XiaotuUpdateManifestURL 与发布地址不一致：{got_url or '(空)'} != {want}")
-    ok(f"DMG 内嵌地址正确（{feed}）")
+
+
+def check_mac_app_zip(path: Path, version: str) -> None:
+    """Fenestra swap_app_bundle 只解包 zip 顶层的一个 .app，不能用嵌套目录。"""
+    with zipfile.ZipFile(path) as z:
+        roots = {name.replace("\\", "/").split("/", 1)[0] for name in z.namelist()
+                 if not name.startswith("__MACOSX/")}
+        apps = [root for root in roots if root.endswith(".app")]
+        if len(apps) != 1 or len(roots - set(apps)):
+            die("macOS app zip 顶层必须且只能有一个 .app（不能嵌套在目录中，"
+                "也不能附带 DMG/脚本）")
+        plist = f"{apps[0]}/Contents/Info.plist"
+        if plist not in z.namelist():
+            die(f"app zip 缺少 {plist}")
+        with z.open(plist) as f:
+            info = plistlib.load(f)
+        if str(info.get("CFBundleShortVersionString", "")) != version:
+            die("app zip 内版本与清单/文件名不一致")
+        if info.get("SUFeedURL") or info.get("SUPublicEDKey"):
+            die("app zip 的 Info.plist 仍含 Sparkle 更新键")
+    ok("macOS app zip 顶层 .app / 版本 / 无 Sparkle 键检查通过")
 
 
 def check_win_embed(zip_path: Path, product: str, channel: str, base: str,
@@ -590,6 +633,29 @@ def check_win_embed(zip_path: Path, product: str, channel: str, base: str,
                 + "\n    或 ".join(urls) +
                 "\n    这是旧构建产物，请用当前源码重建后再打包")
     ok(f"绿色包内嵌地址正确（{' 或 '.join(urls)}）")
+
+
+def check_win_fenestra(zip_path: Path, product: str) -> None:
+    """Fenestra Windows 壳动态链接 WebView2Loader（旧壳链 WebView2LoaderStatic），
+    dll 缺失则运行时直接起不来；同层于壳 EXE 也顺带标记这是 Fenestra 产物。"""
+    if product != "mote":
+        die("--win-update fenestra 目前仅支持 mote（小兔/DevCard 无 Fenestra Windows 壳）")
+    exe_name = product_spec(product)["win_embed_exe"].lower()
+    with zipfile.ZipFile(zip_path) as z:
+        names = [n.replace("\\", "/") for n in z.namelist()]
+        exe_dirs = {str(Path(n).parent) for n in names
+                    if Path(n).name.lower() == exe_name}
+        if not exe_dirs:
+            die(f"Fenestra 绿色包内没有 {exe_name}")
+        dll_dirs = {str(Path(n).parent) for n in names
+                    if Path(n).name.lower() == "webview2loader.dll"}
+        missing = sorted(exe_dirs - dll_dirs)
+        if missing:
+            die("Fenestra 绿色包缺与壳 EXE 同层的 WebView2Loader.dll：\n    "
+                + "\n    ".join(missing)
+                + "\n    Fenestra 走动态 loader（fns_copy_webview2_loader），"
+                  "旧壳才是静态链接；请用 Fenestra 目标重新打包")
+    ok("Fenestra 绿色包含与壳 EXE 同层的 WebView2Loader.dll")
 
 
 # ---------------------------------------------------------------- Windows build 二次校验（防清单/编译值漂移）
@@ -856,7 +922,8 @@ def collect_artifacts(product: str, kind: str, file: Path, zip_file: Optional[Pa
         role = "setup"
     pairs = [(file, role, name)]
     if zip_file:
-        pairs.append((zip_file, "zip", zip_name))
+        # --zip 在 mac 子命令里表示 Fenestra app zip；在 win 里表示绿色包。
+        pairs.append((zip_file, "app-zip" if kind == "mac" else "zip", zip_name))
     artifacts: List[Artifact] = []
     versions = set()
     for path, r, override in pairs:
@@ -924,13 +991,26 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         if not args.offline:
             existing_artifact_ok(f"{base}/{key}", art.size, file_digests(art.path)[2])
     if args.kind == "mac":
-        check_mac_embed(Path(args.file), args.product, args.channel, base, version, schema)
+        if args.mac_update == "fenestra":
+            if not args.zip:
+                die("Fenestra 发布必须用 --zip 提供与 DMG 同源的 app zip")
+            roles = {art.role for art in artifacts}
+            if not {"dmg", "app-zip"}.issubset(roles):
+                die("Fenestra 清单必须同时校验 dmg 与 app-zip")
+        check_mac_embed(Path(args.file), args.product, args.channel, base, version, schema,
+                        args.mac_update)
+        if args.zip:
+            check_mac_app_zip(Path(args.zip), version)
     else:
         zip_path = Path(args.zip) if args.zip else (Path(args.file) if args.file.lower().endswith(".zip") else None)
+        if args.win_update == "fenestra" and not zip_path:
+            die("Fenestra Windows 发布必须用 --zip 提供绿色包（setup.exe 与其同源，dll 检查以 zip 为准）")
         if zip_path:
             check_win_embed(zip_path, args.product, args.channel, base, schema)
         else:
             warn("未提供绿色包，跳过壳内嵌地址检查")
+        if args.win_update == "fenestra":
+            check_win_fenestra(zip_path, args.product)
         # EXE 内 build stamp 二次校验：
         # 绿色包 zip 和 setup.exe 里的壳是同一份编译产物——zip 里是裸 EXE 好扫，
         # setup.exe 是 Inno Setup 压缩包，直接扫字节会误报。两者同时存在时
@@ -989,7 +1069,8 @@ def cmd_verify_live(args: argparse.Namespace) -> int:
         ok(f"{url}  {art.size} B  {got_ct}")
 
     appcast_url = f"{base}/{appcast_key(args.product, args.channel)}"
-    if args.kind == "mac":
+    if args.kind == "mac" and not (args.product == "mote"
+                                   and args.mac_update == "fenestra"):
         body = get_text(appcast_url)
         if body is None:
             die(f"appcast 不存在：{appcast_url}")
@@ -1084,6 +1165,24 @@ def cmd_selftest() -> int:
         with zipfile.ZipFile(bad_zip, "w") as z:
             z.writestr("Mote-Windows/Mote.exe", b"https://dl.xiaotu.online/windows/stable/latest.json")
         _expect_error(lambda: check_win_embed(bad_zip, "mote", "stable", DEFAULT_BASE, "v1"), "旧构建产物"); n += 1
+
+    # Fenestra Windows 绿色包：WebView2Loader.dll 必须与壳 EXE 同层
+    with tempfile.TemporaryDirectory() as td:
+        fen = Path(td) / "mote-1.0.41-win64-portable.zip"
+        with zipfile.ZipFile(fen, "w") as z:
+            z.writestr("Mote-Windows/Mote.exe", b"https://dl.xiaotu.online/mote/updates/stable/manifest.json")
+            z.writestr("Mote-Windows/WebView2Loader.dll", b"MZ")
+        check_win_fenestra(fen, "mote"); n += 1
+        nodll = Path(td) / "mote-1.0.42-win64-portable.zip"
+        with zipfile.ZipFile(nodll, "w") as z:
+            z.writestr("Mote-Windows/Mote.exe", b"x")
+        _expect_error(lambda: check_win_fenestra(nodll, "mote"), "WebView2Loader.dll"); n += 1
+        nested = Path(td) / "mote-1.0.43-win64-portable.zip"
+        with zipfile.ZipFile(nested, "w") as z:
+            z.writestr("Mote-Windows/Mote.exe", b"x")
+            z.writestr("WebView2Loader.dll", b"MZ")  # 在 zip 根，不与 EXE 同层
+        _expect_error(lambda: check_win_fenestra(nested, "mote"), "同层"); n += 1
+        _expect_error(lambda: check_win_fenestra(fen, "xiaotu"), "仅支持 mote"); n += 1
 
     # ---- Schema v2 ----
     # Ed25519 固定向量（与 manifest_v2.py、cryptography 交叉验证后固化）
@@ -1270,7 +1369,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         icon, line = _doctor_check_file(keys["sign_key"], "v2 清单 Ed25519 签名种子")
         checks.append((icon, line))
         print(f"  {icon} {line}")
-    if plat in ("mac", "both") and "sparkle_key" in keys:
+    if (plat in ("mac", "both") and "sparkle_key" in keys
+            and not (product == "mote" and args.mac_update == "fenestra")):
         icon, line = _doctor_check_file(keys["sparkle_key"], "Sparkle Ed25519 签名私钥", required=False)
         checks.append((icon, line))
         print(f"  {icon} {line}")
@@ -1285,8 +1385,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append((icon, line))
     print(f"  {icon} {line}")
 
-    # ---- Sparkle sign_update（macOS only）----
-    if plat in ("mac", "both"):
+    # ---- Sparkle sign_update（仅旧壳 / 其他产品；Fenestra 不需要）----
+    if plat in ("mac", "both") and not (product == "mote"
+                                        and args.mac_update == "fenestra"):
         found = False
         sparkle_bin = os.environ.get("SPARKLE_BIN")
         if sparkle_bin and Path(f"{sparkle_bin}/sign_update").is_file():
@@ -1344,13 +1445,19 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--product", required=True, choices=sorted(PRODUCTS))
         s.add_argument("--platform", default="mac", choices=["mac", "win", "both"],
                        help="要发布的目标平台（默认 mac）")
+        s.add_argument("--mac-update", choices=["sparkle", "fenestra"], default="sparkle",
+                       help="mote fenestra 模式不检查 Sparkle 私钥/sign_update")
 
     for name in ("preflight", "verify-live"):
         s = sub.add_parser(name)
         s.add_argument("--product", required=True, choices=sorted(PRODUCTS))
         s.add_argument("--kind", required=True, choices=["mac", "win"])
         s.add_argument("--file", required=True, help="dmg / setup.exe / zip")
-        s.add_argument("--zip", help="Windows 绿色包（与 setup 一起校验）")
+        s.add_argument("--zip", help="win: 绿色包；mac: Fenestra 顶层 .app zip")
+        s.add_argument("--mac-update", choices=["sparkle", "fenestra"], default="sparkle",
+                       help="macOS 更新形态；fenestra 不要求 appcast/Sparkle 公钥")
+        s.add_argument("--win-update", choices=["legacy", "fenestra"], default="legacy",
+                       help="Windows 壳形态；fenestra 额外门禁绿色包内 WebView2Loader.dll 随包（仅 mote）")
         s.add_argument("--name", help="主产物远端文件名（本地名不规范时使用）")
         s.add_argument("--zip-name", help="绿色包远端文件名")
         s.add_argument("--channel", default="stable")
