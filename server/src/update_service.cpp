@@ -384,7 +384,10 @@ UpdateCheckResult check_for_update(const UpdateSettings& settings, const UpdateQ
 
   // 服务端最低支持版本优先于清单判定：即使没有更高构建，也要求升级。
   // 但旧 schema 必须逐级迁移时，保持 INTERMEDIATE_REQUIRED，避免直接跳最新版。
-  if (!result.decision.intermediate_required && !settings.min_supported_version.empty()) {
+  // 停量档（rollout=0）优先于最低支持版本：否则坏版本仍会被强制下发。
+  // 低版本阻塞页由启动握手链路按 min_supported_version 单独处理。
+  if (!result.decision.intermediate_required && !settings.min_supported_version.empty() &&
+      result.manifest.rollout_percent > 0) {
     ProductVersion current;
     ProductVersion minimum;
     if (parse_product_version(query.version, current) &&

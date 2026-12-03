@@ -208,6 +208,11 @@ int main() {
   result = xiaotu::check_for_update(settings, outsider, 0);
   check(!result.decision.update_available && result.decision.code == "NOT_IN_ROLLOUT",
         "停量档下白名单外不下发");
+  settings.min_supported_version = "1.4.0";
+  result = xiaotu::check_for_update(settings, outsider, 0);
+  check(!result.decision.update_available && result.decision.code == "NOT_IN_ROLLOUT",
+        "停量档优先于最低支持版本，不强制下发坏版本");
+  settings.min_supported_version.clear();
 
   // 验签工具本身失败（非零退出）必须判为验签失败，而不是当成通过：
   // 这一条覆盖的是「子进程启动/退出码回传」链路，与上面的签名内容无关。
