@@ -89,24 +89,46 @@ TARGET_FILES=(
 # 同时扫描 docs/，提示但不阻断（文档可能滞后于代码，但应该追平）
 DOCS_GLOB="docs/*.md docs/**/*.md docs/tools/package/README.md"
 
-# 广扫：所有已跟踪的代码/脚本/配置（排除 build/dist/3rdparty/vendor 与 docs/）里出现的
-# 32 字节 base64 公钥，只要不是正确值就阻断——新增文件硬编码错公钥也会被拦下。
-# 只把 base64 解码后正好 32 字节的当公钥（签名是 64 字节，自动排除），减少误判。
+# 依赖锁文件里是包完整性哈希（sha512/sha256），不是签名公钥；其中的 44 字符
+# base64 片段可能恰好解码成 32 字节，直接跳过，避免把 npm integrity 当公钥。
+is_lock_file() {
+    case "$(basename "$1")" in
+        package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|bun.lockb|Cargo.lock|go.sum|composer.lock|Gemfile.lock|poetry.lock|uv.lock|Pipfile.lock|*.lock)
+            return 0 ;;
+    esac
+    return 1
+}
+
+# 公钥候选只认“有明确键名上下文或特定前缀”的 base64 串：
+#   SUPublicEDKey / public_key / pubkey / SPARKLE_ED25519_KEY / ed25519: / 公钥
+# 不再把任意“像 base64”的 44 字符串当公钥。键名与值分行（plist、换行赋值）
+# 时向后多看 2 行；候选仍要求 base64 解码后正好 32 字节（签名 64 字节自动排除）。
+KEY_CONTEXT_RE='SUPublicEDKey|pubkey|public[ _-]*(ed25519[ _-]*)?key|sparkle[ _-]*(ed25519[ _-]*)*(public[ _-]*)?(ed[ _-]*)?key|ed25519[ _:-]|公钥'
+
+extract_key_tokens_stdin() {
+    grep -iA2 -E "$KEY_CONTEXT_RE" 2>/dev/null \
+        | grep -oE '[A-Za-z0-9+/]{43}=' | sort -u || true
+}
+
+extract_key_tokens() {
+    extract_key_tokens_stdin < "$1"
+}
+
+# 广扫：所有已跟踪的代码/脚本/配置（排除 build/dist/3rdparty/vendor、docs/ 与依赖锁文件）
+# 里出现的 32 字节 base64 公钥，只要不是正确值就阻断——新增文件硬编码错公钥也会被拦下。
 # docs/ 仍只提示（文档可能记录历史密钥，需人工核对）。
 echo ""
 echo -e "  ${YELLOW}— 全仓扫描（代码/脚本，阻断）—${NC}"
-# 依赖锁文件的 integrity 是 sha512 摘要，可能恰好包含 44 字符 base64 片段，
-# 与 Sparkle 公钥无关，跳过可避免误报（源码/脚本仍全量扫描）。
 scan_files=$(git ls-files \
     | grep -vE '(^|/)(build|dist|3rdparty|vendor|\.git)/' \
     | grep -vE '^docs/' \
-    | grep -vE '(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$' \
     | grep -E '(^|/)(CMakeLists\.txt|.*\.(txt|sh|cmake|plist|py|yml|yaml|json|iss|ps1))$' || true)
 scan_fail=0
 if [ -n "$scan_files" ]; then
     while IFS= read -r f; do
         [ -f "$REPO_ROOT/$f" ] || continue
-        hits=$(grep -oE '[A-Za-z0-9+/]{43}=' "$REPO_ROOT/$f" 2>/dev/null | sort -u || true)
+        is_lock_file "$f" && continue
+        hits=$(extract_key_tokens "$REPO_ROOT/$f")
         [ -z "$hits" ] && continue
         while IFS= read -r tok; do
             [ -z "$tok" ] && continue
@@ -131,7 +153,7 @@ for f in "${TARGET_FILES[@]}"; do
         echo -e "  ${GREEN}✓${NC} $f"
     else
         # 有没有出现任何 base64 公钥样式字符串？
-        ANY_KEY=$(echo "$STAGED" | grep -oE '[A-Za-z0-9+/]{43}=' | head -1 || true)
+        ANY_KEY=$(printf '%s\n' "$STAGED" | extract_key_tokens_stdin | head -1 || true)
         if [ -n "$ANY_KEY" ] && [ "$ANY_KEY" != "$CORRECT_PUBKEY" ]; then
             echo -e "  ${RED}✗${NC} $f 出现公钥但与正确值不一致："
             echo -e "     正确：$CORRECT_PUBKEY"
@@ -151,7 +173,7 @@ echo -e "  ${YELLOW}— docs/ 扫描（仅提示，不阻断）—${NC}"
 for pat in $DOCS_GLOB; do
     for f in $REPO_ROOT/$pat; do
         [ -f "$f" ] || continue
-        HIT=$(grep -nE '[A-Za-z0-9+/]{43}=' "$f" 2>/dev/null | grep -v "$CORRECT_PUBKEY" | head -3 || true)
+        HIT=$(extract_key_tokens "$f" | grep -v "$CORRECT_PUBKEY" | head -3 || true)
         if [ -n "$HIT" ]; then
             echo -e "  ${YELLOW}ℹ${NC} $f 里有疑似公钥需要核对："
             echo "$HIT" | sed 's/^/     /'
