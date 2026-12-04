@@ -411,14 +411,16 @@ jobs:
           python tools/release/manifest_v2.py generate `
             --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
             --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-            --rollout $env:ROLLOUT `
+            --rollout $rolloutRaw `
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "portable=dist/xiaotu-inventory-$v-win64.zip" `
             --key $keyPath --out dist/manifest.json @prevArgs @notesArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/release/manifest_v2.py verify `
             --manifest dist/manifest.json --key $keyPath `
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # 壳更新：独立 v2 壳清单 + relayup 源（feed 为 v3 统一信封，无 detached .sig）。
           #   全量发布给安装版 setup（Inno 全量，壳与 server 一起换）、给绿色版
@@ -437,25 +439,30 @@ jobs:
             --artifact "dist/xiaotu-shell-$v-win64.exe" `
             --artifact-url "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64.exe" `
             --key $keyPath --out-dir dist/shell-relayup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/release/make_tree_zip.py `
             --src "dist/xiaotu-inventory-$v-win64.zip" `
             --out "dist/xiaotu-shell-$v-win64-tree.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/release/relayup_manifest.py generate `
             --version $v --build $b --channel ${{ inputs.channel || 'stable' }} `
             --artifact "dist/xiaotu-shell-$v-win64-tree.zip" --archive `
             --artifact-url "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64-tree.zip" `
             --key $keyPath --out-dir dist/shell-relayup-tree
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/release/manifest_v2.py generate `
             --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
             --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-            --rollout $env:ROLLOUT `
+            --rollout $rolloutRaw `
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip" `
             --key $keyPath --out dist/shell/manifest.json @notesArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/release/manifest_v2.py verify `
             --manifest dist/shell/manifest.json --key $keyPath `
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # 灰度白名单：命中名单的设备无视 rollout_percent（含 0）都收到更新。
           # manifest_whitelist.py 会先验原签名再重签，因此这一步之后必须重新 verify。
           $wlFile = 'deploy/rollout_whitelist.txt'
@@ -463,16 +470,19 @@ jobs:
             foreach ($m in @('dist/manifest.json', 'dist/shell/manifest.json')) {
               Write-Host "写入灰度白名单：$m ← $wlFile"
               python tools/package/manifest_whitelist.py --manifest $m --key $keyPath `
-                --file $wlFile --platform windows --rollout $env:ROLLOUT --out $m
+                --file $wlFile --platform windows --rollout $rolloutRaw --out $m
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
             python tools/release/manifest_v2.py verify `
               --manifest dist/manifest.json --key $keyPath `
               --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
               --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             python tools/release/manifest_v2.py verify `
               --manifest dist/shell/manifest.json --key $keyPath `
               --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
               --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             Write-Host "未找到 $wlFile：清单不带白名单，rollout 起始即对全量分桶生效（首档请确认这是期望行为）"
           }
