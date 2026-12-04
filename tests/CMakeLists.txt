@@ -170,11 +170,23 @@ if(XIAOTU_NODE AND NOT EXISTS "${XIAOTU_NODE}")
   unset(XIAOTU_NODE CACHE)
   unset(XIAOTU_NODE)
 endif()
-find_program(XIAOTU_NODE NAMES node node.exe
-  HINTS
-    "$ENV{USERPROFILE}/nodejs-lts"
-    "$ENV{LOCALAPPDATA}/nodejs-lts"
-    "$ENV{ProgramFiles}/nodejs")
+# find_program 不会覆盖已存在的缓存项：上面 set(... "" CACHE) 已把同名变量定义成
+# 空串，直接 find_program(XIAOTU_NODE) 会跳过搜索，装了 node 也报"未找到"。
+# 因此自动查找用独立变量名，命中后 FORCE 写回 XIAOTU_NODE。
+if(NOT XIAOTU_NODE)
+  find_program(XIAOTU_NODE_AUTO NAMES node node.exe
+    HINTS
+      "$ENV{USERPROFILE}/nodejs-lts"
+      "$ENV{LOCALAPPDATA}/nodejs-lts"
+      "$ENV{ProgramFiles}/nodejs")
+  if(XIAOTU_NODE_AUTO)
+    set(XIAOTU_NODE "${XIAOTU_NODE_AUTO}" CACHE FILEPATH
+        "node 可执行文件路径；留空自动查找" FORCE)
+    unset(XIAOTU_NODE_AUTO CACHE)
+    unset(XIAOTU_NODE_AUTO)
+  endif()
+endif()
+
 if(XIAOTU_REQUIRE_WEB_TESTS AND NOT (XIAOTU_NODE AND EXISTS "${XIAOTU_NODE}"))
   message(FATAL_ERROR
     "已启用 XIAOTU_REQUIRE_WEB_TESTS，但未找到 node。\n"
