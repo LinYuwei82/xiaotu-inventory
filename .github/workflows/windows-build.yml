@@ -302,7 +302,7 @@ jobs:
         shell: bash
         run: |
           if [ -z "${{ vars.RELAYUP_REF }}" ]; then
-            echo "仓库变量 RELAYUP_REF 未设置（Settings → Variables），例如设为 v0.3.2" >&2
+            echo "仓库变量 RELAYUP_REF 未设置（Settings → Variables），例如设为 v0.4.0" >&2
             exit 2
           fi
           echo "relayup ref：${{ vars.RELAYUP_REF }}"
