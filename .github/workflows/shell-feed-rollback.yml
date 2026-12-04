@@ -47,12 +47,23 @@ jobs:
         run: |
           set -euo pipefail
           busy=0
-          while read -r id; do
-            [ -z "$id" ] && continue
-            names=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" \
-                      -q '.jobs[] | select(.status == "in_progress") | .runner_name // empty' || true)
-            if printf '%s\n' "$names" | grep -qx 'xiaotu-12600k'; then busy=1; break; fi
-          done < <(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?status=in_progress&per_page=30" -q '.workflow_runs[].id')
+          # ① runner 级：12600K 正在跑作业。runs 列表相对 job 状态有滞后，这条兜底。
+          if [ "$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners" \
+                  -q '.runners[] | select(.name == "xiaotu-12600k") | .busy' || true)" = "true" ]; then
+            busy=1
+          fi
+          # ② 作业级：已排队/进行中的作业占了 12600K，否则两次触发会同时选中同一台。
+          #    排队的作业 runner_name 还是 null，只能按 labels 判；runs 不能用 ?status=
+          #    服务端过滤（实测刚入队的 run 查不到），改为客户端筛 queued/in_progress。
+          if [ "$busy" = "0" ]; then
+            while read -r id; do
+              [ -z "$id" ] && continue
+              hits=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" \
+                        -q '.jobs[] | select(.status == "queued" or .status == "in_progress") | select((.labels // []) | index("windows-12600k")) | .id' || true)
+              if [ -n "$hits" ]; then busy=1; break; fi
+            done < <(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=30" \
+                       -q '.workflow_runs[] | select(.status == "queued" or .status == "in_progress") | .id' || true)
+          fi
           if [ "$busy" = "1" ]; then
             echo 'runner=["self-hosted","windows-xiaotu"]' >> "$GITHUB_OUTPUT"
             echo "12600K 忙，回落到 H255（windows-xiaotu）"
