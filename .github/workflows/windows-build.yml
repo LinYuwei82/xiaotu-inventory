@@ -80,6 +80,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Configure 用 -DXIAOTU_REQUIRE_WEB_TESTS=ON 把「前端测试被跳过」判红，
+      # 所以必须保证 node 在 PATH 上：托管 macos runner 没有，自托管 Windows
+      # 取决于装的 node 在用户目录还是系统目录。这里显式装，不依赖机器状态。
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Show tool versions
+        shell: bash
+        run: echo "node=$(node -v) npm=$(npm -v)"
+
       # GitHub 托管 runner 默认没有把 cl.exe 放进 PATH，而仓库的 Windows 预设
       # 用 Ninja。这个 action 只调用 runner 自带的 vcvars64.bat 设置 MSVC 环境，
       # 不安装额外工具链；CMake、Ninja 均由 windows-latest 预装。
@@ -252,6 +264,17 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+
+      # 同 windows 作业：Configure 开了 XIAOTU_REQUIRE_WEB_TESTS，托管 macOS
+      # runner 的 node 只在 tool cache 里、不在 PATH，必须显式装。
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Show tool versions
+        shell: bash
+        run: echo "node=$(node -v) npm=$(npm -v)"
 
       - name: 计算构建号
         shell: bash

@@ -98,6 +98,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      # 构建步带 -DXIAOTU_REQUIRE_WEB_TESTS=ON（缺 node 直接 Configure 判红）。
+      # 自托管 runner 是服务身份，只吃系统 PATH：机器上 node 若装在用户目录就
+      # 找不到，1.0.42 之后 Windows build 连红四轮就是这个。这里显式装，
+      # 让发布不取决于哪台机器接活、也不取决于那台机器装过什么。
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Show tool versions
+        shell: bash
+        run: echo "node=$(node -v) npm=$(npm -v)"
+
       - name: 校验 guard / manifest_v2 未被单独改动
         shell: bash
         run: |
