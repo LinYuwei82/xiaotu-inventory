@@ -373,12 +373,12 @@ jobs:
           $rolloutRaw = '${{ inputs.rollout }}'.Trim()
           if (-not $rolloutRaw) { $rolloutRaw = '${{ vars.RELEASE_ROLLOUT_PERCENT }}'.Trim() }
           if (-not $rolloutRaw) {
-            Write-Host "未指定灰度比例：请设仓库变量 RELEASE_ROLLOUT_PERCENT（首档建议 10），或手动触发时填 rollout 输入。" >&2
-            Write-Host "不回退到默认值——manifest_v2.py generate 默认 100，那是全量发布。" >&2
+            Write-Host "未指定灰度比例：请设仓库变量 RELEASE_ROLLOUT_PERCENT（首档建议 10），或手动触发时填 rollout 输入。"
+            Write-Host "不回退到默认值——manifest_v2.py generate 默认 100，那是全量发布。"
             exit 1
           }
           if ($rolloutRaw -notmatch '^[0-9]+$' -or [int]$rolloutRaw -gt 100) {
-            Write-Host "灰度比例非法：'$rolloutRaw'（必须是 0–100 的整数，0 = 停量，只放行白名单）" >&2
+            Write-Host "灰度比例非法：'$rolloutRaw'（必须是 0–100 的整数，0 = 停量，只放行白名单）"
             exit 1
           }
           "ROLLOUT=$rolloutRaw" | Out-File -FilePath $env:GITHUB_ENV -Append
