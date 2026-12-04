@@ -1,0 +1,79 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}h1{border-bottom:2px solid #eee;padding-bottom:8px}h2{margin-top:1.5em;color:#111}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}th{background:#f6f8fa}code{background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:.9em}pre{background:#f6f8fa;padding:12px 16px;border-radius:6px;overflow-x:auto}pre code{background:none;padding:0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:0 16px;color:#666}</style></head><body><h2>小兔进销存 1.0.43</h2>
+<blockquote>
+<p><strong>本版只有 Windows 产物；macOS 段保持线上 1.0.41 / build 38 不变。</strong></p>
+</blockquote>
+<h3>本次更新</h3>
+<ul>
+<li><strong>随包更新器（relayup）升级到 v0.4.0</strong>：支持 v3 统一信封的更新清单（签名封在清单里，不再依赖独立的签名文件）。这是切换 relayup feed 的前置条件——只有 1.0.43 及以后的客户端读得到新格式 feed。</li>
+<li><strong>灰度判定改为「白名单优先 + 随机兜底」</strong>：命中内测白名单的设备一定收到更新，名单外仍按 <code>install_id + build</code> 稳定分桶；界面与日志会显示命中原因（<code>WHITELIST</code> / <code>RANDOM</code> / <code>MANDATORY</code>）。</li>
+<li><strong>停量档更硬</strong>：放量比例设为 0 时只放行白名单，连「最低支持版本」的强推也不再生效，用于出问题时的确定止血。</li>
+<li><strong>更新包体清理</strong>：下载目录按版本目录级保留，历史包与中断残留的 <code>.part</code> 自动回收；恢复时发现残留包的大小或 SHA256 不符会清掉重下，不会拿坏包去装。</li>
+<li>业务功能与数据库 schema 无变更（仍为 v40）。</li>
+</ul>
+<h3>受影响范围</h3>
+<table>
+<thead>
+<tr>
+<th>当前版本</th>
+<th>升级到 1.0.43 的方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows 1.0.42（安装版）</td>
+<td>自动更新；会完整安装一次并重启（正常）</td>
+</tr>
+<tr>
+<td>Windows 1.0.42（绿色版）</td>
+<td>自动整树更新</td>
+</tr>
+<tr>
+<td>Windows 1.0.41 及更早</td>
+<td>建议手动安装一次 1.0.43（1.0.36 / 1.0.37 内置更新器在中文安装路径下会失败，必须手动）</td>
+</tr>
+<tr>
+<td>macOS 任意版本</td>
+<td>本次无变更，不推送</td>
+</tr>
+</tbody>
+</table>
+<h3>构建与分发</h3>
+<ul>
+<li>Windows 1.0.43，构建号 <code>40</code>（tag <code>xiaotu-v1.0.43+40</code>），分档放量（首档 10%，白名单 + 随机兜底）。</li>
+<li>壳清单为 <code>setup</code> + <code>shell-tree</code>，不含 <code>shell</code>。</li>
+<li>Windows 安装包与绿色包仍为未签名分发；SmartScreen 提示属预期，选择「更多信息 → 仍要运行」即可。</li>
+</ul>
+<h3>下载</h3>
+<table>
+<thead>
+<tr>
+<th>平台</th>
+<th>文件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.43-win64-setup.exe</code>（推荐）</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-1.0.43-win64-portable.zip</code>（绿色版）</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><code>xiaotu-shell-1.0.43-win64-tree.zip</code>（壳整树更新产物）</td>
+</tr>
+</tbody>
+</table>
+<h3>校验</h3>
+<pre><code># 主清单：https://dl.xiaotu.online/xiaotu/updates/stable/manifest.json
+# 壳清单：https://dl.xiaotu.online/xiaotu/updates/stable/shell/manifest.json
+# 包体 SHA256 在 CI 出包后补入本节（NOTES_ONLY=true 只重传说明页，不重出包）
+</code></pre>
+<h3>升级说明</h3>
+<ul>
+<li>Windows 安装版更新时窗口会关闭、短暂无界面、然后自动重开，这是完整安装的正常过程，不要手动结束安装程序或断电。</li>
+<li>本版起才具备把 relayup feed 切到 v3 信封的条件；新 feed 在 1.0.43 铺开之后再投，1.0.42 及更早客户端不受影响（仍通过主清单与下载页获取更新）。</li>
+</ul>
+</body></html>
