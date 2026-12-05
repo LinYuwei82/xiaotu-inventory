@@ -140,12 +140,24 @@ def test_gen_build_synced() -> None:
           f"gen_build.py 与三仓同步版本不一致（{digest}，期望 {GEN_BUILD_MD5}）")
 
 
+def _expected_guard_runtime_files(entry: str) -> set[str]:
+    """guard/manifest_v2 台账必须覆盖入口及全部运行时模块。"""
+    if entry not in ("guard", "manifest_v2"):
+        return set()
+    runtime_dir = REPO / "tools" / "release" / "guard_lib"
+    modules = {"tools/release/guard.py", "tools/release/manifest_v2.py"}
+    modules.update(path.relative_to(REPO).as_posix()
+                   for path in sorted(runtime_dir.glob("*.py")))
+    return modules
+
+
 def test_shared_hashes() -> None:
     for name in SHARED_HASH_FILES:
         path = REPO / "tools" / "release" / name
         if not path.is_file():
             check(False, f"缺少 tools/release/{name}")
             continue
+        covered: list[str] = []
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
@@ -155,6 +167,7 @@ def test_shared_hashes() -> None:
                 check(False, f"{name} 行格式错误：{line!r}")
                 continue
             expected, rel = parts[0].lower(), parts[1].strip()
+            covered.append(rel)
             target = REPO / rel
             if not target.is_file():
                 check(False, f"{name} 指向的文件不存在：{rel}")
@@ -164,6 +177,15 @@ def test_shared_hashes() -> None:
                 target.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             check(actual == expected,
                   f"{name}: {rel} SHA-256 不一致（期望 {expected}，实际 {actual}）")
+        entry = name.removesuffix(".sha256")
+        expected_files = _expected_guard_runtime_files(entry)
+        covered_set = set(covered)
+        duplicates = sorted({rel for rel in covered if covered.count(rel) > 1})
+        missing = expected_files - covered_set
+        extra = covered_set - expected_files if expected_files else set()
+        check(not missing, f"{name} 缺少运行时文件台账：{sorted(missing)}")
+        check(not extra, f"{name} 含非运行时文件：{sorted(extra)}")
+        check(not duplicates, f"{name} 含重复路径：{duplicates}")
 
 
 def _version_tuple(version: str) -> tuple[int, ...]:
