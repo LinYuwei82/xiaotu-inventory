@@ -46,6 +46,14 @@ on:
         description: 删除线上同名但未被清单引用的孤儿产物（上次失败重跑时手动勾选）
         type: boolean
         default: false
+      server_whitelist:
+        description: 服务端清单专用白名单（install_id，逗号分隔；留空则回退 deploy/rollout_whitelist.txt）
+        required: false
+        default: ""
+      shell_whitelist:
+        description: 壳清单专用白名单（install_id，逗号分隔；留空则回退 deploy/rollout_whitelist.txt）
+        required: false
+        default: ""
 
 permissions:
   contents: write   # 创建/更新 GitHub Release 需要写权限（Gitee 走 GITEE_TOKEN）
@@ -475,15 +483,34 @@ jobs:
             --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # 灰度白名单：命中名单的设备无视 rollout_percent（含 0）都收到更新。
+          # 服务端清单与壳清单的 install_id 形状不同，分别由两个输入指定；
+          # 未指定时回退到 deploy/rollout_whitelist.txt（兼容旧的单一文件）。
           # manifest_whitelist.py 会先验原签名再重签，因此这一步之后必须重新 verify。
+          $serverWl = '${{ inputs.server_whitelist }}'.Trim()
+          $shellWl = '${{ inputs.shell_whitelist }}'.Trim()
           $wlFile = 'deploy/rollout_whitelist.txt'
-          if (Test-Path -LiteralPath $wlFile) {
-            foreach ($m in @('dist/manifest.json', 'dist/shell/manifest.json')) {
-              Write-Host "写入灰度白名单：$m ← $wlFile"
-              python tools/package/manifest_whitelist.py --manifest $m --key $keyPath `
-                --file $wlFile --platform windows --rollout $rolloutRaw --out $m
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $targets = @(
+            @{ Path = 'dist/manifest.json'; Label = '服务端'; Ids = $serverWl }
+            @{ Path = 'dist/shell/manifest.json'; Label = '壳'; Ids = $shellWl }
+          )
+          $whitelistApplied = $false
+          foreach ($t in $targets) {
+            if ($t.Ids) {
+              Write-Host "写入灰度白名单：$($t.Path) ← $($t.Label)指定：$($t.Ids)"
+              python tools/package/manifest_whitelist.py --manifest $t.Path --key $keyPath `
+                --add $t.Ids --platform windows --rollout $rolloutRaw --out $t.Path
+            } elseif (Test-Path -LiteralPath $wlFile) {
+              Write-Host "写入灰度白名单：$($t.Path) ← $wlFile（未指定$($t.Label)专用白名单）"
+              python tools/package/manifest_whitelist.py --manifest $t.Path --key $keyPath `
+                --file $wlFile --platform windows --rollout $rolloutRaw --out $t.Path
+            } else {
+              Write-Host "未提供白名单：$($t.Path) 仅按 rollout 分桶"
+              continue
             }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $whitelistApplied = $true
+          }
+          if ($whitelistApplied) {
             python tools/release/manifest_v2.py verify `
               --manifest dist/manifest.json --key $keyPath `
               --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
@@ -494,8 +521,6 @@ jobs:
               --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
               --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            Write-Host "未找到 $wlFile：清单不带白名单，rollout 起始即对全量分桶生效（首档请确认这是期望行为）"
           }
           $pubHex = (python tools/release/manifest_v2.py pubkey --key $keyPath) -replace '.*：', ''
           "PUB_HEX=$pubHex" | Out-File -FilePath $env:GITHUB_ENV -Append
