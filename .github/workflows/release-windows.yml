@@ -402,6 +402,10 @@ jobs:
           }
           "ROLLOUT=$rolloutRaw" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "本次发布灰度首档：$rolloutRaw%"
+          # manifest_v2.py generate 只接受 1–100；rollout=0（停量、仅白名单放行）
+          # 由后面的 manifest_whitelist.py 写入，因此生成阶段先用 1 占位。
+          $rolloutGen = if ([int]$rolloutRaw -eq 0) { '1' } else { $rolloutRaw }
+          if ([int]$rolloutRaw -eq 0) { Write-Host '生成阶段用 1% 占位，最终由白名单步骤写成 0%（仅白名单放行）' }
           New-Item -ItemType Directory -Force dist | Out-Null
           $keyPath = Join-Path $env:RUNNER_TEMP 'update_signing.pem'
           [IO.File]::WriteAllText($keyPath, $env:XIAOTU_UPDATE_SIGNING_KEY.Replace("`n", "`r`n"))
@@ -430,7 +434,7 @@ jobs:
           python tools/release/manifest_v2.py generate `
             --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
             --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-            --rollout $rolloutRaw `
+            --rollout $rolloutGen `
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "portable=dist/xiaotu-inventory-$v-win64.zip" `
             --key $keyPath --out dist/manifest.json @prevArgs @notesArgs
@@ -472,7 +476,7 @@ jobs:
           python tools/release/manifest_v2.py generate `
             --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
             --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-            --rollout $rolloutRaw `
+            --rollout $rolloutGen `
             --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
             --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip" `
             --key $keyPath --out dist/shell/manifest.json @notesArgs
