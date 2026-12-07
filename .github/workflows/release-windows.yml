@@ -38,6 +38,14 @@ on:
         description: 灰度首档比例 0–100（留空则读仓库变量 RELEASE_ROLLOUT_PERCENT；两者都空时作业失败，不静默全量）
         required: false
         default: ""
+      server_whitelist:
+        description: 服务端清单专用白名单（install_id，逗号分隔；留空则回退 deploy/rollout_whitelist.txt）
+        required: false
+        default: ""
+      shell_whitelist:
+        description: 壳清单专用白名单（install_id，逗号分隔；留空则回退 deploy/rollout_whitelist.txt）
+        required: false
+        default: ""
       dry_run:
         description: 只构建与 guard，不上传、不写清单
         type: boolean
@@ -384,7 +392,9 @@ jobs:
             -Build '${{ env.BUILD }}' `
             -Channel '${{ inputs.channel || 'stable' }}' `
             -RolloutInput '${{ inputs.rollout }}' `
-            -RolloutVariable '${{ vars.RELEASE_ROLLOUT_PERCENT }}'
+            -RolloutVariable '${{ vars.RELEASE_ROLLOUT_PERCENT }}' `
+            -ServerWhitelist '${{ inputs.server_whitelist }}' `
+            -ShellWhitelist '${{ inputs.shell_whitelist }}'
 
       # 失败重跑时，上一次可能已把 setup/zip 传成 immutable 对象但没写清单；
       # 同名不同内容会被 guard preflight 拒绝。只在手动勾选时删除本次版本对应的

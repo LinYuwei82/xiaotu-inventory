@@ -3,7 +3,9 @@
   [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Build,
   [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Channel,
   [AllowEmptyString()][string]$RolloutInput = '',
-  [AllowEmptyString()][string]$RolloutVariable = ''
+  [AllowEmptyString()][string]$RolloutVariable = '',
+  [AllowEmptyString()][string]$ServerWhitelist = '',
+  [AllowEmptyString()][string]$ShellWhitelist = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +23,12 @@ if ($rolloutRaw -notmatch '^[0-9]+$' -or [int]$rolloutRaw -gt 100) {
 }
 "ROLLOUT=$rolloutRaw" | Out-File -FilePath $env:GITHUB_ENV -Append
 Write-Host "本次发布灰度首档：$rolloutRaw%"
+# manifest_v2.py generate 只接受 1–100；rollout=0（停量、仅白名单放行）
+# 由后面的 manifest_whitelist.py 写入，因此生成阶段先用 1 占位。
+$rolloutGen = if ([int]$rolloutRaw -eq 0) { '1' } else { $rolloutRaw }
+if ([int]$rolloutRaw -eq 0) {
+  Write-Host '生成阶段用 1% 占位，最终由白名单步骤写成 0%（仅白名单放行）'
+}
 New-Item -ItemType Directory -Force dist | Out-Null
 $keyPath = Join-Path $env:RUNNER_TEMP 'update_signing.pem'
 [IO.File]::WriteAllText($keyPath, $env:XIAOTU_UPDATE_SIGNING_KEY.Replace("`n", "`r`n"))
@@ -49,7 +57,7 @@ try {
 python tools/release/manifest_v2.py generate `
   --product xiaotu --channel $Channel --platform windows `
   --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-  --rollout $rolloutRaw `
+  --rollout $rolloutGen `
   --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
   --artifact "portable=dist/xiaotu-inventory-$v-win64.zip" `
   --key $keyPath --out dist/manifest.json @prevArgs @notesArgs
@@ -91,7 +99,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python tools/release/manifest_v2.py generate `
   --product xiaotu --channel $Channel --platform windows `
   --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-  --rollout $rolloutRaw `
+  --rollout $rolloutGen `
   --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
   --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip" `
   --key $keyPath --out dist/shell/manifest.json @notesArgs
@@ -102,27 +110,44 @@ python tools/release/manifest_v2.py verify `
   --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # 灰度白名单：命中名单的设备无视 rollout_percent（含 0）都收到更新。
+# 服务端清单与壳清单的 install_id 形状不同，分别由两个参数指定；
+# 未指定时回退到 deploy/rollout_whitelist.txt（兼容旧的单一文件）。
 # manifest_whitelist.py 会先验原签名再重签，因此这一步之后必须重新 verify。
 $wlFile = 'deploy/rollout_whitelist.txt'
-if (Test-Path -LiteralPath $wlFile) {
-  foreach ($m in @('dist/manifest.json', 'dist/shell/manifest.json')) {
-    Write-Host "写入灰度白名单：$m ← $wlFile"
-    python tools/package/manifest_whitelist.py --manifest $m --key $keyPath `
-      --file $wlFile --platform windows --rollout $rolloutRaw --out $m
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$targets = @(
+  @{ Path = 'dist/manifest.json'; Label = '服务端'; Ids = $ServerWhitelist.Trim() }
+  @{ Path = 'dist/shell/manifest.json'; Label = '壳'; Ids = $ShellWhitelist.Trim() }
+)
+foreach ($t in $targets) {
+  if ($t.Ids) {
+    Write-Host "写入灰度白名单：$($t.Path) ← $($t.Label)指定：$($t.Ids)"
+    python tools/package/manifest_whitelist.py --manifest $t.Path --key $keyPath `
+      --add $t.Ids --platform windows --rollout $rolloutRaw --out $t.Path
+  } elseif (Test-Path -LiteralPath $wlFile) {
+    Write-Host "写入灰度白名单：$($t.Path) ← $wlFile（未指定$($t.Label)专用白名单）"
+    python tools/package/manifest_whitelist.py --manifest $t.Path --key $keyPath `
+      --file $wlFile --platform windows --rollout $rolloutRaw --out $t.Path
+  } elseif ([int]$rolloutRaw -eq 0) {
+    # 没有白名单文件时也必须把 generate 的 1% 占位改回 0，否则停量档会误放量。
+    Write-Host "未提供白名单且未找到 $wlFile：$($t.Path) 写回 rollout=0（无白名单放行）"
+    python tools/package/manifest_whitelist.py --manifest $t.Path --key $keyPath `
+      --platform windows --rollout $rolloutRaw --out $t.Path
+  } else {
+    Write-Host "未提供白名单：$($t.Path) 仅按 rollout=$rolloutRaw 分桶"
+    continue
   }
-  python tools/release/manifest_v2.py verify `
-    --manifest dist/manifest.json --key $keyPath `
-    --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-    --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  python tools/release/manifest_v2.py verify `
-    --manifest dist/shell/manifest.json --key $keyPath `
-    --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-    --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-} else {
-  Write-Host "未找到 $wlFile：清单不带白名单，rollout 起始即对全量分桶生效（首档请确认这是期望行为）"
 }
+# 无论是否写入白名单都重新验签，确保 0% 占位修正及两份最终清单可用。
+python tools/release/manifest_v2.py verify `
+  --manifest dist/manifest.json --key $keyPath `
+  --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
+  --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+python tools/release/manifest_v2.py verify `
+  --manifest dist/shell/manifest.json --key $keyPath `
+  --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
+  --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $pubHex = (python tools/release/manifest_v2.py pubkey --key $keyPath) -replace '.*：', ''
 "PUB_HEX=$pubHex" | Out-File -FilePath $env:GITHUB_ENV -Append

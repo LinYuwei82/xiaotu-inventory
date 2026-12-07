@@ -1,5 +1,8 @@
 #pragma once
 
+// WIN32_LEAN_AND_MEAN 下需先引入 objbase.h，为 WebView2.h 提供 COM 声明。
+#include <objbase.h>
+
 #include <WebView2.h>
 
 #include <string>

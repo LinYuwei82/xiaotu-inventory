@@ -1,15 +1,13 @@
-# 灰度白名单：一行一个 install_id，# 开头为注释。
+# 灰度白名单说明
 #
-# 命中白名单的设备无论 rollout_percent 是多少（含 0）都会收到更新；
-# 名单之外的设备仍按 rollout_percent 随机分桶。清单由发布脚本读取本文件后签名，
-# 因此改完名单必须重新发布/重签清单，不能只改本文件。
+# Windows 发布不再从本文件读取白名单：release-windows.yml 提供两个显式输入
+#   server_whitelist  服务端清单（形状 server:<数据目录>）
+#   shell_whitelist   壳清单（install_id GUID）
+# 两者必须显式传入，不再依赖本文件回退。
+#
+# 保留本文件是为了兼容：仅当两个输入都留空且本文件存在时，才会把本文件内容
+# 写入两份清单。为避免误命中，这里不再保留任何 install_id，只留注释。
 #
 # 获取 install_id：
 #   macOS：defaults read com.simem.xiaotu XiaotuInstallID
 #   Windows：%LOCALAPPDATA%\com.simem.xiaotu\updater_win.json 里的 install_id
-#
-# 当前：本机 macOS + 12600K 内测机。追加内测用户时直接加行，注释可说明设备。
-# macOS 本机
-46BF5ECF-30BA-42D1-8799-84FBE5704317
-# 12600K（i5-12600K / 192.168.2.200）
-f631a7e4-f568-4a15-a40c-82309f229c28
