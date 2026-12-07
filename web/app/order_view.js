@@ -3,9 +3,7 @@
  */
 import { escapeHtml, money, qtyText } from "./core_format.js";
 
-  // 开单页骨架：表头字段 + 明细表 + 转出库卡片 + 列表卡片。
-  export function orderPageHtml(config) {
-    const docType = config.docType;
+  function orderPageHeadHtml(config) {
     return `
       <div class="page-head">
         <div>
@@ -13,7 +11,21 @@ import { escapeHtml, money, qtyText } from "./core_format.js";
           <p class="page-sub">${escapeHtml(config.subtitle)}</p>
         </div>
         <button class="btn" data-role="refresh">刷新</button>
-      </div>
+      </div>`;
+  }
+
+  function orderSalespersonFieldHtml(docType) {
+    return docType === "SAL_ORDER"
+      ? `<label class="field"><span>业务员</span>
+          <select data-role="salesperson">
+            <option value="0">未指定</option>
+          </select>
+        </label>`
+      : "";
+  }
+
+  function orderFormCardHtml(config) {
+    return `
       <div class="card">
         <form class="doc-form" data-role="form">
           <div class="doc-head">
@@ -26,15 +38,7 @@ import { escapeHtml, money, qtyText } from "./core_format.js";
             <label class="field"><span>${escapeHtml(config.partnerLabel)}</span>
               <select data-role="customer"></select>
             </label>
-            ${
-              docType === "SAL_ORDER"
-                ? `<label class="field"><span>业务员</span>
-                    <select data-role="salesperson">
-                      <option value="0">未指定</option>
-                    </select>
-                  </label>`
-                : ""
-            }
+            ${orderSalespersonFieldHtml(config.docType)}
           </div>
           <div class="doc-remark">
             <label class="field"><span>备注</span>
@@ -49,7 +53,11 @@ import { escapeHtml, money, qtyText } from "./core_format.js";
             <button class="btn" type="button" data-role="cancel-edit" hidden>取消编辑</button>
           </div>
         </form>
-      </div>
+      </div>`;
+  }
+
+  function orderConvertCardHtml(config) {
+    return `
       <div class="card" data-role="convert-card" hidden>
         <div class="card-head">
           <h3>${escapeHtml(config.convertTitle)}</h3>
@@ -70,8 +78,18 @@ import { escapeHtml, money, qtyText } from "./core_format.js";
           )}</button>
           <button class="btn" type="button" data-role="convert-cancel">取消</button>
         </div>
-      </div>
-      <div class="card" data-role="doc-list"></div>`;
+      </div>`;
+  }
+
+  // 开单页骨架：表头字段 + 明细表 + 转出库卡片 + 列表卡片。
+  export function orderPageHtml(config) {
+    return (
+      orderPageHeadHtml(config) +
+      orderFormCardHtml(config) +
+      orderConvertCardHtml(config) +
+      `
+      <div class="card" data-role="doc-list"></div>`
+    );
   }
 
   // 明细表头：商品、数量、单价、金额与操作列。

@@ -43,29 +43,29 @@ std::int64_t count_rows(xiaotu::Db& db, const std::string& sql) {
   return value;
 }
 
-}  // namespace
-
-int main() {
-  const std::filesystem::path dir =
-      std::filesystem::temp_directory_path() /
-      ("xiaotu-opening-" + std::to_string(std::rand()));
-  std::filesystem::create_directories(dir);
-  {
-    xiaotu::Db db(dir / "app.db");
+struct OpeningContext {
+  xiaotu::Db db;
+  xiaotu::gen::ItemRow item;
+  xiaotu::gen::CustomerRow customer;
+  xiaotu::gen::SupplierRow supplier;
+  explicit OpeningContext(const std::filesystem::path& dir) : db(dir / "app.db") {
     xiaotu::migrate(db);
     check(db.schema_version() == 40, "schema 应为 v40");
-
     xiaotu::gen::ItemService items(db);
-    const auto item = items.create(xiaotu::gen::ItemRow{.code = "OP001", .name = "期初商品"});
+    item = items.create(xiaotu::gen::ItemRow{.code = "OP001", .name = "期初商品"});
     xiaotu::gen::CustomerService customers(db);
-    const auto customer =
-        customers.create(xiaotu::gen::CustomerRow{.code = "OPC", .name = "期初客户"});
+    customer = customers.create(xiaotu::gen::CustomerRow{.code = "OPC", .name = "期初客户"});
     xiaotu::gen::SupplierService suppliers(db);
-    const auto supplier =
-        suppliers.create(xiaotu::gen::SupplierRow{.code = "OPS", .name = "期初供应商"});
+    supplier = suppliers.create(xiaotu::gen::SupplierRow{.code = "OPS", .name = "期初供应商"});
+  }
+};
 
+static void check_stock_opening(OpeningContext& c) {
+  auto& db = c.db;
+  auto& item = c.item;
+  xiaotu::OpeningReport report;
     // 成本单价为空必须整批拒绝，且不写入任何单据。
-    auto report = xiaotu::import_opening(
+    report = xiaotu::import_opening(
         db, xiaotu::OpeningKind::Stock,
         xlsx({"仓库编码", "商品编码", "数量", "成本单价（元）"},
              {{"MAIN", "OP001", "5", ""}}),
@@ -136,6 +136,13 @@ int main() {
         "stock.xlsx");
     check(!report.ok(), "已有库存流水后应拒绝再次导入期初");
 
+}
+
+static void check_partner_openings(OpeningContext& c) {
+  auto& db = c.db;
+  auto& customer = c.customer;
+  auto& supplier = c.supplier;
+  xiaotu::OpeningReport report;
     // 应收 / 应付期初：写 ar_ap_entry 并打期初标记，doc_id 为 0。
     report = xiaotu::import_opening(
         db, xiaotu::OpeningKind::Receivable,
@@ -198,6 +205,11 @@ int main() {
         "ar.xlsx");
     check(!report.ok(), "应收期初重复导入应拒绝");
 
+}
+
+static void check_fund_opening(OpeningContext& c) {
+  auto& db = c.db;
+  xiaotu::OpeningReport report;
     // 资金账户期初：更新已有账户的期初余额，不新建记录。
     std::string account_code;
     db.read([&](xiaotu::Conn& conn) {
@@ -222,6 +234,20 @@ int main() {
         db, xiaotu::OpeningKind::Fund,
         xlsx({"账户编码", "期初余额（元）"}, {{account_code, "1.00"}}), "fund.xlsx");
     check(!report.ok(), "资金账户期初重复导入应拒绝");
+}
+
+}  // namespace
+
+int main() {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() /
+      ("xiaotu-opening-" + std::to_string(std::rand()));
+  std::filesystem::create_directories(dir);
+  {
+    OpeningContext c(dir);
+    check_stock_opening(c);
+    check_partner_openings(c);
+    check_fund_opening(c);
   }
   std::error_code error;
   std::filesystem::remove_all(dir, error);

@@ -4,8 +4,8 @@
  * 由 core.js 拆出；所有后端读写都从这里出入。
  */
 import { askConfirm } from "./core_dialog.js";
-import { flushActiveDraft, stopDraftTimer } from "./core_draft.js";
-import { API_BASE, EDITION_CAPS, state } from "./core_state.js";
+import { API_BASE } from "./core_state.js";
+import { buildRequestOptions, fetchJson, throwHttpError } from "./core_api_transport.js";
 
   /**
    * 401 会话过期时的 UI 回调。由 boot 在启动时注册，
@@ -54,44 +54,15 @@ import { API_BASE, EDITION_CAPS, state } from "./core_state.js";
     }
   }
   export async function apiRequest(method, path, body) {
-    const options = /** @type {RequestInit & {headers: Record<string, string>}} */ ({
-      method,
-      credentials: "include",
-      headers: {},
-    });
-    if (EDITION_CAPS) {
-      options.headers["X-API-Version"] = String(EDITION_CAPS.api_version);
-    }
-    if (state.csrf && method !== "GET") {
-      options.headers["X-CSRF-Token"] = state.csrf;
-    }
-    if (body !== undefined) {
-      options.headers["Content-Type"] = "application/json";
-      options.body = JSON.stringify(body);
-    }
+    const options = buildRequestOptions(method, body);
     // 统一 15 秒超时；超时与网络错误的自动重试原样重发同一个 options，
     // 请求体里的 request_id 不变，幂等键复用，重试不会出第二张单。
     for (;;) {
-      const controller = typeof AbortController === "function" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), API_TIMEOUT_MS) : 0;
-      let response = null;
-      let payload = null;
-      let failure = null;
-      try {
-        response = await fetch(
-          API_BASE + path,
-          controller ? { ...options, signal: controller.signal } : options
-        );
-        try {
-          payload = await response.json();
-        } catch (error) {
-          payload = null;
-        }
-      } catch (error) {
-        failure = error;
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+      const { response, payload, failure } = await fetchJson(
+        API_BASE + path,
+        options,
+        API_TIMEOUT_MS
+      );
       if (failure) {
         const timedOut = Boolean(failure && failure.name === "AbortError");
         if (method === "GET") {
@@ -112,31 +83,18 @@ import { API_BASE, EDITION_CAPS, state } from "./core_state.js";
         throw error;
       }
       if (!response.ok) {
-        if (
-          response.status === 401 &&
-          state.current &&
-          path !== "/api/login" &&
-          path !== "/api/session"
-        ) {
-          // 会话过期：先把当前表单落到本地，重新登录后可接着填。
-          flushActiveDraft();
-          stopDraftTimer();
-          if (unauthorizedHandler) unauthorizedHandler("登录已过期，请重新登录");
-        }
-        const message = payload && payload.message ? payload.message : "HTTP " + response.status;
-        const error = apiError(message);
-        error.status = response.status;
-        error.code = payload && payload.code;
-        throw error;
+        throwHttpError(response, payload, method, path, unauthorizedHandler);
       }
-      if (method === "GET") {
-        const plain = path.split("?")[0];
-        if (plain === "/api/customers" || plain === "/api/suppliers") {
-          return filterMergedTraders(plain, payload);
-        }
-      }
-      return payload;
+      return filteredTraderPayload(method, path, payload);
     }
+  }
+
+  // 客户/供应商列表在读取侧合并已合并档案；其余请求原样返回。
+  function filteredTraderPayload(method, path, payload) {
+    if (method !== "GET") return payload;
+    const plain = path.split("?")[0];
+    if (plain !== "/api/customers" && plain !== "/api/suppliers") return payload;
+    return filterMergedTraders(plain, payload);
   }
 
   // 已合并档案：partner 层记录 merged_into，客户下拉与列表按伙伴 id 隐藏；

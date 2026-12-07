@@ -135,8 +135,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_verify(args: argparse.Namespace) -> int:
-    envelope = json.loads(Path(args.manifest).read_bytes())
+def _decode_envelope(envelope: object) -> tuple[bytes, bytes]:
     if not isinstance(envelope, dict) or "relayup" not in envelope:
         die("不是 v3 统一信封（缺少 relayup 字段，feed 应发布 seal 信封而非裸清单）")
     if envelope["relayup"] != ENVELOPE_VERSION:
@@ -147,27 +146,47 @@ def cmd_verify(args: argparse.Namespace) -> int:
     signature = decode_canonical_b64(envelope.get("signature_b64", ""), "signature_b64")
     if len(signature) != 64:
         die(f"签名长度应为 64 字节，实际 {len(signature)}")
+    return payload, signature
 
-    pub = manifest_v2.load_public_bytes(Path(args.pub))
-    if not manifest_v2.ed25519_verify(pub, payload, signature):
-        die("清单签名验证失败")
+
+def _decode_payload(payload: bytes) -> dict:
     body = json.loads(payload)
     for legacy in ("signature", "signature_url", "key_id"):
         if legacy in body:
             die(f"payload 根上不得出现 {legacy}")
+    return body
+
+
+def _verify_archive(args: argparse.Namespace, artifact_meta: dict) -> None:
+    if not artifact_meta.get("archive"):
+        die("清单未标记为整树归档")
+    expanded = artifact_meta.get("expanded_size")
+    actual_expanded = archive_expanded_size(Path(args.artifact))
+    if expanded != actual_expanded:
+        die(f"expanded_size 不一致：manifest={expanded} actual={actual_expanded}")
+
+
+def _verify_artifact(args: argparse.Namespace, artifact_meta: dict) -> None:
+    if not args.artifact:
+        return
+    expected = artifact_meta.get("sha256")
+    actual = sha256_file(Path(args.artifact))
+    if expected != actual:
+        die(f"产物哈希不一致：manifest={expected} actual={actual}")
+    if args.archive:
+        _verify_archive(args, artifact_meta)
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    envelope = json.loads(Path(args.manifest).read_bytes())
+    payload, signature = _decode_envelope(envelope)
+
+    pub = manifest_v2.load_public_bytes(Path(args.pub))
+    if not manifest_v2.ed25519_verify(pub, payload, signature):
+        die("清单签名验证失败")
+    body = _decode_payload(payload)
     artifact_meta = body.get("artifact") or {}
-    if args.artifact:
-        expected = artifact_meta.get("sha256")
-        actual = sha256_file(Path(args.artifact))
-        if expected != actual:
-            die(f"产物哈希不一致：manifest={expected} actual={actual}")
-        if args.archive:
-            if not artifact_meta.get("archive"):
-                die("清单未标记为整树归档")
-            expanded = artifact_meta.get("expanded_size")
-            actual_expanded = archive_expanded_size(Path(args.artifact))
-            if expanded != actual_expanded:
-                die(f"expanded_size 不一致：manifest={expanded} actual={actual_expanded}")
+    _verify_artifact(args, artifact_meta)
     declared = envelope.get("key_id")
     print(f"[relayup-manifest] envelope ok（key_id={declared or '未声明'}）")
     return 0

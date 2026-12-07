@@ -14,7 +14,7 @@ namespace xiaotu {
 
 void render_sales_summary(PrintReportContext& ctx) {
   const bool by_salesperson = ctx.target.key == "sales-salesperson";
-  const auto rows = ctx.services.reports.sales_summary(
+  const auto rows = ctx.services.sales_reports.sales_summary(
       ctx.filter, by_salesperson ? "salesperson" : "customer");
   std::int64_t total_net = 0;
   std::int64_t total_profit = 0;
@@ -79,8 +79,8 @@ void render_stock_ledger(PrintReportContext& ctx) {
       qty_direction_label(ctx.filter.qty_direction) + "；业务类型 " +
       (ctx.filter.biz_category.empty() ? std::string("全部")
                                        : stock_biz_category_label(ctx.filter.biz_category));
-  const auto ledger_rows = ctx.services.reports.stock_ledger(ctx.filter);
-  const auto ledger_totals = ctx.services.reports.stock_ledger_totals(ctx.filter);
+  const auto ledger_rows = ctx.services.stock_reports.stock_ledger(ctx.filter);
+  const auto ledger_totals = ctx.services.stock_reports.stock_ledger_totals(ctx.filter);
   if (ledger_totals.rows > static_cast<std::int64_t>(ledger_rows.size())) {
     ctx.render.subtitle += "；共 " + std::to_string(ledger_totals.rows) + " 行，本次仅含前 " +
                            std::to_string(ledger_rows.size()) + " 行";
@@ -107,7 +107,7 @@ void render_goods_flow(PrintReportContext& ctx) {
   std::int64_t flow_in = 0;
   std::int64_t flow_out = 0;
   std::int64_t flow_adjust = 0;
-  for (const auto& row : ctx.services.reports.goods_flow(ctx.filter)) {
+  for (const auto& row : ctx.services.stock_reports.goods_flow(ctx.filter)) {
     flow_in += row.in_amount_cents;
     flow_out += row.out_amount_cents;
     flow_adjust += row.adjust_amount_cents;
@@ -140,7 +140,7 @@ void render_inventory_summary(PrintReportContext& ctx) {
   std::int64_t sum_out = 0;
   std::int64_t sum_adjust = 0;
   std::int64_t sum_closing = 0;
-  for (const auto& row : ctx.services.reports.inventory_summary(ctx.filter)) {
+  for (const auto& row : ctx.services.stock_reports.inventory_summary(ctx.filter)) {
     sum_opening += row.opening_amount_cents;
     sum_in += row.in_amount_cents;
     sum_out += row.out_amount_cents;
@@ -175,7 +175,7 @@ void render_sales_profit(PrintReportContext& ctx) {
   std::int64_t revenue = 0;
   std::int64_t cost = 0;
   std::int64_t profit = 0;
-  for (const auto& row : ctx.services.reports.sales_profit(ctx.filter)) {
+  for (const auto& row : ctx.services.sales_reports.sales_profit(ctx.filter)) {
     revenue += row.revenue_cents;
     cost += row.cost_cents;
     profit += row.profit_cents;
@@ -199,8 +199,8 @@ void render_purchase_detail(PrintReportContext& ctx) {
                         dimension_label(ctx.filter.item_id, "商品") + "；" +
                         dimension_label(ctx.filter.warehouse_id, "仓库") +
                         "；退货数量与金额按负数冲减";
-  const auto rows = ctx.services.reports.purchase_detail(ctx.filter);
-  const auto totals = ctx.services.reports.purchase_detail_totals(ctx.filter);
+  const auto rows = ctx.services.purchase_reports.purchase_detail(ctx.filter);
+  const auto totals = ctx.services.purchase_reports.purchase_detail_totals(ctx.filter);
   if (totals.rows > static_cast<std::int64_t>(rows.size())) {
     ctx.render.subtitle += "；共 " + std::to_string(totals.rows) + " 行，本次仅含前 " +
                            std::to_string(rows.size()) + " 行";
@@ -228,7 +228,7 @@ void render_purchase_summary_supplier(PrintReportContext& ctx) {
                         dimension_label(ctx.filter.item_id, "商品") + "；" +
                         dimension_label(ctx.filter.warehouse_id, "仓库") +
                         "；按供应商汇总；均价 = 入库金额 ÷ 入库数量";
-  for (const auto& row : ctx.services.reports.purchase_summary_by_supplier(ctx.filter)) {
+  for (const auto& row : ctx.services.purchase_reports.purchase_summary_by_supplier(ctx.filter)) {
     ctx.render.rows.push_back({{"supplier", row.supplier},
                                {"in_qty", qty_text(row.in_qty)},
                                {"in_amount_cents", row.in_amount_cents},
@@ -239,7 +239,7 @@ void render_purchase_summary_supplier(PrintReportContext& ctx) {
                                 row.has_inbound ? nlohmann::json(row.avg_price_cents)
                                                 : nlohmann::json("—")}});
   }
-  const auto totals = ctx.services.reports.purchase_summary_totals(ctx.filter);
+  const auto totals = ctx.services.purchase_reports.purchase_summary_totals(ctx.filter);
   ctx.render.totals = {{"total_qty", qty_text(totals.qty)},
                        {"total_amount_text", print_money_text(totals.amount_cents)}};
 }
@@ -249,7 +249,7 @@ void render_purchase_summary_item(PrintReportContext& ctx) {
                         dimension_label(ctx.filter.supplier_id, "供应商") + "；" +
                         dimension_label(ctx.filter.warehouse_id, "仓库") +
                         "；按商品汇总；均价 = 入库金额 ÷ 入库数量";
-  for (const auto& row : ctx.services.reports.purchase_summary_by_item(ctx.filter)) {
+  for (const auto& row : ctx.services.purchase_reports.purchase_summary_by_item(ctx.filter)) {
     ctx.render.rows.push_back({{"item_code", row.item_code},
                                {"item_name", row.item_name},
                                {"spec", row.spec},
@@ -263,7 +263,7 @@ void render_purchase_summary_item(PrintReportContext& ctx) {
                                 row.has_inbound ? nlohmann::json(row.avg_price_cents)
                                                 : nlohmann::json("—")}});
   }
-  const auto totals = ctx.services.reports.purchase_summary_totals(ctx.filter);
+  const auto totals = ctx.services.purchase_reports.purchase_summary_totals(ctx.filter);
   ctx.render.totals = {{"total_qty", qty_text(totals.qty)},
                        {"total_amount_text", print_money_text(totals.amount_cents)}};
 }
@@ -274,7 +274,7 @@ void render_other_flow_summary(PrintReportContext& ctx) {
       dimension_label(ctx.filter.warehouse_id, "仓库") + "；业务类型 " +
       (ctx.filter.biz_category.empty() ? std::string("全部")
                                        : stock_biz_category_label(ctx.filter.biz_category));
-  for (const auto& row : ctx.services.reports.other_flow_summary(ctx.filter)) {
+  for (const auto& row : ctx.services.stock_reports.other_flow_summary(ctx.filter)) {
     ctx.render.rows.push_back({{"category", stock_biz_category_label(row.category)},
                                {"in_qty", qty_text(row.in_qty)},
                                {"in_amount_cents", row.in_amount_cents},
@@ -283,35 +283,55 @@ void render_other_flow_summary(PrintReportContext& ctx) {
   }
 }
 
+namespace {
+
+std::int64_t fund_account_id(const std::string& account_param) {
+  if (account_param == "all") return -1;
+  if (account_param.empty()) return 0;
+  return parse_id(account_param);
+}
+
+std::string fund_account_label(std::int64_t account_id) {
+  if (account_id < 0) return "全部账户";
+  if (account_id == 0) return "未指定账户";
+  return "ID " + std::to_string(account_id);
+}
+
+std::string fund_method_label(const std::string& method) {
+  struct Label {
+    const char* key;
+    const char* text;
+  };
+  static constexpr Label kLabels[] = {
+      {"CASH", "现金"}, {"BANK", "银行"}, {"WECHAT", "微信"}, {"ALIPAY", "支付宝"}, {"OTHER", "其他"},
+  };
+  for (const auto& label : kLabels) {
+    if (method == label.key) return label.text;
+  }
+  return method.empty() ? "未记录" : method;
+}
+
+std::string fund_ledger_kind(const FundLedgerRow& row) {
+  if (row.opening) return "期初";
+  const bool reversed = row.note.rfind("撤销", 0) == 0;
+  if (row.direction == 1) return reversed ? "撤销收款" : "收款";
+  return reversed ? "撤销付款" : "付款";
+}
+
+}  // namespace
+
 void render_fund_ledger(PrintReportContext& ctx) {
   const std::string account_param = param_text(ctx.req, "account_id");
-  const std::int64_t account_id =
-      account_param == "all" ? -1 : (account_param.empty() ? 0 : parse_id(account_param));
+  const std::int64_t account_id = fund_account_id(account_param);
   const std::string from = param_text(ctx.req, "from");
   const std::string to = param_text(ctx.req, "to");
-  ctx.render.subtitle = period_label(from, to) + "；账户 " +
-                        (account_id < 0 ? std::string("全部账户")
-                                        : (account_id == 0 ? std::string("未指定账户")
-                                                           : "ID " + std::to_string(account_id)));
-  const auto fund_method = [](const std::string& method) -> std::string {
-    if (method == "CASH") return "现金";
-    if (method == "BANK") return "银行";
-    if (method == "WECHAT") return "微信";
-    if (method == "ALIPAY") return "支付宝";
-    if (method == "OTHER") return "其他";
-    return method.empty() ? "未记录" : method;
-  };
+  ctx.render.subtitle = period_label(from, to) + "；账户 " + fund_account_label(account_id);
   for (const auto& row : ctx.services.settlements.ledger(account_id, from, to)) {
-    const bool reversed = !row.opening && row.note.rfind("撤销", 0) == 0;
-    const std::string kind =
-        row.opening ? "期初"
-                    : (row.direction == 1 ? (reversed ? "撤销收款" : "收款")
-                                          : (reversed ? "撤销付款" : "付款"));
     ctx.render.rows.push_back({{"date", row.settled_on},
-                               {"kind", kind},
+                               {"kind", fund_ledger_kind(row)},
                                {"doc_no", row.settle_no},
                                {"partner_name", row.partner_name},
-                               {"method", fund_method(row.method)},
+                               {"method", fund_method_label(row.method)},
                                {"operator", row.operator_name},
                                {"summary", row.note},
                                {"income_cents", row.income_cents},
@@ -336,7 +356,7 @@ void render_ar_ap_aging(PrintReportContext& ctx) {
   std::int64_t aging_d31 = 0;
   std::int64_t aging_d61 = 0;
   std::int64_t aging_d90 = 0;
-  for (const auto& row : ctx.services.reports.ar_ap_aging(direction, as_of)) {
+  for (const auto& row : ctx.services.finance_reports.ar_ap_aging(direction, as_of)) {
     aging_total += row.total_cents;
     aging_not_due += row.not_due_cents;
     aging_d1 += row.d1_30_cents;
@@ -375,7 +395,7 @@ void render_partner_statement(PrintReportContext& ctx) {
       direction = partner_key_direction(conn, partner_key);
     });
   }
-  const StatementResult result = ctx.services.reports.partner_statement(
+  const StatementResult result = ctx.services.finance_reports.partner_statement(
       partner_key, direction, ctx.filter.from, ctx.filter.to);
   ctx.render.subtitle = std::string("往来单位 ") + result.partner_name + "；方向 " +
                         (direction == -1 ? "应付" : "应收") + "；期间 " +

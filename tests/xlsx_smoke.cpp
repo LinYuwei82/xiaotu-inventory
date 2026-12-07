@@ -71,16 +71,7 @@ void verify_table(const xiaotu::SheetTable& table, const std::string& label) {
   check(fourth.cells[4] == "否", label + ": E6");
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-  if (argc < 2) {
-    std::cerr << "用法: xiaotu_xlsx_smoke <data-dir>" << std::endl;
-    return 1;
-  }
-  const std::filesystem::path data = argv[1];
-
-  try {
+static void check_samples_and_zip(const std::filesystem::path& data) {
     const std::string deflate = read_file(data / "sample-deflate.xlsx");
     check(!deflate.empty(), "deflate 样本应能读取");
     verify_table(xiaotu::read_first_sheet(deflate), "deflate");
@@ -130,6 +121,10 @@ int main(int argc, char** argv) {
       check(message.find("损坏") != std::string::npos, "偏移越界错误应说明 ZIP 头损坏");
     }
 
+}
+
+
+static void check_column_mapping() {
     const xiaotu::ColumnMap map = xiaotu::map_columns(
         {"商品编码", "商品名称", "规格"}, {"商品编码", "商品名称", "规格", "计量单位"},
         {"商品编码", "商品名称"});
@@ -160,6 +155,24 @@ int main(int argc, char** argv) {
       missing_rejected = true;
     }
     check(missing_rejected, "缺少必填列应报错");
+}
+
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::cerr << "用法: xiaotu_xlsx_smoke <data-dir>" << std::endl;
+    return 1;
+  }
+  const std::filesystem::path data = argv[1];
+
+  try {
+    check_samples_and_zip(data);
+
+
+    check_column_mapping();
+
   } catch (const std::exception& error) {
     std::cerr << "FAIL: 未预期异常: " << error.what() << std::endl;
     ++g_failures;

@@ -64,97 +64,100 @@ void canonical_write_string(const std::string& s, std::string& out) {
   out.push_back('"');
 }
 
-void canonical_write(const nlohmann::json& v, std::string& out) {
-  switch (v.type()) {
-    case nlohmann::json::value_t::object: {
-      out.push_back('{');
-      std::vector<std::string> keys;
-      keys.reserve(v.size());
-      for (auto it = v.begin(); it != v.end(); ++it) {
-        keys.push_back(it.key());
-      }
-      std::sort(keys.begin(), keys.end());
-      bool first = true;
-      for (const auto& k : keys) {
-        if (!first) out.push_back(',');
-        first = false;
-        canonical_write_string(k, out);
-        out.push_back(':');
-        canonical_write(v[k], out);
-      }
-      out.push_back('}');
-      break;
-    }
-    case nlohmann::json::value_t::array: {
-      out.push_back('[');
-      bool first = true;
-      for (auto it = v.begin(); it != v.end(); ++it) {
-        if (!first) out.push_back(',');
-        first = false;
-        canonical_write(*it, out);
-      }
-      out.push_back(']');
-      break;
-    }
-    case nlohmann::json::value_t::string:
-      canonical_write_string(v.get_ref<const std::string&>(), out);
-      break;
-    case nlohmann::json::value_t::number_integer: {
-      // RFC 8785: 输出最短十进制表示（Python json.dumps 用 g 格式的语义）
-      auto i = v.get<std::int64_t>();
-      out += std::to_string(i);
-      break;
-    }
-    case nlohmann::json::value_t::number_float: {
-      // Python json.dumps 对 float 输出最短表示，不用指数形式，至少一个小数点
-      double d = v.get<double>();
-      if (!std::isfinite(d)) {
-        // RFC 8785 不允许 NaN/Inf，但实际清单里不会有
-        out += "null";
-        break;
-      }
-      if (d == 0.0) {
-        out += "0.0";
-        break;
-      }
-      // 是整数值但类型为 float（如 JSON "1" 被 parseFloat 处理）
-      if (d == std::floor(d) && std::abs(d) < 1e16) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.1f", d);
-        out += buf;
-        break;
-      }
-      // 用 Python 风格最短表示：优先 %.15g，必要时 %.16g
-      char buf[64];
-      std::snprintf(buf, sizeof(buf), "%.15g", d);
-      std::string s = buf;
-      // 如果没有小数点也没有 'e'，补 .0
-      if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
-          s.find('E') == std::string::npos) {
-        s += ".0";
-      }
-      out += s;
-      break;
-    }
-    case nlohmann::json::value_t::boolean:
-      out += v.get<bool>() ? "true" : "false";
-      break;
-    case nlohmann::json::value_t::null:
-      out += "null";
-      break;
-    case nlohmann::json::value_t::number_unsigned: {
-      auto i = v.get<std::uint64_t>();
-      out += std::to_string(i);
-      break;
-    }
-    case nlohmann::json::value_t::binary:
-      // 不是标准 JSON，正常清单里不会出现
-      out += "null";
-      break;
-    case nlohmann::json::value_t::discarded:
-      out += "null";
-      break;
+void canonical_write(const nlohmann::json& v, std::string& out);
+
+void canonical_write_object(const nlohmann::json& v, std::string& out) {
+  out.push_back('{');
+  std::vector<std::string> keys;
+  keys.reserve(v.size());
+  for (auto it = v.begin(); it != v.end(); ++it) {
+    keys.push_back(it.key());
   }
+  std::sort(keys.begin(), keys.end());
+  bool first = true;
+  for (const auto& k : keys) {
+    if (!first) out.push_back(',');
+    first = false;
+    canonical_write_string(k, out);
+    out.push_back(':');
+    canonical_write(v[k], out);
+  }
+  out.push_back('}');
+}
+
+void canonical_write_array(const nlohmann::json& v, std::string& out) {
+  out.push_back('[');
+  bool first = true;
+  for (auto it = v.begin(); it != v.end(); ++it) {
+    if (!first) out.push_back(',');
+    first = false;
+    canonical_write(*it, out);
+  }
+  out.push_back(']');
+}
+
+void canonical_write_float(double d, std::string& out) {
+  // Python json.dumps 对 float 输出最短表示，不用指数形式，至少一个小数点
+  if (!std::isfinite(d)) {
+    // RFC 8785 不允许 NaN/Inf，但实际清单里不会有
+    out += "null";
+    return;
+  }
+  if (d == 0.0) {
+    out += "0.0";
+    return;
+  }
+  // 是整数值但类型为 float（如 JSON "1" 被 parseFloat 处理）
+  if (d == std::floor(d) && std::abs(d) < 1e16) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f", d);
+    out += buf;
+    return;
+  }
+  // 用 Python 风格最短表示：优先 %.15g，必要时 %.16g
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.15g", d);
+  std::string s = buf;
+  // 如果没有小数点也没有 'e'，补 .0
+  if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
+      s.find('E') == std::string::npos) {
+    s += ".0";
+  }
+  out += s;
+}
+
+void canonical_write(const nlohmann::json& v, std::string& out) {
+  const auto type = v.type();
+  if (type == nlohmann::json::value_t::object) {
+    canonical_write_object(v, out);
+    return;
+  }
+  if (type == nlohmann::json::value_t::array) {
+    canonical_write_array(v, out);
+    return;
+  }
+  if (type == nlohmann::json::value_t::string) {
+    canonical_write_string(v.get_ref<const std::string&>(), out);
+    return;
+  }
+  if (type == nlohmann::json::value_t::number_integer) {
+    out += std::to_string(v.get<std::int64_t>());
+    return;
+  }
+  if (type == nlohmann::json::value_t::number_unsigned) {
+    out += std::to_string(v.get<std::uint64_t>());
+    return;
+  }
+  if (type == nlohmann::json::value_t::number_float) {
+    canonical_write_float(v.get<double>(), out);
+    return;
+  }
+  if (type == nlohmann::json::value_t::boolean) {
+    out += v.get<bool>() ? "true" : "false";
+    return;
+  }
+  // null 以及非标准 JSON（binary/discarded）一律输出 null。
+  out += "null";
 }
 
 }  // namespace

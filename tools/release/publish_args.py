@@ -55,41 +55,51 @@ def parse_mandatory(product: str, raw: str) -> bool:
     return False  # 不可达，仅为类型检查
 
 
+def parse_rollout(product: str, rollout: str) -> int:
+    raw = str(rollout if rollout is not None else "").strip()
+    if not ROLLOUT_RE.match(raw) or not 1 <= int(raw) <= 100:
+        _fail(product, f"ROLLOUT_PERCENT 必须是 1–100 的整数：{raw}")
+    return int(raw)
+
+
+def validate_mandatory(product: str, enabled: bool, reason: str, deadline: str,
+                      default_reason: str, default_deadline: str) -> tuple[str, str]:
+    reason_value = (reason or "").strip()
+    deadline_value = (deadline or "").strip()
+    if not enabled:
+        if reason_value or deadline_value:
+            _fail(product,
+                  "MANDATORY_REASON / MANDATORY_DEADLINE 只在 MANDATORY=1 时有效")
+        return reason_value, deadline_value
+
+    # 历史兼容：只传 MANDATORY=true 时用调用方给的默认原因 / 期限补齐
+    if not reason_value:
+        reason_value = (default_reason or "").strip()
+    if not reason_value:
+        _fail(product,
+              "MANDATORY=1 时必须指定 MANDATORY_REASON"
+              "（SECURITY/PROTOCOL/REGULATORY/MIN_SUPPORTED）")
+    if reason_value not in REASONS:
+        _fail(product,
+              "MANDATORY_REASON 必须是 SECURITY/PROTOCOL/REGULATORY/"
+              f"MIN_SUPPORTED 之一：{reason_value}")
+    if not deadline_value:
+        deadline_value = (default_deadline or "").strip()
+    if deadline_value and not DEADLINE_RE.match(deadline_value):
+        _fail(product,
+              "MANDATORY_DEADLINE 必须是 ISO 8601 UTC"
+              f"（如 2026-12-01T00:00:00Z）：{deadline_value}")
+    return reason_value, deadline_value
+
+
 def validate(product: str = "", rollout: str = "100", mandatory: str = "",
              reason: str = "", deadline: str = "",
              default_reason: str = "", default_deadline: str = "") -> dict[str, str]:
     """校验并规范化全部参数，返回 {变量名: 值}。失败抛 ValidationError。"""
-    rollout_raw = str(rollout if rollout is not None else "").strip()
-    if not ROLLOUT_RE.match(rollout_raw) or not 1 <= int(rollout_raw) <= 100:
-        _fail(product, f"ROLLOUT_PERCENT 必须是 1–100 的整数：{rollout_raw}")
-    rollout_value = int(rollout_raw)
-
+    rollout_value = parse_rollout(product, rollout)
     mandatory_on = parse_mandatory(product, mandatory)
-    reason_value = (reason or "").strip()
-    deadline_value = (deadline or "").strip()
-
-    if mandatory_on:
-        # 历史兼容：只传 MANDATORY=true 时用调用方给的默认原因 / 期限补齐
-        if not reason_value:
-            reason_value = (default_reason or "").strip()
-        if not reason_value:
-            _fail(product,
-                  "MANDATORY=1 时必须指定 MANDATORY_REASON"
-                  "（SECURITY/PROTOCOL/REGULATORY/MIN_SUPPORTED）")
-        if reason_value not in REASONS:
-            _fail(product,
-                  "MANDATORY_REASON 必须是 SECURITY/PROTOCOL/REGULATORY/"
-                  f"MIN_SUPPORTED 之一：{reason_value}")
-        if not deadline_value:
-            deadline_value = (default_deadline or "").strip()
-        if deadline_value and not DEADLINE_RE.match(deadline_value):
-            _fail(product,
-                  "MANDATORY_DEADLINE 必须是 ISO 8601 UTC"
-                  f"（如 2026-12-01T00:00:00Z）：{deadline_value}")
-    elif reason_value or deadline_value:
-        _fail(product,
-              "MANDATORY_REASON / MANDATORY_DEADLINE 只在 MANDATORY=1 时有效")
-
+    reason_value, deadline_value = validate_mandatory(
+        product, mandatory_on, reason, deadline, default_reason, default_deadline)
     return {
         "ROLLOUT_PERCENT": str(rollout_value),
         "MANDATORY_ON": "1" if mandatory_on else "0",
@@ -108,6 +118,65 @@ def emit_sh(values: dict[str, str]) -> str:
 
 
 # --------------------------------------------------------------------------- selftest
+
+def _check_case(desc: str, kwargs: dict, should_pass: bool, error_text: str) -> str:
+    try:
+        values = validate(**kwargs)
+        passed, error = True, ""
+    except ValidationError as exc:
+        values, passed, error = {}, False, str(exc)
+    if passed != should_pass:
+        return f"期望{'通过' if should_pass else '拒绝'}，实际{'通过' if passed else '拒绝'}"
+    if not should_pass and error_text not in error:
+        return f"错误信息缺少 '{error_text}'：{error}"
+    if not should_pass:
+        return ""
+    if set(values) != set(EMIT_KEYS):
+        return f"emit 变量不全：{values}"
+    if values["ROLLOUT_PERCENT"] != str(int(values["ROLLOUT_PERCENT"])):
+        return f"ROLLOUT_PERCENT 未规范化：{values['ROLLOUT_PERCENT']}"
+    return ""
+
+
+def _run_cases(cases: list[tuple[str, dict, bool, str]]) -> int:
+    failures = 0
+    for desc, kwargs, should_pass, error_text in cases:
+        problem = _check_case(desc, kwargs, should_pass, error_text)
+        if problem:
+            failures += 1
+            print(f"  ✗ {desc}：{problem}")
+        else:
+            print(f"  ✓ {desc}")
+    return failures
+
+
+def _check_defaults_and_emit() -> int:
+    failures = 0
+    values = validate(mandatory="true", default_reason="MIN_SUPPORTED",
+                      default_deadline="2026-11-20T10:00:00Z")
+    expected = ("1", "MIN_SUPPORTED", "2026-11-20T10:00:00Z")
+    actual = (values["MANDATORY_ON"], values["MANDATORY_REASON"],
+              values["MANDATORY_DEADLINE"])
+    if actual != expected:
+        failures += 1
+        print(f"  ✗ default 补齐取值不对：{values}")
+    else:
+        print("  ✓ default 补齐取值正确")
+
+    if sh_quote("a'b") != "'a'\\''b'" or sh_quote("") != "''":
+        failures += 1
+        print(f"  ✗ sh_quote 转义不对：{sh_quote(chr(97) + chr(39) + chr(98))}")
+    else:
+        print("  ✓ sh_quote 单引号转义正确")
+
+    text = emit_sh(validate(rollout="10"))
+    if "ROLLOUT_PERCENT='10'" not in text or "MANDATORY_ON='0'" not in text:
+        failures += 1
+        print(f"  ✗ --emit sh 输出不对：{text!r}")
+    else:
+        print("  ✓ --emit sh 输出可直接 eval")
+    return failures
+
 
 def _selftest() -> int:
     cases: list[tuple[str, dict, bool, str]] = [
@@ -149,55 +218,9 @@ def _selftest() -> int:
          "ISO 8601 UTC"),
     ]
 
-    failures = 0
-    for desc, kwargs, ok, substr in cases:
-        try:
-            values = validate(**kwargs)
-            got_ok, err = True, ""
-        except ValidationError as exc:
-            values, got_ok, err = {}, False, str(exc)
-
-        problem = ""
-        if got_ok != ok:
-            problem = f"期望{'通过' if ok else '拒绝'}，实际{'通过' if got_ok else '拒绝'}"
-        elif not ok and substr not in err:
-            problem = f"错误信息缺少 '{substr}'：{err}"
-        elif ok:
-            produced = {key: values[key] for key in EMIT_KEYS}
-            if set(produced) != set(EMIT_KEYS):
-                problem = f"emit 变量不全：{produced}"
-            elif values["ROLLOUT_PERCENT"] != str(int(values["ROLLOUT_PERCENT"])):
-                problem = f"ROLLOUT_PERCENT 未规范化：{values['ROLLOUT_PERCENT']}"
-
-        if problem:
-            failures += 1
-            print(f"  ✗ {desc}：{problem}")
-        else:
-            print(f"  ✓ {desc}")
-
-    # 默认值补齐后的具体取值
-    values = validate(mandatory="true", default_reason="MIN_SUPPORTED",
-                      default_deadline="2026-11-20T10:00:00Z")
-    if (values["MANDATORY_ON"], values["MANDATORY_REASON"], values["MANDATORY_DEADLINE"]) \
-            != ("1", "MIN_SUPPORTED", "2026-11-20T10:00:00Z"):
-        failures += 1
-        print(f"  ✗ default 补齐取值不对：{values}")
-    else:
-        print("  ✓ default 补齐取值正确")
-
-    # sh 转义
-    if sh_quote("a'b") != "'a'\\''b'" or sh_quote("") != "''":
-        failures += 1
-        print(f"  ✗ sh_quote 转义不对：{sh_quote(chr(97) + chr(39) + chr(98))}")
-    else:
-        print("  ✓ sh_quote 单引号转义正确")
-
-    text = emit_sh(validate(rollout="10"))
-    if "ROLLOUT_PERCENT='10'" not in text or "MANDATORY_ON='0'" not in text:
-        failures += 1
-        print(f"  ✗ --emit sh 输出不对：{text!r}")
-    else:
-        print("  ✓ --emit sh 输出可直接 eval")
+    failures = _run_cases(cases)
+    # 默认值补齐、sh 转义与输出格式。
+    failures += _check_defaults_and_emit()
 
     total = len(cases) + 2
     if failures:

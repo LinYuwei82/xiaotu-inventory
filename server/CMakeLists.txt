@@ -1,74 +1,21 @@
 set(THIRD_PARTY "${CMAKE_SOURCE_DIR}/third_party")
 include("${CMAKE_SOURCE_DIR}/cmake/generated_sources.cmake")
 
+# 手写服务端源文件支持按领域放在 src/ 多级子目录；入口 cli_main 只属于
+# xiaotu-server 可执行文件，relayup_bridge 因 C++23 要求单独成库。
+file(GLOB_RECURSE XIAOTU_SERVER_HANDWRITTEN_SOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+list(FILTER XIAOTU_SERVER_HANDWRITTEN_SOURCES EXCLUDE REGEX "/src/gen/")
+list(FILTER XIAOTU_SERVER_HANDWRITTEN_SOURCES EXCLUDE REGEX "/src/cli_main\\.cpp$")
+list(FILTER XIAOTU_SERVER_HANDWRITTEN_SOURCES EXCLUDE REGEX "/src/relayup_bridge\\.cpp$")
+
 add_library(xiaotu_server STATIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/audit_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/auth_middleware.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/auth_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/backup_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/config.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/document_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/export_gate.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/finance_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/http_guard.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/http_json.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/http_server.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/http_util.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/health_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/instance_lock.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/local_auth_common.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/metrics.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/local_auth_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/login_limiter.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/masterdata_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/platform_paths.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/print_document_render.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/print_render_common.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/print_report_render.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/print_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/process_capture.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_ar_ap_aging_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_ar_ap_statement_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_csv_export.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_display.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_filter.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_xlsx_export.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_cost_recalc_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_dashboard_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_fund_balances_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_fund_ledger_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_goods_flow_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_inventory_summary_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_other_flow_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_purchase_detail_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_purchase_summary_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_route_registry.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_sales_detail_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_sales_profit_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_sales_summary_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_stock_balance_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_stock_ledger_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/restore_wizard.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/restore_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime_tuning.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/session_store.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/setting_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/static_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/stock_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/system_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/system_shutdown.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_install.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_intent.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/user_routes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/xlsx.cpp"
+  ${XIAOTU_SERVER_HANDWRITTEN_SOURCES}
   ${XIAOTU_GENERATED_SERVER_SOURCES})
 
-target_include_directories(xiaotu_server PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(xiaotu_server
+  PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(xiaotu_server PUBLIC xiaotu_core)
 
 # relayup v2 适配层单独成库：relayup 公开头使用 std::expected（C++23），

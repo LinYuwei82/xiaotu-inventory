@@ -1,5 +1,7 @@
 #include "xiaotu/update_service.h"
 
+#include "update_service_internal.h"
+
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -202,20 +204,152 @@ bool validate_manifest_file(const UpdateSettings& settings, const std::string& p
   return verify_manifest_signature(settings, path, {}, result);
 }
 
+ManifestSyncResult static_manifest_result(const UpdateSettings& settings) {
+  ManifestSyncResult result;
+  result.ok = !settings.manifest_file.empty();
+  result.path = settings.manifest_file;
+  if (!result.ok) {
+    result.error_code = "UPDATE_NOT_CONFIGURED";
+    result.error_message = "未配置更新清单（[update] manifest_file / manifest_url）";
+  }
+  return result;
+}
+
+// 拉取失败时回退到上一次验签通过的缓存；没有缓存才报错。
+ManifestSyncResult cache_fallback(ManifestSyncResult result, bool cached,
+                                  const std::string& failure_file, std::int64_t now_epoch,
+                                  const std::string& code, const std::string& message) {
+  if (cached) {
+    write_failure_marker(failure_file, now_epoch, message);
+    log_warn("更新：远端清单不可用，回退到本地缓存（" + code + "）：" + message);
+    result.ok = true;
+    result.using_cache = true;
+    result.error_code = code;
+    result.error_message = message;
+    return result;
+  }
+  result.ok = false;
+  result.error_code = code;
+  result.error_message = message;
+  return result;
+}
+
+// 缓存在有效期内直接使用：客户端每次登录都会来查一次，不能每次都打外网。
+// ttl <= 0 表示不缓存（每次都刷新），便于测试与强制检查。
+bool manifest_cache_fresh(const UpdateSettings& settings, bool cached, std::int64_t modified,
+                          std::int64_t now_epoch) {
+  return cached && modified > 0 && now_epoch >= modified && settings.manifest_ttl_seconds > 0 &&
+         now_epoch - modified < settings.manifest_ttl_seconds;
+}
+
+// 最近失败过：在重试间隔内直接用缓存，避免离线时每次请求都等网络超时。
+bool manifest_retry_blocked(const std::string& failure_file, bool cached,
+                            std::int64_t now_epoch, ManifestSyncResult& result) {
+  if (!cached) return false;
+  const FailureMarker marker = read_failure_marker(failure_file);
+  if (marker.at <= 0 || now_epoch < marker.at ||
+      now_epoch - marker.at >= kManifestRetrySeconds) {
+    return false;
+  }
+  result.ok = true;
+  result.using_cache = true;
+  result.error_code = "UPDATE_MANIFEST_UNREACHABLE";
+  result.error_message =
+      marker.message.empty() ? "远端清单暂不可用，稍后重试" : marker.message;
+  return true;
+}
+
+ManifestSyncResult download_failure_fallback(ManifestSyncResult result, bool cached,
+                                             const std::string& failure_file,
+                                             std::int64_t now_epoch,
+                                             const std::string& temporary,
+                                             const ProcessResult& process) {
+  std::error_code error;
+  std::filesystem::remove(temporary, error);
+  if (!process.started) {
+    return cache_fallback(result, cached, failure_file, now_epoch, "UPDATE_MANIFEST_UNREACHABLE",
+                          "无法启动 curl 拉取更新清单：" + process_failure_text(process));
+  }
+  if (!process.collected) {
+    return cache_fallback(result, cached, failure_file, now_epoch, "UPDATE_MANIFEST_UNREACHABLE",
+                          "拉取更新清单失败：" + process_failure_text(process));
+  }
+  std::string detail = compact_output(process.output);
+  if (detail.empty()) {
+    detail = process.exit_code == 0 ? "curl 已正常退出，但未生成清单文件" : "无输出";
+  }
+  return cache_fallback(result, cached, failure_file, now_epoch, "UPDATE_MANIFEST_UNREACHABLE",
+                        "拉取更新清单失败（exit=" + std::to_string(process.exit_code) + "）：" +
+                            detail);
+}
+
+UpdateCheckResult not_configured_check() {
+  UpdateCheckResult result;
+  result.error_code = "UPDATE_NOT_CONFIGURED";
+  result.error_message = "未配置更新清单（[update] manifest_file / manifest_url）";
+  return result;
+}
+
+bool load_manifest_json(const std::string& path, nlohmann::json& body,
+                        UpdateCheckResult& result) {
+  std::ifstream input(path);
+  if (!input) {
+    result.error_code = "UPDATE_MANIFEST_UNREADABLE";
+    result.error_message = "更新清单不可读：" + path;
+    return false;
+  }
+  body = nlohmann::json::parse(input, nullptr, false);
+  if (body.is_discarded()) {
+    result.error_code = "UPDATE_MANIFEST_INVALID_JSON";
+    result.error_message = "更新清单不是合法 JSON";
+    return false;
+  }
+  return true;
+}
+
+// v2 清单按平台拍平：查询方声明的平台决定读 platforms.macos 还是 platforms.windows。
+// Linux 等非桌面平台不参与更新分发，按空平台做结构校验，后续 evaluate 报 PLATFORM_MISMATCH。
+std::string requested_platform(const UpdateQuery& query) {
+  return (query.platform == "macos" || query.platform == "windows") ? query.platform
+                                                                    : std::string();
+}
+
+bool parse_update_manifest(const nlohmann::json& body, const UpdateQuery& query,
+                           UpdateCheckResult& result) {
+  ManifestError error;
+  if (!parse_manifest(body, requested_platform(query), result.manifest, error)) {
+    result.error_code = error.code;
+    result.error_message = error.message;
+    return false;
+  }
+  return true;
+}
+
+void fill_manifest_source(UpdateCheckResult& result, const UpdateSettings& settings,
+                          const ManifestSyncResult& sync) {
+  result.manifest_source = sync.from_network ? "network" : "file";
+  if (!settings.manifest_url.empty() && !sync.from_network) {
+    result.manifest_source = "cache";
+  }
+}
+
+bool check_manifest_channel(UpdateCheckResult& result, const UpdateSettings& settings) {
+  if (!settings.channel.empty() && result.manifest.channel != settings.channel) {
+    result.error_code = "UPDATE_CHANNEL_UNAVAILABLE";
+    result.error_message = "当前通道没有可用清单";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 ManifestSyncResult sync_update_manifest(const UpdateSettings& settings,
                                         std::int64_t now_epoch) {
-  ManifestSyncResult result;
   if (settings.manifest_url.empty()) {
-    result.ok = !settings.manifest_file.empty();
-    result.path = settings.manifest_file;
-    if (!result.ok) {
-      result.error_code = "UPDATE_NOT_CONFIGURED";
-      result.error_message = "未配置更新清单（[update] manifest_file / manifest_url）";
-    }
-    return result;
+    return static_manifest_result(settings);
   }
+  ManifestSyncResult result;
   result.path = settings.manifest_cache_file;
   if (settings.manifest_cache_file.empty()) {
     result.error_code = "UPDATE_MANIFEST_CACHE_MISSING";
@@ -228,75 +362,34 @@ ManifestSyncResult sync_update_manifest(const UpdateSettings& settings,
   const std::int64_t modified = cached ? file_mtime_epoch(settings.manifest_cache_file) : 0;
 
   // 缓存在有效期内直接使用：客户端每次登录都会来查一次，不能每次都打外网。
-  // ttl <= 0 表示不缓存（每次都刷新），便于测试与强制检查。
-  if (cached && modified > 0 && now_epoch >= modified && settings.manifest_ttl_seconds > 0 &&
-      now_epoch - modified < settings.manifest_ttl_seconds) {
+  if (manifest_cache_fresh(settings, cached, modified, now_epoch)) {
     result.ok = true;
     result.path = settings.manifest_cache_file;
     result.using_cache = true;
     return result;
   }
 
-  // 拉取失败时回退到上一次验签通过的缓存；没有缓存才报错。
   const std::string failure_file = settings.manifest_cache_file + ".error";
-  auto fallback = [&](const std::string& code, const std::string& message) {
-    if (cached) {
-      write_failure_marker(failure_file, now_epoch, message);
-      log_warn("更新：远端清单不可用，回退到本地缓存（" + code + "）：" + message);
-      result.ok = true;
-      result.using_cache = true;
-      result.error_code = code;
-      result.error_message = message;
-      return result;
-    }
-    result.ok = false;
-    result.error_code = code;
-    result.error_message = message;
-    return result;
-  };
-
   // 最近失败过：在重试间隔内直接用缓存，避免离线时每次请求都等网络超时。
-  if (cached) {
-    const FailureMarker marker = read_failure_marker(failure_file);
-    if (marker.at > 0 && now_epoch >= marker.at &&
-        now_epoch - marker.at < kManifestRetrySeconds) {
-      result.ok = true;
-      result.using_cache = true;
-      result.error_code = "UPDATE_MANIFEST_UNREACHABLE";
-      result.error_message = marker.message.empty() ? "远端清单暂不可用，稍后重试"
-                                                    : marker.message;
-      return result;
-    }
+  if (manifest_retry_blocked(failure_file, cached, now_epoch, result)) {
+    return result;
   }
 
   const std::filesystem::path cache_path(settings.manifest_cache_file);
   std::error_code error;
   std::filesystem::create_directories(cache_path.parent_path(), error);
   if (error) {
-    return fallback("UPDATE_MANIFEST_CACHE_UNWRITABLE",
-                    "无法创建更新清单缓存目录：" + error.message());
+    return cache_fallback(result, cached, failure_file, now_epoch,
+                          "UPDATE_MANIFEST_CACHE_UNWRITABLE",
+                          "无法创建更新清单缓存目录：" + error.message());
   }
 
   const std::string temporary = settings.manifest_cache_file + ".download";
   std::filesystem::remove(temporary, error);
   ProcessResult process;
   if (!download_manifest(settings, temporary, process)) {
-    std::filesystem::remove(temporary, error);
-    if (!process.started) {
-      return fallback("UPDATE_MANIFEST_UNREACHABLE",
-                      "无法启动 curl 拉取更新清单：" + process_failure_text(process));
-    }
-    if (!process.collected) {
-      return fallback("UPDATE_MANIFEST_UNREACHABLE",
-                      "拉取更新清单失败：" + process_failure_text(process));
-    }
-    std::string detail = compact_output(process.output);
-    if (detail.empty()) {
-      detail = process.exit_code == 0 ? "curl 已正常退出，但未生成清单文件" : "无输出";
-    }
-    return fallback("UPDATE_MANIFEST_UNREACHABLE",
-                    "拉取更新清单失败（exit=" + std::to_string(process.exit_code) + "）：" +
-                        detail);
+    return download_failure_fallback(result, cached, failure_file, now_epoch, temporary,
+                                     process);
   }
 
   UpdateCheckResult check;
@@ -304,12 +397,14 @@ ManifestSyncResult sync_update_manifest(const UpdateSettings& settings,
     std::filesystem::remove(temporary, error);
     log_warn("更新：远端清单校验失败，未写入缓存（" + check.error_code + "）：" +
              check.error_message);
-    return fallback(check.error_code, check.error_message);
+    return cache_fallback(result, cached, failure_file, now_epoch, check.error_code,
+                          check.error_message);
   }
 
   if (!replace_file(temporary, settings.manifest_cache_file)) {
     std::filesystem::remove(temporary, error);
-    return fallback("UPDATE_MANIFEST_CACHE_UNWRITABLE", "更新清单写入缓存失败");
+    return cache_fallback(result, cached, failure_file, now_epoch,
+                          "UPDATE_MANIFEST_CACHE_UNWRITABLE", "更新清单写入缓存失败");
   }
   std::filesystem::remove(failure_file, error);
 
@@ -324,9 +419,7 @@ UpdateCheckResult check_for_update(const UpdateSettings& settings, const UpdateQ
                                    std::int64_t now_epoch) {
   UpdateCheckResult result;
   if (settings.manifest_url.empty() && settings.manifest_file.empty()) {
-    result.error_code = "UPDATE_NOT_CONFIGURED";
-    result.error_message = "未配置更新清单（[update] manifest_file / manifest_url）";
-    return result;
+    return not_configured_check();
   }
   result.configured = true;
 
@@ -336,43 +429,22 @@ UpdateCheckResult check_for_update(const UpdateSettings& settings, const UpdateQ
     result.error_message = sync.error_message;
     return result;
   }
-  result.manifest_source = sync.from_network ? "network" : "file";
-  if (!settings.manifest_url.empty() && !sync.from_network) {
-    result.manifest_source = "cache";
-  }
+  fill_manifest_source(result, settings, sync);
   result.manifest_stale = !sync.error_message.empty();
   result.manifest_warning = sync.error_message;
   result.manifest_path = sync.path;
 
-  std::ifstream input(sync.path);
-  if (!input) {
-    result.error_code = "UPDATE_MANIFEST_UNREADABLE";
-    result.error_message = "更新清单不可读：" + sync.path;
+  nlohmann::json body;
+  if (!load_manifest_json(sync.path, body, result)) {
     return result;
   }
-  nlohmann::json body = nlohmann::json::parse(input, nullptr, false);
-  if (body.is_discarded()) {
-    result.error_code = "UPDATE_MANIFEST_INVALID_JSON";
-    result.error_message = "更新清单不是合法 JSON";
-    return result;
-  }
-
-  ManifestError error;
-  // v2 清单按平台拍平：查询方声明的平台决定读 platforms.macos 还是 platforms.windows。
-  // Linux 等非桌面平台不参与更新分发，按空平台做结构校验，后续 evaluate 报 PLATFORM_MISMATCH。
-  const std::string requested_platform =
-      (query.platform == "macos" || query.platform == "windows") ? query.platform : std::string();
-  if (!parse_manifest(body, requested_platform, result.manifest, error)) {
-    result.error_code = error.code;
-    result.error_message = error.message;
+  if (!parse_update_manifest(body, query, result)) {
     return result;
   }
   if (!verify_manifest_signature(settings, sync.path, {}, result)) {
     return result;
   }
-  if (!settings.channel.empty() && result.manifest.channel != settings.channel) {
-    result.error_code = "UPDATE_CHANNEL_UNAVAILABLE";
-    result.error_message = "当前通道没有可用清单";
+  if (!check_manifest_channel(result, settings)) {
     return result;
   }
   // 本地配置只能收紧、不能放大清单比例；0 与清单 0 一样表示停量（仅白名单放行）。
@@ -381,51 +453,8 @@ UpdateCheckResult check_for_update(const UpdateSettings& settings, const UpdateQ
 
   result.manifest_ok = true;
   result.decision = evaluate_manifest(result.manifest, query, now_epoch);
-
-  // 服务端最低支持版本优先于清单判定：即使没有更高构建，也要求升级。
-  // 但旧 schema 必须逐级迁移时，保持 INTERMEDIATE_REQUIRED，避免直接跳最新版。
-  // 停量档（rollout=0）优先于最低支持版本：否则坏版本仍会被强制下发。
-  // 低版本阻塞页由启动握手链路按 min_supported_version 单独处理。
-  if (!result.decision.intermediate_required && !settings.min_supported_version.empty() &&
-      result.manifest.rollout_percent > 0) {
-    ProductVersion current;
-    ProductVersion minimum;
-    if (parse_product_version(query.version, current) &&
-        parse_product_version(settings.min_supported_version, minimum) &&
-        compare_product_version(current, minimum) < 0) {
-      result.decision.update_available = true;
-      result.decision.mandatory = true;
-      result.decision.reason = "MIN_SUPPORTED";
-      result.decision.rollout_reason = "MANDATORY";
-      result.decision.code = "UPDATE_REQUIRED";
-    }
-  }
-
-  // 灰度可观测：命中时记录 install_id / 桶号 / 比例 / 原因，事后能核对某台设备
-  // 为什么升级（WHITELIST=白名单，RANDOM=随机分桶，MANDATORY=强制更新）。
-  // 100% 且非白名单命中属于常态，不记；未命中记 Debug，避免每次检查都刷屏。
-  const std::string install_id = query.install_id.empty() ? "-" : query.install_id;
-  if (result.decision.update_available &&
-      (result.manifest.rollout_percent < 100 || result.decision.rollout_reason == "WHITELIST")) {
-    log_info("更新命中：install_id=" + install_id + " version=" + result.manifest.version +
-             " build=" + std::to_string(result.manifest.build) +
-             " bucket=" + std::to_string(result.decision.rollout_bucket) +
-             " percent=" + std::to_string(result.decision.rollout_percent) +
-             " reason=" + result.decision.rollout_reason);
-  } else if (result.decision.code == "NOT_IN_ROLLOUT") {
-    const std::string message = "更新未命中灰度：install_id=" + install_id +
-                                " version=" + result.manifest.version + " build=" +
-                                std::to_string(result.manifest.build) + " bucket=" +
-                                std::to_string(result.decision.rollout_bucket) + " percent=" +
-                                std::to_string(result.decision.rollout_percent) +
-                                " reason=" + result.decision.rollout_reason;
-    // 0 档是停量操作，必须能在默认日志里看到；随机桶未命中仍只记 Debug。
-    if (result.decision.rollout_reason == "ROLLOUT_ZERO_BLOCKED") {
-      log_info(message);
-    } else {
-      log_debug(message);
-    }
-  }
+  update_detail::apply_min_supported_version(settings, query, result);
+  update_detail::log_rollout_decision(query, result);
   return result;
 }
 

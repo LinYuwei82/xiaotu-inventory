@@ -6,7 +6,53 @@ target_link_libraries(xiaotu_win_encoding_tests PRIVATE win_encoding)
 
 add_test(NAME win_encoding_smoke COMMAND xiaotu_win_encoding_tests)
 
-add_executable(xiaotu_core_smoke "${CMAKE_CURRENT_SOURCE_DIR}/core_smoke.cpp")
+add_executable(xiaotu_core_smoke
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_smoke.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_main_stages.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_db.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_migration_chain.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_partner_migration.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_partner_migration_later.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_partner_migration_returns.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_doc_list.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_zero_amount.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_baseline_schema.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_legacy_v12.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_cost_settlement_edges.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_users_permissions.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_items_categories_sales.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_purchase_weighted_cost.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_batch_expiry_seams.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_transfer_stocktake.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_decimal_quantities.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_supplier_archive.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_measurement_units.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_customer_finance.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_settlement_allocation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_core_reports.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_purchase_reports.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_returns_drafts.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_document_remarks.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_fund_balances_aging.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_partner_preview.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_archive_cleanup.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_audit_log.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_cost_adjustment.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_print_templates.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_print_layout.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_sales_orders.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_purchase_orders.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_other_documents.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_concurrency.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_cost_recalc.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_reverse_negative_settings.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_credit_limits.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_document_idempotency.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_backup_restore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_h2_order_credit.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_h3_merge_credit.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core_d2_cycle_credit.cpp"
+)
 target_link_libraries(xiaotu_core_smoke PRIVATE xiaotu_core Threads::Threads)
 
 add_test(NAME core_smoke COMMAND xiaotu_core_smoke)
@@ -42,12 +88,37 @@ target_link_libraries(xiaotu_opening_smoke PRIVATE xiaotu_server Threads::Thread
 
 add_test(NAME opening_smoke COMMAND xiaotu_opening_smoke)
 
-add_executable(xiaotu_report_smoke "${CMAKE_CURRENT_SOURCE_DIR}/report_smoke.cpp")
+add_executable(xiaotu_report_smoke
+  "${CMAKE_CURRENT_SOURCE_DIR}/report_smoke.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/report_partner_backfill.cpp")
 target_link_libraries(xiaotu_report_smoke PRIVATE xiaotu_server Threads::Threads)
 
 add_test(NAME report_smoke COMMAND xiaotu_report_smoke)
 
-add_executable(xiaotu_api_smoke "${CMAKE_CURRENT_SOURCE_DIR}/api_smoke.cpp")
+add_executable(xiaotu_api_smoke
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_smoke.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_test_support.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_local_mode.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_health.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_backup_health.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_login_backup.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_lockout_password.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_items_barcodes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_invalid_export.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_export_stream.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_export_columns.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_document_list.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_quantity_validation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_document_remarks.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_request_audit.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_edition_quota.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_settings.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_cost_basis.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_purchase_report.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_print_company.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_diagnostics.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/api_proxy_origin.cpp"
+)
 target_link_libraries(xiaotu_api_smoke PRIVATE xiaotu_server Threads::Threads)
 # /api/diagnostics 的 relayup 快照必须与本次构建的策略一致：
 # off 不应声称已链接，required/auto 找到源码时应编译进去。用同一个 CMake 变量生成期望值，
@@ -124,7 +195,12 @@ endif()
 
 add_test(NAME native_io_ipc COMMAND xiaotu_native_io_ipc_test)
 
-add_executable(xiaotu_update_smoke "${CMAKE_CURRENT_SOURCE_DIR}/update_smoke.cpp")
+add_executable(xiaotu_update_smoke
+  "${CMAKE_CURRENT_SOURCE_DIR}/update_smoke.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/update_version_manifest.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/update_compat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/update_v2_rollout.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/update_state_machine.cpp")
 target_link_libraries(xiaotu_update_smoke PRIVATE xiaotu_core)
 target_compile_definitions(xiaotu_update_smoke PRIVATE
   XIAOTU_UPDATE_VECTORS="${CMAKE_SOURCE_DIR}/tools/release/update_compare_vectors.json")

@@ -181,6 +181,104 @@ std::string blocker_of(Conn& conn, const PartnerMergeLogRow& log) {
 
 }  // namespace
 
+namespace {
+
+std::vector<std::int64_t> normalized_sources(const std::vector<std::int64_t>& source_ids,
+                                             std::int64_t target_id) {
+  std::vector<std::int64_t> sources;
+  std::set<std::int64_t> seen;
+  for (const std::int64_t id : source_ids) {
+    if (id <= 0 || id == target_id) continue;
+    if (!seen.insert(id).second) continue;
+    sources.push_back(id);
+  }
+  return sources;
+}
+
+std::string validate_sources_and_snapshot(Conn& conn,
+                                          const std::vector<std::int64_t>& sources,
+                                          bool& combined_customer, bool& combined_supplier) {
+  std::string sources_snapshot = "[";
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    PartnerRow source;
+    if (!PartnerRepository::load(conn, sources[i], source) || source.is_deleted != 0) {
+      throw AppError("NOT_FOUND", "被合并档案 #" + std::to_string(sources[i]) + " 不存在");
+    }
+    if (source.merged_into != 0) {
+      throw AppError("INVALID_INPUT", "档案「" + source.name + "」已被合并，不能重复合并");
+    }
+    if (i != 0) sources_snapshot += ",";
+    sources_snapshot += snapshot_json(source);
+    combined_customer = combined_customer || source.is_customer != 0;
+    combined_supplier = combined_supplier || source.is_supplier != 0;
+  }
+  sources_snapshot += "]";
+  return sources_snapshot;
+}
+
+// 源档案名下的历史键：撤销判定与日志追溯都用它，合并本身不改这些键。
+std::vector<std::string> collect_source_keys(Conn& conn,
+                                             const std::vector<std::int64_t>& sources) {
+  std::vector<std::string> all_keys;
+  for (const std::int64_t id : sources) {
+    PartnerRow source;
+    PartnerRepository::load(conn, id, source);
+    for (auto& key : source_keys_of(conn, source)) all_keys.push_back(std::move(key));
+  }
+  std::sort(all_keys.begin(), all_keys.end());
+  all_keys.erase(std::unique(all_keys.begin(), all_keys.end()), all_keys.end());
+  return all_keys;
+}
+
+void write_merge(Conn& conn, const PartnerRow& target,
+                 const std::vector<std::int64_t>& sources, const std::string& sources_snapshot,
+                 const std::vector<std::string>& all_keys, bool combined_customer,
+                 bool combined_supplier, std::string_view actor,
+                 PartnerMergeOutcome& outcome) {
+  const std::string moved_maps = maps_json(conn, sources);
+  const std::int64_t ledger_mark = PartnerRepository::max_id(conn, "ar_ap_entry");
+  const std::int64_t settlement_mark = PartnerRepository::max_id(conn, "settlement");
+  const std::string at = now_text();
+
+  const std::int64_t log_id = PartnerRepository::max_id(conn, "partner_merge_log") + 1;
+  PartnerMergeLogRow log;
+  log.id = log_id;
+  log.target_id = target.id;
+  log.target_code = target.code;
+  log.target_name = target.name;
+  log.target_is_customer = target.is_customer != 0 ? 1 : 0;
+  log.target_is_supplier = target.is_supplier != 0 ? 1 : 0;
+  log.target_snapshot = snapshot_json(target);
+  log.source_ids = join_ids(sources);
+  log.sources_snapshot = sources_snapshot;
+  log.moved_maps = moved_maps;
+  log.source_keys = keys_json(all_keys);
+  log.ledger_mark = ledger_mark;
+  log.settlement_mark = settlement_mark;
+  log.actor = std::string(actor);
+  log.created_at = at;
+  log.can_undo = true;
+  PartnerRepository::insert_log(conn, log);
+
+  for (const std::int64_t id : sources) {
+    PartnerRepository::mark_merged(conn, id, target.id, at, actor);
+  }
+  PartnerRepository::set_roles(conn, target.id, combined_customer, combined_supplier, at, actor);
+
+  const std::string detail =
+      "{\"log_id\":" + std::to_string(log_id) + ",\"target_id\":" +
+      std::to_string(target.id) + ",\"source_ids\":[" + join_ids(sources) + "]}";
+  audit_write_as(conn, actor, "partner_merge", "partner", target.id, target.code, detail);
+
+  outcome.log_id = log_id;
+  outcome.target_id = target.id;
+  outcome.target_code = target.code;
+  outcome.target_name = target.name;
+  outcome.source_ids = sources;
+}
+
+}  // namespace
+
 PartnerMergeOutcome partner_merge(Db& db, std::int64_t target_id,
                                   const std::vector<std::int64_t>& source_ids,
                                   std::string_view actor) {
@@ -194,87 +292,18 @@ PartnerMergeOutcome partner_merge(Db& db, std::int64_t target_id,
       throw AppError("INVALID_INPUT", "保留档案已被合并，不能作为目标");
     }
 
-    std::vector<std::int64_t> sources;
-    std::set<std::int64_t> seen;
-    for (const std::int64_t id : source_ids) {
-      if (id <= 0 || id == target_id) continue;
-      if (!seen.insert(id).second) continue;
-      sources.push_back(id);
-    }
+    const std::vector<std::int64_t> sources = normalized_sources(source_ids, target_id);
     if (sources.empty()) {
       throw AppError("INVALID_INPUT", "请选择至少一个要合并的档案，且不能与保留档案相同");
     }
 
-    std::string sources_snapshot = "[";
     bool combined_customer = target.is_customer != 0;
     bool combined_supplier = target.is_supplier != 0;
-    for (std::size_t i = 0; i < sources.size(); ++i) {
-      PartnerRow source;
-      if (!PartnerRepository::load(conn, sources[i], source) || source.is_deleted != 0) {
-        throw AppError("NOT_FOUND", "被合并档案 #" + std::to_string(sources[i]) + " 不存在");
-      }
-      if (source.merged_into != 0) {
-        throw AppError("INVALID_INPUT",
-                       "档案「" + source.name + "」已被合并，不能重复合并");
-      }
-      if (i != 0) sources_snapshot += ",";
-      sources_snapshot += snapshot_json(source);
-      combined_customer = combined_customer || source.is_customer != 0;
-      combined_supplier = combined_supplier || source.is_supplier != 0;
-    }
-    sources_snapshot += "]";
-
-    // 源档案名下的历史键：撤销判定与日志追溯都用它，合并本身不改这些键。
-    std::vector<std::string> all_keys;
-    for (const std::int64_t id : sources) {
-      PartnerRow source;
-      PartnerRepository::load(conn, id, source);
-      for (auto& key : source_keys_of(conn, source)) all_keys.push_back(std::move(key));
-    }
-    std::sort(all_keys.begin(), all_keys.end());
-    all_keys.erase(std::unique(all_keys.begin(), all_keys.end()), all_keys.end());
-
-    const std::string moved_maps = maps_json(conn, sources);
-    const std::int64_t ledger_mark = PartnerRepository::max_id(conn, "ar_ap_entry");
-    const std::int64_t settlement_mark = PartnerRepository::max_id(conn, "settlement");
-    const std::string at = now_text();
-
-    const std::int64_t log_id = PartnerRepository::max_id(conn, "partner_merge_log") + 1;
-    PartnerMergeLogRow log;
-    log.id = log_id;
-    log.target_id = target_id;
-    log.target_code = target.code;
-    log.target_name = target.name;
-    log.target_is_customer = target.is_customer != 0 ? 1 : 0;
-    log.target_is_supplier = target.is_supplier != 0 ? 1 : 0;
-    log.target_snapshot = snapshot_json(target);
-    log.source_ids = join_ids(sources);
-    log.sources_snapshot = sources_snapshot;
-    log.moved_maps = moved_maps;
-    log.source_keys = keys_json(all_keys);
-    log.ledger_mark = ledger_mark;
-    log.settlement_mark = settlement_mark;
-    log.actor = std::string(actor);
-    log.created_at = at;
-    log.can_undo = true;
-    PartnerRepository::insert_log(conn, log);
-
-    for (const std::int64_t id : sources) {
-      PartnerRepository::mark_merged(conn, id, target_id, at, actor);
-    }
-    PartnerRepository::set_roles(conn, target_id, combined_customer, combined_supplier, at,
-                                 actor);
-
-    const std::string detail =
-        "{\"log_id\":" + std::to_string(log_id) + ",\"target_id\":" +
-        std::to_string(target_id) + ",\"source_ids\":[" + join_ids(sources) + "]}";
-    audit_write_as(conn, actor, "partner_merge", "partner", target_id, target.code, detail);
-
-    outcome.log_id = log_id;
-    outcome.target_id = target_id;
-    outcome.target_code = target.code;
-    outcome.target_name = target.name;
-    outcome.source_ids = sources;
+    const std::string sources_snapshot =
+        validate_sources_and_snapshot(conn, sources, combined_customer, combined_supplier);
+    const std::vector<std::string> all_keys = collect_source_keys(conn, sources);
+    write_merge(conn, target, sources, sources_snapshot, all_keys, combined_customer,
+                combined_supplier, actor, outcome);
   });
   return outcome;
 }

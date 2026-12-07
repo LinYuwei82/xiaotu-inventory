@@ -51,11 +51,11 @@ def detect_prefix(names: list[str]) -> str:
     return tops.pop() if len(tops) == 1 else ""
 
 
-def build_tree_zip(src: Path, out: Path, required: list[str]) -> dict:
+def _read_source_files(src: Path) -> dict[str, bytes]:
     if not src.is_file():
         die(f"源包不存在：{src}")
+    files: dict[str, bytes] = {}
     with zipfile.ZipFile(src) as archive:
-        files = {}
         for info in archive.infolist():
             if info.is_dir():
                 continue
@@ -68,10 +68,12 @@ def build_tree_zip(src: Path, out: Path, required: list[str]) -> dict:
             files[name] = archive.read(info)
     if not files:
         die("源包为空")
+    return files
 
-    prefix = detect_prefix(list(files))
+
+def _strip_prefix(files: dict[str, bytes], prefix: str) -> dict[str, bytes]:
     strip = prefix + "/" if prefix else ""
-    tree_files = {}
+    tree_files: dict[str, bytes] = {}
     for name, data in files.items():
         relative = name[len(strip):] if strip and name.startswith(strip) else name
         if not relative:
@@ -80,15 +82,28 @@ def build_tree_zip(src: Path, out: Path, required: list[str]) -> dict:
         if relative in tree_files:
             die(f"去掉顶层目录后出现重复路径：{relative}")
         tree_files[relative] = data
+    return tree_files
 
+
+def _check_required(tree_files: dict[str, bytes], required: list[str]) -> None:
     for item in required:
         if item not in tree_files:
             die(f"整树归档根目录缺少 {item}")
 
+
+def _write_tree_zip(out: Path, tree_files: dict[str, bytes]) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for relative in sorted(tree_files):
             archive.writestr(relative, tree_files[relative])
+
+
+def build_tree_zip(src: Path, out: Path, required: list[str]) -> dict:
+    files = _read_source_files(src)
+    prefix = detect_prefix(list(files))
+    tree_files = _strip_prefix(files, prefix)
+    _check_required(tree_files, required)
+    _write_tree_zip(out, tree_files)
     expanded_size = sum(len(data) for data in tree_files.values())
     return {
         "out": str(out),

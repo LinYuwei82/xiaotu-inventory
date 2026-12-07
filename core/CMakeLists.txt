@@ -89,54 +89,14 @@ add_custom_command(
   COMMENT "生成迁移脚本内嵌头"
   VERBATIM)
 
+# 手写核心源文件允许按领域放在 src/ 的多级子目录；CONFIGURE_DEPENDS 让新增
+# 拆分文件在构建时自动进入目标。gen/ 仍由代码生成器维护的显式清单加入。
+file(GLOB_RECURSE XIAOTU_CORE_HANDWRITTEN_SOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+list(FILTER XIAOTU_CORE_HANDWRITTEN_SOURCES EXCLUDE REGEX "/src/gen/")
+
 add_library(xiaotu_core STATIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/audit.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/context.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/backup.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/cost_recalc.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/log.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/masterdata_io.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/crud.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/customer_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/db.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/db_sqlite.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/doc_number.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/document.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/document_persist.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/document_post.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/document_validate.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/edition.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/finance_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/ids.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/item_category.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/item_barcode.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/migrations.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/opening_import.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/money.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_preview.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_merge.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_repository.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/partner_resolve.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/password.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/permissions.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/print_template.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_service_finance.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_service_purchase.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_service_sales.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/report_service_stock.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/settlement_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/settlement_repository.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/setting_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/stock_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/token_hash.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_engine.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_signature.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/update_state.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/user_service.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/user_repository.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/xlsx_reader.cpp"
+  ${XIAOTU_CORE_HANDWRITTEN_SOURCES}
   ${MIGRATIONS_EMBED_HEADER}
   ${XIAOTU_GENERATED_CORE_SOURCES}
   "${SQLITE_SOURCE}"
@@ -146,6 +106,7 @@ add_library(xiaotu_core STATIC
 
 target_include_directories(xiaotu_core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
   PRIVATE "${MIGRATIONS_EMBED_DIR}"
   PUBLIC "${THIRD_PARTY}/sqlite"
   PRIVATE "${MINIZ_DIR}"

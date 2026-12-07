@@ -62,6 +62,98 @@ std::filesystem::path resolve_updater_path(const std::filesystem::path& executab
   return executable.parent_path() / "relayup" / "relayup_app.exe";
 }
 
+#if defined(XIAOTU_WITH_RELAYUP)
+bool feed_uses_http(const std::string& feed) {
+  return feed.rfind("http://", 0) == 0 || feed.rfind("https://", 0) == 0;
+}
+
+bool strict_signature(const RelayupConfig& config) {
+  return config.require_platform_signature || config.require_notarization ||
+         config.require_signing_identity;
+}
+
+relayup::UpdateOptions build_update_options(const RelayupConfig& config) {
+  relayup::UpdateOptions options;
+  options.product = "xiaotu-inventory";
+  options.work_root = config.work_root;
+  options.state_file = config.work_root / "update-state.json";
+  options.install_root = config.install_root;
+  options.updater_exe = config.updater_exe;
+  options.bootstrap_exe = config.bootstrap_exe;
+  options.relaunch_exe = config.relaunch_exe;
+  options.relaunch_args = config.relaunch_args;
+  options.health_timeout = std::chrono::milliseconds(
+      config.health_timeout_ms > 0 ? config.health_timeout_ms : 60000);
+  options.keep_backups = config.keep_backups;
+  options.manifest_public_key = config.public_key;
+  options.require_platform_signature = config.require_platform_signature;
+  options.require_notarization = config.require_notarization;
+  options.require_signing_identity = config.require_signing_identity;
+  return options;
+}
+
+std::unique_ptr<relayup::UpdateProvider> build_update_provider(const RelayupConfig& config,
+                                                               bool feed_is_http) {
+  if (!feed_is_http) {
+    return std::make_unique<relayup::FileSystemProvider>(path_from_utf8(config.feed));
+  }
+  relayup::HttpProviderOptions http;
+  http.manifest_url = config.feed;
+  http.cache_root = config.work_root / "http-cache";
+  // 本地测试允许 http，生产清单必须 https；这里不主动放宽。
+  http.tls.require_https = true;
+  http.tls.allow_insecure_localhost = true;
+  return std::make_unique<relayup::HttpProvider>(std::move(http));
+}
+
+void log_verified_update(const relayup::UpdateInfo& info, bool strict) {
+  log_info("relayup: 清单验签通过 version=" + info.version + " build=" +
+           std::to_string(info.build) + " 平台签名=" +
+           (strict ? std::string("required") : std::string("p0-unsigned")));
+}
+
+template <typename Checked>
+bool check_update_result(const Checked& checked, RelayupUpdateOutcome& outcome) {
+  if (!checked) {
+    outcome.code = "RELAYUP_CHECK_FAILED";
+    outcome.message = checked.error().message;
+    return false;
+  }
+  if (!checked.value().available) {
+    outcome.code = "NO_UPDATE";
+    outcome.message = checked.value().unavailable_reason.empty()
+                          ? "当前已是最新版本"
+                          : checked.value().unavailable_reason;
+    return false;
+  }
+  return true;
+}
+
+template <typename Staged>
+bool stage_update_result(const Staged& staged, RelayupUpdateOutcome& outcome) {
+  if (!staged) {
+    outcome.code = "RELAYUP_STAGE_FAILED";
+    outcome.message = staged.error().message;
+    return false;
+  }
+  outcome.staged = true;
+  outcome.update_id = staged.value().journal.update_id;
+  return true;
+}
+
+template <typename Receipt>
+bool apply_update_result(const Receipt& receipt, RelayupUpdateOutcome& outcome) {
+  if (!receipt) {
+    outcome.code = "RELAYUP_APPLY_FAILED";
+    outcome.message = receipt.error().message;
+    return false;
+  }
+  outcome.ok = true;
+  outcome.updater_pid = receipt.value().updater_pid;
+  return true;
+}
+#endif
+
 }  // namespace
 
 bool relayup_compiled() {
@@ -246,10 +338,8 @@ RelayupUpdateOutcome relayup_run_update(const RelayupConfig& config,
   outcome.message = "当前构建未链接 relayup";
   return outcome;
 #else
-  const bool feed_is_http = config.feed.rfind("http://", 0) == 0 ||
-                            config.feed.rfind("https://", 0) == 0;
-  const bool strict = config.require_platform_signature || config.require_notarization ||
-                      config.require_signing_identity;
+  const bool feed_is_http = feed_uses_http(config.feed);
+  const bool strict = strict_signature(config);
 
   auto key = relayup::Ed25519Verifier::from_base64(config.public_key);
   if (!key) {
@@ -258,35 +348,9 @@ RelayupUpdateOutcome relayup_run_update(const RelayupConfig& config,
     return outcome;
   }
 
-  relayup::UpdateOptions options;
-  options.product = "xiaotu-inventory";
-  options.work_root = config.work_root;
-  options.state_file = config.work_root / "update-state.json";
-  options.install_root = config.install_root;
-  options.updater_exe = config.updater_exe;
-  options.bootstrap_exe = config.bootstrap_exe;
-  options.relaunch_exe = config.relaunch_exe;
-  options.relaunch_args = config.relaunch_args;
-  options.health_timeout = std::chrono::milliseconds(
-      config.health_timeout_ms > 0 ? config.health_timeout_ms : 60000);
-  options.keep_backups = config.keep_backups;
-  options.manifest_public_key = config.public_key;
-  options.require_platform_signature = config.require_platform_signature;
-  options.require_notarization = config.require_notarization;
-  options.require_signing_identity = config.require_signing_identity;
-
-  std::unique_ptr<relayup::UpdateProvider> provider;
-  if (feed_is_http) {
-    relayup::HttpProviderOptions http;
-    http.manifest_url = config.feed;
-    http.cache_root = config.work_root / "http-cache";
-    // 本地测试允许 http，生产清单必须 https；这里不主动放宽。
-    http.tls.require_https = true;
-    http.tls.allow_insecure_localhost = true;
-    provider = std::make_unique<relayup::HttpProvider>(std::move(http));
-  } else {
-    provider = std::make_unique<relayup::FileSystemProvider>(path_from_utf8(config.feed));
-  }
+  relayup::UpdateOptions options = build_update_options(config);
+  std::unique_ptr<relayup::UpdateProvider> provider =
+      build_update_provider(config, feed_is_http);
 
   relayup::UpdateManager manager(
       options, std::move(provider),
@@ -294,33 +358,18 @@ RelayupUpdateOutcome relayup_run_update(const RelayupConfig& config,
 
   const auto checked = manager.check(current_product_version(),
                                      static_cast<int>(current_build_number()));
-  if (!checked) {
-    outcome.code = "RELAYUP_CHECK_FAILED";
-    outcome.message = checked.error().message;
-    return outcome;
-  }
-  if (!checked.value().available) {
-    outcome.code = "NO_UPDATE";
-    outcome.message = checked.value().unavailable_reason.empty()
-                          ? "当前已是最新版本"
-                          : checked.value().unavailable_reason;
+  if (!check_update_result(checked, outcome)) {
     return outcome;
   }
   const relayup::UpdateInfo& info = checked.value().info;
   outcome.version = info.version;
   outcome.build = info.build;
-  log_info("relayup: 清单验签通过 version=" + info.version + " build=" +
-           std::to_string(info.build) + " 平台签名=" +
-           (strict ? std::string("required") : std::string("p0-unsigned")));
+  log_verified_update(info, strict);
 
   const auto staged = manager.download_and_stage(info);
-  if (!staged) {
-    outcome.code = "RELAYUP_STAGE_FAILED";
-    outcome.message = staged.error().message;
+  if (!stage_update_result(staged, outcome)) {
     return outcome;
   }
-  outcome.staged = true;
-  outcome.update_id = staged.value().journal.update_id;
 
   std::string prepare_error;
   const bool archive = staged.value().journal.install_mode != "file";
@@ -332,13 +381,9 @@ RelayupUpdateOutcome relayup_run_update(const RelayupConfig& config,
   }
 
   const auto receipt = manager.apply_and_relaunch(staged.value());
-  if (!receipt) {
-    outcome.code = "RELAYUP_APPLY_FAILED";
-    outcome.message = receipt.error().message;
+  if (!apply_update_result(receipt, outcome)) {
     return outcome;
   }
-  outcome.ok = true;
-  outcome.updater_pid = receipt.value().updater_pid;
   return outcome;
 #endif
 }

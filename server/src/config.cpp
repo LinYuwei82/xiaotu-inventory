@@ -113,82 +113,98 @@ bool parse_bool(const std::string& raw, const std::filesystem::path& path, int l
   fail(path, line_no, "布尔值只能是 true 或 false：" + raw);
 }
 
-void assign(ConfigValues& values, const std::string& section, const std::string& key,
-            const std::string& raw, const std::filesystem::path& path, int line_no,
-            std::set<std::string>& seen) {
-  const std::string qualified = section + "." + key;
-  if (!seen.insert(qualified).second) {
-    fail(path, line_no, "重复的配置项：" + qualified);
+std::string ascii_lowercase(std::string value) {
+  for (char& ch : value) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
   }
+  return value;
+}
 
-  if (section == "server" && key == "listen") {
+bool assign_server(ConfigValues& values, const std::string& key, const std::string& raw,
+                   const std::filesystem::path& path, int line_no) {
+  if (key == "listen") {
     const std::string value = parse_string(raw, path, line_no);
     if (value.empty()) {
       fail(path, line_no, "server.listen 不能为空");
     }
     values.listen = value;
-    return;
+    return true;
   }
-  if (section == "server" && key == "port") {
+  if (key == "port") {
     const std::int64_t value = parse_int(raw, path, line_no);
     if (value < 1 || value > 65535) {
       fail(path, line_no, "server.port 应在 1–65535 之间");
     }
     values.port = static_cast<int>(value);
-    return;
+    return true;
   }
-  if (section == "storage" && key == "data_dir") {
+  return false;
+}
+
+bool assign_storage(ConfigValues& values, const std::string& key, const std::string& raw,
+                    const std::filesystem::path& path, int line_no) {
+  if (key == "data_dir") {
     const std::string value = parse_string(raw, path, line_no);
     if (value.empty()) {
       fail(path, line_no, "storage.data_dir 不能为空");
     }
     values.data_dir = value;
-    return;
+    return true;
   }
-  if (section == "storage" && key == "backup_dir") {
+  if (key == "backup_dir") {
     // 空串合法：表示沿用 <data_dir>/backups。相对路径在解析阶段按数据目录展开。
     values.backup_dir = parse_string(raw, path, line_no);
-    return;
+    return true;
   }
-  if (section == "log" && key == "level") {
-    std::string value = parse_string(raw, path, line_no);
-    for (char& ch : value) {
-      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
+  return false;
+}
+
+bool assign_log(ConfigValues& values, const std::string& key, const std::string& raw,
+                const std::filesystem::path& path, int line_no) {
+  if (key == "level") {
+    std::string value = ascii_lowercase(parse_string(raw, path, line_no));
     if (value != "debug" && value != "info" && value != "warn" && value != "error") {
       fail(path, line_no, "log.level 只能是 debug / info / warn / error");
     }
     values.log_level = value;
-    return;
+    return true;
   }
-  if (section == "log" && key == "dir") {
+  if (key == "dir") {
     const std::string value = parse_string(raw, path, line_no);
     if (value.empty()) {
       fail(path, line_no, "log.dir 不能为空");
     }
     values.log_dir = value;
-    return;
+    return true;
   }
-  if (section == "sales" && key == "credit_limit_mode") {
-    std::string value = parse_string(raw, path, line_no);
-    for (char& ch : value) {
-      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
+  return false;
+}
+
+bool assign_sales(ConfigValues& values, const std::string& key, const std::string& raw,
+                  const std::filesystem::path& path, int line_no) {
+  if (key == "credit_limit_mode") {
+    std::string value = ascii_lowercase(parse_string(raw, path, line_no));
     if (value != "warn" && value != "reject") {
       fail(path, line_no, "sales.credit_limit_mode 只能是 warn / reject");
     }
     values.credit_limit_mode = value;
-    return;
+    return true;
   }
-  if (section == "update" && key == "manifest_file") {
+  return false;
+}
+
+// 更新源与灰度字段组。
+bool assign_update_source(ConfigValues& values, const std::string& key, const std::string& raw,
+                          const std::filesystem::path& path, int line_no) {
+  if (key == "manifest_file") {
     const std::string value = parse_string(raw, path, line_no);
     if (value.empty()) {
       fail(path, line_no, "update.manifest_file 不能为空");
     }
     values.update_manifest_file = value;
-    return;
+    return true;
   }
-  if (section == "update" && key == "manifest_url") {
+  if (key == "manifest_url") {
     const std::string value = parse_string(raw, path, line_no);
     if (value.empty()) {
       fail(path, line_no, "update.manifest_url 不能为空");
@@ -198,64 +214,99 @@ void assign(ConfigValues& values, const std::string& section, const std::string&
       fail(path, line_no, "update.manifest_url 必须以 https:// 开头");
     }
     values.update_manifest_url = value;
-    return;
+    return true;
   }
-  if (section == "update" && key == "channel") {
-    std::string value = parse_string(raw, path, line_no);
-    for (char& ch : value) {
-      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
+  if (key == "channel") {
+    std::string value = ascii_lowercase(parse_string(raw, path, line_no));
     if (value != "stable" && value != "beta") {
       fail(path, line_no, "update.channel 只能是 stable / beta");
     }
     values.update_channel = value;
-    return;
+    return true;
   }
-  if (section == "update" && key == "min_supported_version") {
+  if (key == "min_supported_version") {
     const std::string value = parse_string(raw, path, line_no);
     ProductVersion ignored;
     if (!parse_product_version(value, ignored)) {
       fail(path, line_no, "update.min_supported_version 必须形如 1.2.3");
     }
     values.update_min_supported_version = value;
-    return;
+    return true;
   }
-  if (section == "update" && key == "rollout_percent") {
+  if (key == "rollout_percent") {
     const std::int64_t value = parse_int(raw, path, line_no);
     if (value < 0 || value > 100) {
       fail(path, line_no, "update.rollout_percent 应在 0–100 之间（0 表示停量，仅白名单放行）");
     }
     values.update_rollout_percent = static_cast<int>(value);
-    return;
+    return true;
   }
-  if (section == "update" && key == "public_key_file") {
+  return false;
+}
+
+// 验签相关字段组。
+bool assign_update_verifier(ConfigValues& values, const std::string& key, const std::string& raw,
+                            const std::filesystem::path& path, int line_no) {
+  if (key == "public_key_file") {
     values.update_public_key_file = parse_string(raw, path, line_no);
-    return;
+    return true;
   }
-  if (section == "update" && key == "verifier_python") {
+  if (key == "verifier_python") {
     values.update_verifier_python = parse_string(raw, path, line_no);
-    return;
+    return true;
   }
-  if (section == "update" && key == "verifier_script") {
+  if (key == "verifier_script") {
     values.update_verifier_script = parse_string(raw, path, line_no);
-    return;
+    return true;
   }
-  if (section == "update" && key == "auto_check") {
+  return false;
+}
+
+// 开关与兼容字段组。
+bool assign_update_behavior(ConfigValues& values, const std::string& key, const std::string& raw,
+                            const std::filesystem::path& path, int line_no) {
+  if (key == "auto_check") {
     values.update_auto_check = parse_bool(raw, path, line_no);
-    return;
+    return true;
   }
-  if (section == "update" && key == "prefetch") {
+  if (key == "prefetch") {
     values.update_prefetch = parse_bool(raw, path, line_no);
-    return;
+    return true;
   }
-  if (section == "update" && key == "engine") {
+  if (key == "engine") {
     // 1.0.34 允许用 engine="legacy" 切回旧替换路径；1.0.35 起固定 relayup。
     // 兼容旧配置：该键不再生效，但必须忽略而不是报未知配置项，避免升级后无法启动。
     (void)raw;
     values.warnings.push_back(
         "配置项 update.engine 已废弃并被忽略（1.0.35 起更新固定走 relayup）；"
         "请从 " + path.string() + " 第 " + std::to_string(line_no) + " 行删除该配置");
-    return;
+    return true;
+  }
+  return false;
+}
+
+void assign(ConfigValues& values, const std::string& section, const std::string& key,
+            const std::string& raw, const std::filesystem::path& path, int line_no,
+            std::set<std::string>& seen) {
+  const std::string qualified = section + "." + key;
+  if (!seen.insert(qualified).second) {
+    fail(path, line_no, "重复的配置项：" + qualified);
+  }
+
+  if (section == "server") {
+    if (assign_server(values, key, raw, path, line_no)) return;
+  } else if (section == "storage") {
+    if (assign_storage(values, key, raw, path, line_no)) return;
+  } else if (section == "log") {
+    if (assign_log(values, key, raw, path, line_no)) return;
+  } else if (section == "sales") {
+    if (assign_sales(values, key, raw, path, line_no)) return;
+  } else if (section == "update") {
+    if (assign_update_source(values, key, raw, path, line_no) ||
+        assign_update_verifier(values, key, raw, path, line_no) ||
+        assign_update_behavior(values, key, raw, path, line_no)) {
+      return;
+    }
   }
   fail(path, line_no, "未知配置项：" + qualified);
 }

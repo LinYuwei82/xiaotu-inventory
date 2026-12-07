@@ -292,6 +292,85 @@ void UpdateEngine::load() {
   persist_locked();
 }
 
+namespace {
+
+struct FetchedManifest {
+  bool ok = false;
+  std::string error;
+  UpdateManifest manifest;
+};
+
+FetchedManifest fetch_manifest(ITransport* transport, const std::string& url,
+                               const std::string& platform, const std::string& public_key,
+                               const ArtifactPrefs& prefs) {
+  FetchedManifest out;
+  std::string body;
+  if (!transport->fetch(url, body, out.error)) {
+    return out;
+  }
+  nlohmann::json body_json;
+  try {
+    body_json = nlohmann::json::parse(body);
+  } catch (...) {
+    out.error = "MANIFEST_JSON_INVALID";
+    return out;
+  }
+  if (!public_key.empty() && !verify_manifest_signature(body_json, public_key)) {
+    out.error = "MANIFEST_SIGNATURE_INVALID";
+    return out;
+  }
+  ManifestError merr;
+  if (!parse_manifest(body_json, platform, out.manifest, merr, prefs)) {
+    out.error = merr.code.empty() ? "MANIFEST_INVALID" : merr.code;
+    return out;
+  }
+  out.ok = true;
+  return out;
+}
+
+std::int64_t schedule_next_check(std::int64_t t, const EngineConfig& cfg) {
+  std::int64_t next = t + cfg.auto_check_interval_seconds;
+  if (cfg.auto_check_jitter_seconds > 0) {
+    // 24h±Nh 抖动（mac 壳口径）：避免全网同一时刻打 CDN。
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<std::int64_t> dist(-cfg.auto_check_jitter_seconds,
+                                                     cfg.auto_check_jitter_seconds);
+    next += dist(rng);
+  }
+  return next;
+}
+
+// 灰度可观测：与 server 同一口径记录命中原因（WHITELIST / RANDOM / MANDATORY），
+// 事后可从壳日志核对某台设备为什么升级。100% 且非白名单命中属于常态，不记。
+void log_rollout_decision(const UpdateDecision& dec, const UpdateManifest& manifest,
+                          const std::string& install_id) {
+  if (dec.update_available &&
+      (manifest.rollout_percent < 100 || dec.rollout_reason == "WHITELIST")) {
+    log_info("更新命中：install_id=" + install_id + " version=" + manifest.version +
+             " build=" + std::to_string(manifest.build) + " bucket=" +
+             std::to_string(dec.rollout_bucket) + " percent=" +
+             std::to_string(dec.rollout_percent) + " reason=" + dec.rollout_reason);
+    return;
+  }
+  if (dec.code != "NOT_IN_ROLLOUT") {
+    return;
+  }
+  const std::string message = "更新未命中灰度：install_id=" + install_id +
+                              " version=" + manifest.version + " build=" +
+                              std::to_string(manifest.build) + " bucket=" +
+                              std::to_string(dec.rollout_bucket) + " percent=" +
+                              std::to_string(dec.rollout_percent) +
+                              " reason=" + dec.rollout_reason;
+  // 0 档停量必须显式可见；随机桶未命中只记 Debug。
+  if (dec.rollout_reason == "ROLLOUT_ZERO_BLOCKED") {
+    log_info(message);
+  } else {
+    log_debug(message);
+  }
+}
+
+}  // namespace
+
 bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
   std::int64_t t = now();
   std::string url;
@@ -313,48 +392,19 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
   }
 
   // 慢 I/O 与纯判定都在锁外/锁内分两段：fetch 不持锁，判定持锁。
-  std::string body;
-  std::string error;
-  bool ok = deps_.transport->fetch(url, body, error);
-  nlohmann::json body_json;
-  if (ok) {
-    try {
-      body_json = nlohmann::json::parse(body);
-    } catch (...) {
-      ok = false;
-      error = "MANIFEST_JSON_INVALID";
-    }
-  }
-  if (ok && !cfg_.public_key_base64.empty() &&
-      !verify_manifest_signature(body_json, cfg_.public_key_base64)) {
-    ok = false;
-    error = "MANIFEST_SIGNATURE_INVALID";
-  }
-  UpdateManifest manifest;
-  if (ok) {
-    ManifestError merr;
-    if (!parse_manifest(body_json, cfg_.platform, manifest, merr, prefs)) {
-      ok = false;
-      error = merr.code.empty() ? "MANIFEST_INVALID" : merr.code;
-    }
-  }
+  const FetchedManifest fetched =
+      fetch_manifest(deps_.transport, url, cfg_.platform, cfg_.public_key_base64, prefs);
 
   t = now();
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!ok) {
-    fail_check_locked(t, error);
+  if (!fetched.ok) {
+    fail_check_locked(t, fetched.error);
     return false;
   }
   st_->consecutive_failures = 0;
-  st_->next_check_epoch = t + cfg_.auto_check_interval_seconds;
-  if (cfg_.auto_check_jitter_seconds > 0) {
-    // 24h±Nh 抖动（mac 壳口径）：避免全网同一时刻打 CDN。
-    static thread_local std::mt19937 rng{std::random_device{}()};
-    std::uniform_int_distribution<std::int64_t> dist(-cfg_.auto_check_jitter_seconds,
-                                                     cfg_.auto_check_jitter_seconds);
-    st_->next_check_epoch += dist(rng);
-  }
+  st_->next_check_epoch = schedule_next_check(t, cfg_);
 
+  const UpdateManifest& manifest = fetched.manifest;
   st_->manifest_version = manifest.version;
   st_->manifest_build = manifest.build;
   st_->manifest_sha256 = manifest.sha256;
@@ -370,29 +420,7 @@ bool UpdateEngine::check(bool manual, const ArtifactPrefs& prefs) {
 
   const UpdateQuery q = build_query_locked();
   const UpdateDecision dec = evaluate_manifest(manifest, q, t);
-  // 灰度可观测：与 server 同一口径记录命中原因（WHITELIST / RANDOM / MANDATORY），
-  // 事后可从壳日志核对某台设备为什么升级。100% 且非白名单命中属于常态，不记。
-  const std::string install_id = q.install_id.empty() ? "-" : q.install_id;
-  if (dec.update_available &&
-      (manifest.rollout_percent < 100 || dec.rollout_reason == "WHITELIST")) {
-    log_info("更新命中：install_id=" + install_id + " version=" + manifest.version +
-             " build=" + std::to_string(manifest.build) + " bucket=" +
-             std::to_string(dec.rollout_bucket) + " percent=" +
-             std::to_string(dec.rollout_percent) + " reason=" + dec.rollout_reason);
-  } else if (dec.code == "NOT_IN_ROLLOUT") {
-    const std::string message = "更新未命中灰度：install_id=" + install_id +
-                                " version=" + manifest.version + " build=" +
-                                std::to_string(manifest.build) + " bucket=" +
-                                std::to_string(dec.rollout_bucket) + " percent=" +
-                                std::to_string(dec.rollout_percent) +
-                                " reason=" + dec.rollout_reason;
-    // 0 档停量必须显式可见；随机桶未命中只记 Debug。
-    if (dec.rollout_reason == "ROLLOUT_ZERO_BLOCKED") {
-      log_info(message);
-    } else {
-      log_debug(message);
-    }
-  }
+  log_rollout_decision(dec, manifest, q.install_id.empty() ? "-" : q.install_id);
   // 两壳旧口径：可用更新一律记 UPDATE_AVAILABLE（前端只认这个码），
   // 强制与否由 mandatory 字段表达；evaluate_manifest 的 UPDATE_REQUIRED
   // 仅服务端自查使用，透传会让壳把强制更新误判成「无更新」。

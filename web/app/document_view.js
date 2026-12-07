@@ -4,24 +4,7 @@
 import { can } from "./core_state.js";
 import { bizCategoryText, escapeHtml, money, qtyText } from "./core_format.js";
 
-  // 单据页骨架：仓库/日期/往来单位/业务类型等表头字段 + 明细表 + 列表卡片。
-  export function documentPageHtml(config, flags) {
-    const { costAdjust, otherDoc, salesDoc } = flags;
-    // 只有其他出入库有业务类型；入库可用期初，出库可用领用与报损，赠品两方向通用。
-    const categoryOptions =
-      config.docType === "OTH_IN"
-        ? [
-            ["GIFT", "赠品"],
-            ["OPENING", "期初"],
-            ["OTHER", "其他"],
-          ]
-        : [
-            ["GIFT", "赠品"],
-            ["USAGE", "领用"],
-            ["LOSS", "报损"],
-            ["OTHER", "其他"],
-          ];
-
+  function documentPageHeadHtml(config) {
     return `
       <div class="page-head">
         <div>
@@ -29,10 +12,29 @@ import { bizCategoryText, escapeHtml, money, qtyText } from "./core_format.js";
           <p class="page-sub">${escapeHtml(config.subtitle)}</p>
         </div>
         <button class="btn" data-role="refresh">刷新</button>
-      </div>
-      <div class="card">
-        <form class="doc-form" data-role="form">
-          <div class="doc-head">
+      </div>`;
+  }
+
+  function documentCategoryOptions(docType) {
+    // 只有其他出入库有业务类型；入库可用期初，出库可用领用与报损，赠品两方向通用。
+    return docType === "OTH_IN"
+      ? [
+          ["GIFT", "赠品"],
+          ["OPENING", "期初"],
+          ["OTHER", "其他"],
+        ]
+      : [
+          ["GIFT", "赠品"],
+          ["USAGE", "领用"],
+          ["LOSS", "报损"],
+          ["OTHER", "其他"],
+        ];
+  }
+
+  function documentHeadFieldsHtml(config, flags) {
+    const { costAdjust, otherDoc, salesDoc } = flags;
+    const categoryOptions = documentCategoryOptions(config.docType);
+    return `
             <label class="field" ${costAdjust ? "hidden" : ""}><span>${config.twoWarehouse ? "调出仓库" : "仓库"}</span>
               <select data-role="warehouse" required></select>
             </label>
@@ -59,8 +61,14 @@ import { bizCategoryText, escapeHtml, money, qtyText } from "./core_format.js";
               <select data-role="salesperson">
                 <option value="0">未指定</option>
               </select>
-            </label>
-          </div>
+            </label>`;
+  }
+
+  function documentFormCardHtml(config, flags) {
+    return `
+      <div class="card">
+        <form class="doc-form" data-role="form">
+          <div class="doc-head">${documentHeadFieldsHtml(config, flags)}</div>
           <div class="doc-remark">
             <label class="field"><span>备注</span>
               <textarea data-role="remark" rows="2" maxlength="200" placeholder="选填，最多 200 个字"></textarea>
@@ -75,8 +83,17 @@ import { bizCategoryText, escapeHtml, money, qtyText } from "./core_format.js";
             <button class="btn" type="button" data-role="cancel-edit" hidden>取消编辑</button>
           </div>
         </form>
-      </div>
-      <div class="card" data-role="doc-list"></div>`;
+      </div>`;
+  }
+
+  // 单据页骨架：仓库/日期/往来单位/业务类型等表头字段 + 明细表 + 列表卡片。
+  export function documentPageHtml(config, flags) {
+    return (
+      documentPageHeadHtml(config) +
+      documentFormCardHtml(config, flags) +
+      `
+      <div class="card" data-role="doc-list"></div>`
+    );
   }
 
   // 明细表头：成本调整只有调整金额与原因，其余单据带数量与税额列。

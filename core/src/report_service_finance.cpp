@@ -42,9 +42,126 @@ struct StatementRaw {
   StatementLine line;
 };
 
+int bind_aliases(Stmt& stmt, int index, const std::vector<std::string>& aliases) {
+  for (const auto& alias : aliases) stmt.bind(index++, alias);
+  return index;
+}
+
+std::int64_t statement_opening(Conn& conn, const std::vector<std::string>& aliases,
+                               const std::string& marks, int direction,
+                               const std::string& from) {
+  // 期初：期间开始前的单据金额减去已核销金额（含撤销产生的负数记录）。
+  Stmt stmt(conn,
+            "SELECT COALESCE((SELECT SUM(amount_cents) FROM ar_ap_entry"
+            "                 WHERE partner_key IN (" + marks + ") AND direction = ?"
+            "                   AND status <> 'VOIDED' AND biz_date < ?), 0)"
+            "     - COALESCE((SELECT SUM(amount_cents) FROM settlement"
+            "                 WHERE partner_key IN (" + marks + ") AND direction = ?"
+            "                   AND settled_on < ?), 0);");
+  int index = bind_aliases(stmt, 1, aliases);
+  stmt.bind(index++, static_cast<std::int64_t>(direction)).bind(index++, from);
+  index = bind_aliases(stmt, index, aliases);
+  stmt.bind(index++, static_cast<std::int64_t>(direction)).bind(index, from);
+  return stmt.step() ? stmt.i64(0) : 0;
+}
+
+void append_document_lines(Conn& conn, const std::vector<std::string>& aliases,
+                           const std::string& marks, int direction, const std::string& from,
+                           const std::string& to, std::vector<StatementRaw>& raw) {
+  Stmt stmt(conn,
+            "SELECT id, biz_date, doc_no, doc_type, amount_cents FROM ar_ap_entry"
+            " WHERE partner_key IN (" + marks + ") AND direction = ?"
+            "   AND status <> 'VOIDED'"
+            "   AND (? = '' OR biz_date >= ?)"
+            "   AND (? = '' OR biz_date <= ?)"
+            " ORDER BY biz_date, id;");
+  int index = bind_aliases(stmt, 1, aliases);
+  stmt.bind(index++, static_cast<std::int64_t>(direction))
+      .bind(index++, from)
+      .bind(index++, from)
+      .bind(index++, to)
+      .bind(index, to);
+  while (stmt.step()) {
+    StatementRaw row;
+    row.id = stmt.i64(0);
+    row.date = stmt.text(1);
+    row.rank = 0;
+    row.line.date = row.date;
+    row.line.kind = "DOC";
+    row.line.doc_no = stmt.text(2);
+    row.line.doc_type = stmt.text(3);
+    const std::int64_t delta = stmt.i64(4);
+    if (delta >= 0) row.line.increase_cents = delta;
+    else row.line.decrease_cents = -delta;
+    raw.push_back(std::move(row));
+  }
+}
+
+void append_settlement_lines(Conn& conn, const std::vector<std::string>& aliases,
+                             const std::string& marks, int direction, const std::string& from,
+                             const std::string& to, std::vector<StatementRaw>& raw) {
+  Stmt stmt(conn,
+            "SELECT s.id, s.settled_on, s.settle_no, s.amount_cents, s.reverses_id, s.note,"
+            "       COALESCE(o.settle_no, '')"
+            " FROM settlement s"
+            " LEFT JOIN settlement o ON o.id = s.reverses_id"
+            " WHERE s.partner_key IN (" + marks + ") AND s.direction = ?"
+            "   AND (? = '' OR s.settled_on >= ?)"
+            "   AND (? = '' OR s.settled_on <= ?)"
+            " ORDER BY s.settled_on, s.id;");
+  int index = bind_aliases(stmt, 1, aliases);
+  stmt.bind(index++, static_cast<std::int64_t>(direction))
+      .bind(index++, from)
+      .bind(index++, from)
+      .bind(index++, to)
+      .bind(index, to);
+  while (stmt.step()) {
+    StatementRaw row;
+    row.id = stmt.i64(0);
+    row.date = stmt.text(1);
+    row.rank = 1;
+    row.line.date = row.date;
+    row.line.kind = "SETTLE";
+    row.line.doc_no = stmt.text(2);
+    row.line.note = stmt.text(5);
+    row.line.is_reverse = stmt.i64(4) != 0;
+    row.line.reverses_no = stmt.text(6);
+    const std::int64_t delta = -stmt.i64(3);
+    if (delta >= 0) row.line.increase_cents = delta;
+    else row.line.decrease_cents = -delta;
+    raw.push_back(std::move(row));
+  }
+}
+
+void apply_statement_lines(StatementResult& result, std::vector<StatementRaw>& raw) {
+  std::stable_sort(raw.begin(), raw.end(), [](const StatementRaw& a, const StatementRaw& b) {
+    if (a.date != b.date) return a.date < b.date;
+    if (a.rank != b.rank) return a.rank < b.rank;
+    return a.id < b.id;
+  });
+
+  std::int64_t balance = result.opening_cents;
+  for (auto& row : raw) {
+    balance += row.line.increase_cents - row.line.decrease_cents;
+    row.line.balance_cents = balance;
+    result.increase_cents += row.line.increase_cents;
+    result.decrease_cents += row.line.decrease_cents;
+    if (row.line.kind == "SETTLE") {
+      // 净额按「减少 − 增加」口径：正常收付款为正，撤销冲回为负。
+      result.settle_net_cents += row.line.decrease_cents - row.line.increase_cents;
+      if (row.line.is_reverse) {
+        ++result.reverse_count;
+        result.reverse_cents += row.line.increase_cents;
+      }
+    }
+    result.lines.push_back(std::move(row.line));
+  }
+  result.closing_cents = balance;
+}
+
 }  // namespace
 
-std::vector<AgingRow> ReportService::ar_ap_aging(int direction, std::string_view as_of) const {
+std::vector<AgingRow> FinanceReportService::ar_ap_aging(int direction, std::string_view as_of) const {
   std::vector<AgingRow> rows;
   db_.read([&](Conn& conn) {
     Stmt stmt(conn,
@@ -113,7 +230,7 @@ std::vector<AgingRow> ReportService::ar_ap_aging(int direction, std::string_view
   return rows;
 }
 
-StatementResult ReportService::partner_statement(std::string_view partner_key, int direction,
+StatementResult FinanceReportService::partner_statement(std::string_view partner_key, int direction,
                                                  std::string_view from,
                                                  std::string_view to) const {
   StatementResult result;
@@ -133,112 +250,12 @@ StatementResult ReportService::partner_statement(std::string_view partner_key, i
     const std::vector<std::string> aliases = partner_key_aliases(conn, result.partner_key);
     const std::string marks = report_internal::mark_list(aliases.size());
 
-    // 期初：期间开始前的单据金额减去已核销金额（含撤销产生的负数记录）。
-    Stmt opening(conn,
-                 "SELECT COALESCE((SELECT SUM(amount_cents) FROM ar_ap_entry"
-                 "                 WHERE partner_key IN (" + marks + ") AND direction = ?"
-                 "                   AND status <> 'VOIDED' AND biz_date < ?), 0)"
-                 "     - COALESCE((SELECT SUM(amount_cents) FROM settlement"
-                 "                 WHERE partner_key IN (" + marks + ") AND direction = ?"
-                 "                   AND settled_on < ?), 0);");
-    int index = 1;
-    for (const auto& alias : aliases) opening.bind(index++, alias);
-    opening.bind(index++, static_cast<std::int64_t>(result.direction));
-    opening.bind(index++, from_text);
-    for (const auto& alias : aliases) opening.bind(index++, alias);
-    opening.bind(index++, static_cast<std::int64_t>(result.direction));
-    opening.bind(index++, from_text);
-    if (opening.step()) result.opening_cents = opening.i64(0);
-
+    result.opening_cents =
+        statement_opening(conn, aliases, marks, result.direction, from_text);
     std::vector<StatementRaw> raw;
-    {
-      Stmt stmt(conn,
-                "SELECT id, biz_date, doc_no, doc_type, amount_cents FROM ar_ap_entry"
-                " WHERE partner_key IN (" + marks + ") AND direction = ?"
-                "   AND status <> 'VOIDED'"
-                "   AND (? = '' OR biz_date >= ?)"
-                "   AND (? = '' OR biz_date <= ?)"
-                " ORDER BY biz_date, id;");
-      int line_index = 1;
-      for (const auto& alias : aliases) stmt.bind(line_index++, alias);
-      stmt.bind(line_index++, static_cast<std::int64_t>(result.direction))
-          .bind(line_index++, from_text)
-          .bind(line_index++, from_text)
-          .bind(line_index++, to_text)
-          .bind(line_index++, to_text);
-      while (stmt.step()) {
-        StatementRaw row;
-        row.id = stmt.i64(0);
-        row.date = stmt.text(1);
-        row.rank = 0;
-        row.line.date = row.date;
-        row.line.kind = "DOC";
-        row.line.doc_no = stmt.text(2);
-        row.line.doc_type = stmt.text(3);
-        const std::int64_t delta = stmt.i64(4);
-        if (delta >= 0) row.line.increase_cents = delta;
-        else row.line.decrease_cents = -delta;
-        raw.push_back(std::move(row));
-      }
-    }
-    {
-      Stmt stmt(conn,
-                "SELECT s.id, s.settled_on, s.settle_no, s.amount_cents, s.reverses_id, s.note,"
-                "       COALESCE(o.settle_no, '')"
-                " FROM settlement s"
-                " LEFT JOIN settlement o ON o.id = s.reverses_id"
-                " WHERE s.partner_key IN (" + marks + ") AND s.direction = ?"
-                "   AND (? = '' OR s.settled_on >= ?)"
-                "   AND (? = '' OR s.settled_on <= ?)"
-                " ORDER BY s.settled_on, s.id;");
-      int settle_index = 1;
-      for (const auto& alias : aliases) stmt.bind(settle_index++, alias);
-      stmt.bind(settle_index++, static_cast<std::int64_t>(result.direction))
-          .bind(settle_index++, from_text)
-          .bind(settle_index++, from_text)
-          .bind(settle_index++, to_text)
-          .bind(settle_index++, to_text);
-      while (stmt.step()) {
-        StatementRaw row;
-        row.id = stmt.i64(0);
-        row.date = stmt.text(1);
-        row.rank = 1;
-        row.line.date = row.date;
-        row.line.kind = "SETTLE";
-        row.line.doc_no = stmt.text(2);
-        row.line.note = stmt.text(5);
-        row.line.is_reverse = stmt.i64(4) != 0;
-        row.line.reverses_no = stmt.text(6);
-        const std::int64_t delta = -stmt.i64(3);
-        if (delta >= 0) row.line.increase_cents = delta;
-        else row.line.decrease_cents = -delta;
-        raw.push_back(std::move(row));
-      }
-    }
-
-    std::stable_sort(raw.begin(), raw.end(), [](const StatementRaw& a, const StatementRaw& b) {
-      if (a.date != b.date) return a.date < b.date;
-      if (a.rank != b.rank) return a.rank < b.rank;
-      return a.id < b.id;
-    });
-
-    std::int64_t balance = result.opening_cents;
-    for (auto& row : raw) {
-      balance += row.line.increase_cents - row.line.decrease_cents;
-      row.line.balance_cents = balance;
-      result.increase_cents += row.line.increase_cents;
-      result.decrease_cents += row.line.decrease_cents;
-      if (row.line.kind == "SETTLE") {
-        // 净额按「减少 − 增加」口径：正常收付款为正，撤销冲回为负。
-        result.settle_net_cents += row.line.decrease_cents - row.line.increase_cents;
-        if (row.line.is_reverse) {
-          ++result.reverse_count;
-          result.reverse_cents += row.line.increase_cents;
-        }
-      }
-      result.lines.push_back(std::move(row.line));
-    }
-    result.closing_cents = balance;
+    append_document_lines(conn, aliases, marks, result.direction, from_text, to_text, raw);
+    append_settlement_lines(conn, aliases, marks, result.direction, from_text, to_text, raw);
+    apply_statement_lines(result, raw);
   });
   return result;
 }

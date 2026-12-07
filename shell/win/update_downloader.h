@@ -12,6 +12,7 @@
 // 状态快照经 status_patch 合并进 statusJson（键名与引擎旧契约一致，前端无感）。
 
 #include <atomic>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -80,6 +81,27 @@ class ShellDownloader {
  private:
   std::filesystem::path state_path() const;
   void persist_locked();  // 调用方需持 mutex_
+  void restore_fields_locked(const nlohmann::json& j);
+  bool converge_restored_state_locked();
+  void migrate_prefetch_locked();
+  bool restore_done_valid_locked(bool* existed) const;
+  void reset_invalid_done_locked(bool existed);
+  void mark_reused_locked(const std::filesystem::path& dest, std::int64_t actual_size,
+                          std::int64_t expect_size, const std::string& expect_sha256);
+  void start_transfer_locked(std::int64_t expect_size);
+  bool handle_chunk(FILE* file, const std::string& chunk, std::int64_t* downloaded,
+                    std::int64_t* total, std::int64_t* last_persist_epoch);
+  bool transfer_file(const std::string& url, const std::filesystem::path& dest,
+                     const std::wstring& dest_w, const std::wstring& part_w,
+                     std::int64_t expect_size, const std::string& expect_sha256);
+  bool verify_downloaded_file(const std::filesystem::path& dest,
+                              const std::wstring& dest_w, std::int64_t expect_size,
+                              const std::string& expect_sha256,
+                              std::int64_t* actual_size);
+  void fail_download_locked(const std::string& result, const std::string& error);
+  void fail_network_locked(const std::string& code, const std::string& detail, bool canceled);
+  void mark_downloaded_locked(const std::filesystem::path& dest, std::int64_t actual_size,
+                              std::int64_t expect_size, const std::string& expect_sha256);
 
   std::atomic<DownloadPhase> phase_{DownloadPhase::kIdle};
   std::atomic<bool> cancel_flag_{false};

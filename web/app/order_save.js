@@ -7,11 +7,9 @@ import { showNotice } from "./core_state.js";
 import { orderLinesHead } from "./order_view.js";
 import { collectOrderLines } from "./order_lines.js";
 
-  export async function saveOrder(ctx, draft) {
-    const lines = collectOrderLines(ctx);
-    if (!lines) return;
+  function orderBody(ctx, lines) {
     const option = ctx.customerSelect.selectedOptions[0];
-    const body = {
+    return {
       doc_type: ctx.docType,
       warehouse_id: Number(ctx.warehouseSelect.value),
       doc_date: ctx.dateInput.value,
@@ -21,27 +19,38 @@ import { collectOrderLines } from "./order_lines.js";
       remark: ctx.remarkInput.value.trim(),
       lines,
     };
+  }
+
+  async function updateExistingOrder(ctx, body, draft) {
+    const updated = await api("PUT", "/api/documents/" + ctx.editingId, {
+      ...body,
+      version: ctx.editingVersion,
+    });
+    ctx.editingVersion = updated ? updated.version ?? ctx.editingVersion : ctx.editingVersion;
+    if (!draft) {
+      await api("POST", "/api/documents/" + ctx.editingId + "/approve", {
+        version: ctx.editingVersion,
+      });
+    }
+    showNotice(draft ? "订单草稿已保存" : "订单已确认", "ok");
+  }
+
+  async function createOrder(ctx, body, draft) {
+    const result = await api("POST", "/api/documents", {
+      ...body,
+      save_as_draft: draft,
+      request_id: ctx.requestId,
+    });
+    showNotice((draft ? "已存为草稿：" : "订单已确认：") + result.doc_no, "ok");
+  }
+
+  export async function saveOrder(ctx, draft) {
+    const lines = collectOrderLines(ctx);
+    if (!lines) return;
+    const body = orderBody(ctx, lines);
     try {
-      if (ctx.editingId) {
-        const updated = await api("PUT", "/api/documents/" + ctx.editingId, {
-          ...body,
-          version: ctx.editingVersion,
-        });
-        ctx.editingVersion = updated ? updated.version ?? ctx.editingVersion : ctx.editingVersion;
-        if (!draft) {
-          await api("POST", "/api/documents/" + ctx.editingId + "/approve", {
-            version: ctx.editingVersion,
-          });
-        }
-        showNotice(draft ? "订单草稿已保存" : "订单已确认", "ok");
-      } else {
-        const result = await api("POST", "/api/documents", {
-          ...body,
-          save_as_draft: draft,
-          request_id: ctx.requestId,
-        });
-        showNotice((draft ? "已存为草稿：" : "订单已确认：") + result.doc_no, "ok");
-      }
+      if (ctx.editingId) await updateExistingOrder(ctx, body, draft);
+      else await createOrder(ctx, body, draft);
       ctx.resetForm();
       await ctx.reload();
     } catch (error) {

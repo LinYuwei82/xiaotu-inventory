@@ -206,21 +206,89 @@ def _reference_newer(remote_version: str, remote_build: int,
     return remote_build > local_build
 
 
-def test_update_vectors() -> None:
-    path = REPO / UPDATE_VECTORS_FILE
+def _load_update_cases(path: Path) -> list | None:
     if not path.is_file():
         check(False, f"缺少 {UPDATE_VECTORS_FILE}")
-        return
+        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         check(False, f"{UPDATE_VECTORS_FILE} 不是合法 JSON：{exc}")
-        return
+        return None
     cases = data.get("cases") if isinstance(data, dict) else None
     if not isinstance(cases, list):
         check(False, f"{UPDATE_VECTORS_FILE} 缺少 cases 列表")
-        return
+        return None
     check(len(cases) >= 8, f"cases 至少 8 条，实际 {len(cases)}")
+    return cases
+
+
+def _valid_vector_version(case: dict, field: str, where: str) -> bool:
+    value = case[field]
+    if not (isinstance(value, str) and VERSION_RE.fullmatch(value)):
+        check(False, f"{where} {field} 应为 x.y.z，实际 {value!r}")
+        return False
+    return True
+
+
+def _valid_vector_build(case: dict, field: str, where: str) -> bool:
+    value = case[field]
+    if not isinstance(value, int) or isinstance(value, bool):
+        check(False, f"{where} {field} 应为 int，实际 {value!r}")
+        return False
+    return True
+
+
+def _valid_vector_case(case: dict, where: str) -> bool:
+    valid = _valid_vector_version(case, "remote_version", where)
+    valid = _valid_vector_version(case, "local_version", where) and valid
+    valid = _valid_vector_build(case, "remote_build", where) and valid
+    valid = _valid_vector_build(case, "local_build", where) and valid
+    newer = case["newer"]
+    if not isinstance(newer, bool):
+        check(False, f"{where} newer 应为 bool，实际 {newer!r}")
+        valid = False
+    return valid
+
+
+def _check_vector_result(case: dict, where: str) -> None:
+    remote_version = case["remote_version"]
+    remote_build = case["remote_build"]
+    local_version = case["local_version"]
+    local_build = case["local_build"]
+    newer = case["newer"]
+    expected = _reference_newer(remote_version, remote_build,
+                                local_version, local_build)
+    check(newer == expected,
+          f"{where} 判定不符：期望 newer={expected}，向量为 {newer}"
+          f"（remote {remote_version}/{remote_build}，"
+          f"local {local_version}/{local_build}）")
+
+
+def _record_vector_scenes(case: dict, scenes: set[str]) -> None:
+    remote_build = case["remote_build"]
+    local_build = case["local_build"]
+    remote_t = _version_tuple(case["remote_version"])
+    local_t = _version_tuple(case["local_version"])
+    # 场景覆盖只能按精确条件归类，避免 build 更低等其它向量被算进目标场景
+    if remote_t > local_t:
+        scenes.add("版本更高")
+    elif remote_t < local_t:
+        scenes.add("版本更低")
+    elif local_build == 0:
+        scenes.add("local_build=0")
+    elif local_build == -1:
+        scenes.add("local_build=-1")
+    elif local_build > 0 and remote_build > local_build:
+        scenes.add("同版本 build 更高")
+    elif local_build > 0 and remote_build == local_build:
+        scenes.add("同版本 build 相等")
+
+
+def test_update_vectors() -> None:
+    cases = _load_update_cases(REPO / UPDATE_VECTORS_FILE)
+    if cases is None:
+        return
 
     scenes: set[str] = set()
     for index, case in enumerate(cases):
@@ -232,52 +300,10 @@ def test_update_vectors() -> None:
         if missing:
             check(False, f"{where} 缺少字段：{', '.join(missing)}")
             continue
-        remote_version = case["remote_version"]
-        remote_build = case["remote_build"]
-        local_version = case["local_version"]
-        local_build = case["local_build"]
-        newer = case["newer"]
-        valid = True
-        if not (isinstance(remote_version, str) and VERSION_RE.fullmatch(remote_version)):
-            check(False, f"{where} remote_version 应为 x.y.z，实际 {remote_version!r}")
-            valid = False
-        if not (isinstance(local_version, str) and VERSION_RE.fullmatch(local_version)):
-            check(False, f"{where} local_version 应为 x.y.z，实际 {local_version!r}")
-            valid = False
-        if not isinstance(remote_build, int) or isinstance(remote_build, bool):
-            check(False, f"{where} remote_build 应为 int，实际 {remote_build!r}")
-            valid = False
-        if not isinstance(local_build, int) or isinstance(local_build, bool):
-            check(False, f"{where} local_build 应为 int，实际 {local_build!r}")
-            valid = False
-        if not isinstance(newer, bool):
-            check(False, f"{where} newer 应为 bool，实际 {newer!r}")
-            valid = False
-        if not valid:
+        if not _valid_vector_case(case, where):
             continue
-
-        expected = _reference_newer(remote_version, remote_build,
-                                    local_version, local_build)
-        check(newer == expected,
-              f"{where} 判定不符：期望 newer={expected}，向量为 {newer}"
-              f"（remote {remote_version}/{remote_build}，"
-              f"local {local_version}/{local_build}）")
-
-        # 场景覆盖只能按精确条件归类，避免 build 更低等其它向量被算进目标场景
-        remote_t, local_t = _version_tuple(remote_version), _version_tuple(local_version)
-        if remote_t > local_t:
-            scenes.add("版本更高")
-        elif remote_t < local_t:
-            scenes.add("版本更低")
-        else:
-            if local_build == 0:
-                scenes.add("local_build=0")
-            elif local_build == -1:
-                scenes.add("local_build=-1")
-            elif local_build > 0 and remote_build > local_build:
-                scenes.add("同版本 build 更高")
-            elif local_build > 0 and remote_build == local_build:
-                scenes.add("同版本 build 相等")
+        _check_vector_result(case, where)
+        _record_vector_scenes(case, scenes)
 
     for scene in ("版本更高", "同版本 build 更高", "同版本 build 相等",
                   "版本更低", "local_build=0", "local_build=-1"):

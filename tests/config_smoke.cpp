@@ -37,7 +37,7 @@ std::string error_code_of(const std::filesystem::path& path) {
 
 }  // namespace
 
-int main() {
+static void check_valid_config() {
   const std::filesystem::path valid = write_temp(
       "valid",
       "# 顶部注释\n"
@@ -90,6 +90,10 @@ int main() {
     check(!legacy.update_manifest_url.has_value(), "update.engine 不产生其它配置副作用");
   }
 
+}
+
+int main() {
+  check_valid_config();
   check(error_code_of(write_temp("unknown_key", "[server]\nportx = 1\n")) == "INVALID_CONFIG",
         "未知键报错");
   check(error_code_of(write_temp("unknown_section", "[cache]\ndir = \"/tmp\"\n")) ==

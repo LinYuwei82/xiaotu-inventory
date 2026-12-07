@@ -36,6 +36,76 @@ bool starts_with_ci(std::string_view s, std::string_view prefix) {
 
 constexpr std::string_view kPartSuffix = ".part";
 
+// 文件名（小写）→ 原始名；只统计非目录项，供 .part 判断 dest 是否存在。
+std::unordered_map<std::string, std::string> collect_files(
+    const std::vector<DownloadDirEntry>& entries) {
+  std::unordered_map<std::string, std::string> files;
+  for (const auto& entry : entries) {
+    if (!entry.is_directory) files[lower_ascii(entry.name)] = entry.name;
+  }
+  return files;
+}
+
+// pending 的 dest 与同名 .part 无条件保留（可能正在下载）。
+bool is_pending_entry(const std::string& lower, const std::string& pending_lower,
+                      const std::string& pending_part_lower) {
+  return (!pending_lower.empty() && lower == pending_lower) ||
+         (!pending_part_lower.empty() && lower == pending_part_lower);
+}
+
+void scan_download_entries(const std::vector<DownloadDirEntry>& entries,
+                           const std::unordered_map<std::string, std::string>& files,
+                           const std::string& pending_lower,
+                           const std::string& pending_part_lower,
+                           std::vector<const DownloadDirEntry*>& history,
+                           std::vector<std::string>& orphan_parts, RetentionPlan& plan) {
+  for (const auto& entry : entries) {
+    if (entry.is_directory) continue;  // 目录一律不碰
+    const std::string lower = lower_ascii(entry.name);
+    if (is_pending_entry(lower, pending_lower, pending_part_lower)) {
+      plan.keep.push_back(entry.name);
+      continue;
+    }
+    if (!ends_with_ci(entry.name, kPartSuffix)) {
+      if (is_recognized_install_package(entry.name)) history.push_back(&entry);
+      // 其余（目录/无法识别文件/非安装包）一律跳过。
+      continue;
+    }
+    const std::string base_lower = lower.substr(0, lower.size() - kPartSuffix.size());
+    if (!is_recognized_install_package(base_lower)) continue;  // 无法识别的 .part 跳过
+    // dest 仍存在 → 可能是未完成下载但宿主还在，不动；dest 消失才是孤儿。
+    if (files.find(base_lower) == files.end()) orphan_parts.push_back(entry.name);
+  }
+}
+
+// 历史包按 mtime 从新到旧；同 mtime 用文件名兜底，保证结果稳定。
+bool newer_entry_first(const DownloadDirEntry* a, const DownloadDirEntry* b) {
+  if (a->mtime_epoch != b->mtime_epoch) return a->mtime_epoch > b->mtime_epoch;
+  return lower_ascii(a->name) < lower_ascii(b->name);
+}
+
+void select_history(const std::vector<const DownloadDirEntry*>& history, int keep_count,
+                    const std::unordered_map<std::string, std::string>& files,
+                    const std::string& pending_part_lower, RetentionPlan& plan) {
+  for (std::size_t i = 0; i < history.size(); ++i) {
+    if (static_cast<int>(i) < keep_count) {
+      plan.keep.push_back(history[i]->name);
+      continue;
+    }
+    plan.remove.push_back(history[i]->name);
+    // 被删历史包的 .part 一并删除（截断/中断留下的半截包，没有保留价值）。
+    const auto part_it = files.find(lower_ascii(history[i]->name) + std::string(kPartSuffix));
+    if (part_it != files.end() && lower_ascii(part_it->second) != pending_part_lower) {
+      plan.remove.push_back(part_it->second);
+    }
+  }
+}
+
+void dedupe_names(std::vector<std::string>& names) {
+  std::sort(names.begin(), names.end());
+  names.erase(std::unique(names.begin(), names.end()), names.end());
+}
+
 }  // namespace
 
 const char* download_phase_name(DownloadPhase phase) {
@@ -130,69 +200,19 @@ RetentionPlan plan_download_retention(const std::vector<DownloadDirEntry>& entri
   const std::string pending_part_lower =
       pending_lower.empty() ? std::string() : pending_lower + std::string(kPartSuffix);
 
-  // 文件名（小写）→ 原始名；只统计非目录项，供 .part 判断 dest 是否存在。
-  std::unordered_map<std::string, std::string> files;
-  for (const auto& entry : entries) {
-    if (!entry.is_directory) files[lower_ascii(entry.name)] = entry.name;
-  }
-
+  const std::unordered_map<std::string, std::string> files = collect_files(entries);
   std::vector<const DownloadDirEntry*> history;
   std::vector<std::string> orphan_parts;
-  for (const auto& entry : entries) {
-    if (entry.is_directory) continue;  // 目录一律不碰
-    const std::string lower = lower_ascii(entry.name);
+  scan_download_entries(entries, files, pending_lower, pending_part_lower, history, orphan_parts,
+                        plan);
 
-    // pending 的 dest 与同名 .part 无条件保留（可能正在下载）。
-    if (!pending_lower.empty() && lower == pending_lower) {
-      plan.keep.push_back(entry.name);
-      continue;
-    }
-    if (!pending_part_lower.empty() && lower == pending_part_lower) {
-      plan.keep.push_back(entry.name);
-      continue;
-    }
-
-    if (ends_with_ci(entry.name, kPartSuffix)) {
-      const std::string base_lower = lower.substr(0, lower.size() - kPartSuffix.size());
-      if (!is_recognized_install_package(base_lower)) continue;  // 无法识别的 .part 跳过
-      // dest 仍存在 → 可能是未完成下载但宿主还在，不动；dest 消失才是孤儿。
-      if (files.find(base_lower) == files.end()) orphan_parts.push_back(entry.name);
-      continue;
-    }
-
-    if (is_recognized_install_package(entry.name)) history.push_back(&entry);
-    // 其余（目录/无法识别文件/非安装包）一律跳过。
-  }
-
-  // 历史包按 mtime 从新到旧；同 mtime 用文件名兜底，保证结果稳定。
-  std::sort(history.begin(), history.end(),
-            [](const DownloadDirEntry* a, const DownloadDirEntry* b) {
-              if (a->mtime_epoch != b->mtime_epoch) return a->mtime_epoch > b->mtime_epoch;
-              return lower_ascii(a->name) < lower_ascii(b->name);
-            });
-
-  for (std::size_t i = 0; i < history.size(); ++i) {
-    if (static_cast<int>(i) < keep_count) {
-      plan.keep.push_back(history[i]->name);
-      continue;
-    }
-    plan.remove.push_back(history[i]->name);
-    // 被删历史包的 .part 一并删除（截断/中断留下的半截包，没有保留价值）。
-    const auto part_it = files.find(lower_ascii(history[i]->name) + std::string(kPartSuffix));
-    if (part_it != files.end() && lower_ascii(part_it->second) != pending_part_lower) {
-      plan.remove.push_back(part_it->second);
-    }
-  }
-
+  std::sort(history.begin(), history.end(), newer_entry_first);
+  select_history(history, keep_count, files, pending_part_lower, plan);
   for (auto& name : orphan_parts) plan.remove.push_back(std::move(name));
 
   // 去重并排序，便于日志与测试断言稳定。
-  auto dedupe = [](std::vector<std::string>& v) {
-    std::sort(v.begin(), v.end());
-    v.erase(std::unique(v.begin(), v.end()), v.end());
-  };
-  dedupe(plan.remove);
-  dedupe(plan.keep);
+  dedupe_names(plan.remove);
+  dedupe_names(plan.keep);
   return plan;
 }
 

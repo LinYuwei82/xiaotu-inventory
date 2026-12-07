@@ -8,7 +8,17 @@
  *     结果统一从 nativeIoResult 帧进入 handleFrame；
  *   - 支持 AbortSignal 与可选超时：前端先 reject 并停止等待，再通知原生作废；
  *   - openUrl 属于触发型内存操作，保持同步通道，不包 Promise。
+ * 平台探测见 native_io_platform.js。
  */
+import {
+  currentWindow,
+  detectPlatform,
+  macHandler,
+  winNativeIo,
+  winWebview,
+} from "./native_io_platform.js";
+
+export { isNativeIoBridgeAvailable } from "./native_io_platform.js";
 
 export class NativeIoError extends Error {
   constructor(code, message, detail) {
@@ -37,52 +47,6 @@ let installed = false;
 let requestSeq = 0;
 let requestPrefix = "";
 const pending = new Map();
-
-function currentWindow() {
-  return typeof window === "undefined" ? null : window;
-}
-
-function winWebview() {
-  const w = currentWindow();
-  if (!w || !w.chrome || !w.chrome.webview) return null;
-  return w.chrome.webview;
-}
-
-function winNativeIo() {
-  const webview = winWebview();
-  if (!webview || !webview.hostObjects) return null;
-  return webview.hostObjects.native_io || null;
-}
-
-function winSyncNativeIo() {
-  const webview = winWebview();
-  if (!webview || !webview.hostObjects || !webview.hostObjects.sync) return null;
-  return webview.hostObjects.sync.native_io || null;
-}
-
-function macHandler() {
-  const w = currentWindow();
-  if (!w || !w.webkit || !w.webkit.messageHandlers) return null;
-  return w.webkit.messageHandlers.native_io || null;
-}
-
-function detectPlatform() {
-  try {
-    if (winNativeIo()) {
-      // 新壳有 submit（异步帧）；旧壳只有 saveFile/openFile，退回兼容通道。
-      const sync = winSyncNativeIo();
-      return sync && typeof sync.submit === "function" ? "windows" : "windows_legacy";
-    }
-    if (macHandler()) return "macos";
-  } catch (error) {
-    /* 某些旧 WebView 访问 hostObjects 会抛错，按不可用处理 */
-  }
-  return null;
-}
-
-export function isNativeIoBridgeAvailable() {
-  return detectPlatform() !== null;
-}
 
 function nextRequestId() {
   requestSeq += 1;
@@ -178,6 +142,13 @@ function resolvePending(id, value) {
   item.resolve(value);
 }
 
+function internalError(error) {
+  return new NativeIoError(
+    "internal_error",
+    error && error.message ? error.message : CODE_MESSAGES.internal_error
+  );
+}
+
 // 旧版 Windows 壳只有 saveFile/openFile（同步阻塞实现）。新前端降级到这里时
 // 仍保持相同的外部 Promise 语义；旧壳没有 cancel/request_id，取消只停止前端等待。
 function sendLegacyRequest(requestId, op, payload) {
@@ -202,44 +173,43 @@ function sendLegacyRequest(requestId, op, payload) {
       throw new Error("未知的 native_io 操作");
     })
     .then((value) => resolvePending(requestId, value))
-    .catch((error) => {
-      failPending(
-        requestId,
-        new NativeIoError("internal_error", error && error.message ? error.message : CODE_MESSAGES.internal_error)
-      );
-    });
+    .catch((error) => failPending(requestId, internalError(error)));
 }
 
-function cancelNative(requestId) {
-  const webview = winWebview();
-  if (webview) {
-    try {
-      const sync = webview.hostObjects && webview.hostObjects.sync;
-      if (sync && sync.native_io && typeof sync.native_io.cancel === "function") {
-        sync.native_io.cancel(requestId);
-        return;
+function sendWindowsRequest(requestId, op, payload) {
+  const proxy = winNativeIo();
+  Promise.resolve(proxy)
+    .then((io) => {
+      if (!io || typeof io.submit !== "function") {
+        throw new Error("native_io.submit 不可用");
       }
-    } catch (error) {
-      /* 没有 sync 代理时回落到异步代理 */
-    }
-    try {
-      Promise.resolve(webview.hostObjects.native_io)
-        .then((io) => io && typeof io.cancel === "function" && io.cancel(requestId))
-        .catch(() => {});
-    } catch (error) {
-      /* 壳正在退出：忽略 */
-    }
-    return;
-  }
+      return io.submit(requestId, op, JSON.stringify(payload));
+    })
+    .then((accepted) => {
+      if (accepted === false) {
+        failPending(
+          requestId,
+          new NativeIoError("invalid_request", CODE_MESSAGES.invalid_request)
+        );
+      }
+    })
+    .catch((error) => failPending(requestId, internalError(error)));
+}
+
+function sendMacRequest(requestId, op, payload) {
   const handler = macHandler();
-  if (handler) {
-    try {
-      const ack = handler.postMessage({ kind: "cancel", request_id: requestId });
-      if (ack && typeof ack.catch === "function") ack.catch(() => {});
-    } catch (error) {
-      /* 壳正在退出：忽略 */
-    }
-  }
+  const ack = handler.postMessage({ kind: "request", request_id: requestId, op, payload });
+  if (!ack || typeof ack.then !== "function") return;
+  ack
+    .then((reply) => {
+      if (reply && reply.ok === false) {
+        failPending(
+          requestId,
+          new NativeIoError(reply.error || "invalid_request", CODE_MESSAGES.invalid_request)
+        );
+      }
+    })
+    .catch((error) => failPending(requestId, internalError(error)));
 }
 
 function sendRequest(platform, requestId, op, payload) {
@@ -248,50 +218,49 @@ function sendRequest(platform, requestId, op, payload) {
     return;
   }
   if (platform === "windows") {
-    const proxy = winNativeIo();
-    Promise.resolve(proxy)
-      .then((io) => {
-        if (!io || typeof io.submit !== "function") {
-          throw new Error("native_io.submit 不可用");
-        }
-        return io.submit(requestId, op, JSON.stringify(payload));
-      })
-      .then((accepted) => {
-        if (accepted === false) {
-          failPending(
-            requestId,
-            new NativeIoError("invalid_request", CODE_MESSAGES.invalid_request)
-          );
-        }
-      })
-      .catch((error) => {
-        failPending(
-          requestId,
-          new NativeIoError("internal_error", error && error.message ? error.message : CODE_MESSAGES.internal_error)
-        );
-      });
+    sendWindowsRequest(requestId, op, payload);
     return;
   }
+  sendMacRequest(requestId, op, payload);
+}
 
-  const handler = macHandler();
-  const ack = handler.postMessage({ kind: "request", request_id: requestId, op, payload });
-  if (ack && typeof ack.then === "function") {
-    ack
-      .then((reply) => {
-        if (reply && reply.ok === false) {
-          failPending(
-            requestId,
-            new NativeIoError(reply.error || "invalid_request", CODE_MESSAGES.invalid_request)
-          );
-        }
-      })
-      .catch((error) => {
-        failPending(
-          requestId,
-          new NativeIoError("internal_error", error && error.message ? error.message : CODE_MESSAGES.internal_error)
-        );
-      });
+function cancelWindowsRequest(requestId) {
+  const webview = winWebview();
+  try {
+    const sync = webview.hostObjects && webview.hostObjects.sync;
+    if (sync && sync.native_io && typeof sync.native_io.cancel === "function") {
+      sync.native_io.cancel(requestId);
+      return;
+    }
+  } catch (error) {
+    /* 没有 sync 代理时回落到异步代理 */
   }
+  try {
+    Promise.resolve(webview.hostObjects.native_io)
+      .then((io) => io && typeof io.cancel === "function" && io.cancel(requestId))
+      .catch(() => {});
+  } catch (error) {
+    /* 壳正在退出：忽略 */
+  }
+}
+
+function cancelMacRequest(requestId) {
+  const handler = macHandler();
+  if (!handler) return;
+  try {
+    const ack = handler.postMessage({ kind: "cancel", request_id: requestId });
+    if (ack && typeof ack.catch === "function") ack.catch(() => {});
+  } catch (error) {
+    /* 壳正在退出：忽略 */
+  }
+}
+
+function cancelNative(requestId) {
+  if (winWebview()) {
+    cancelWindowsRequest(requestId);
+    return;
+  }
+  cancelMacRequest(requestId);
 }
 
 function request(op, payload, options) {
@@ -346,9 +315,7 @@ function request(op, payload, options) {
       sendRequest(platform, requestId, op, payload);
     } catch (error) {
       settle(item);
-      reject(
-        new NativeIoError("internal_error", error && error.message ? error.message : CODE_MESSAGES.internal_error)
-      );
+      reject(internalError(error));
     }
   });
 }
@@ -383,39 +350,43 @@ export function saveTextFile(filename, text, options = {}) {
   return saveFile(filename, textToBase64(text), options);
 }
 
+function openWindowsUrl(url) {
+  const webview = winWebview();
+  try {
+    const sync = webview.hostObjects && webview.hostObjects.sync;
+    if (sync && sync.native_io && typeof sync.native_io.openUrl === "function") {
+      return !!sync.native_io.openUrl(url);
+    }
+  } catch (error) {
+    /* 没有 sync 代理时回落到异步代理 */
+  }
+  try {
+    Promise.resolve(webview.hostObjects.native_io)
+      .then((io) => io && typeof io.openUrl === "function" && io.openUrl(url))
+      .catch(() => {});
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function openMacUrl(url) {
+  const handler = macHandler();
+  if (!handler) return false;
+  try {
+    const ack = handler.postMessage({ kind: "openUrl", url });
+    if (ack && typeof ack.catch === "function") ack.catch(() => {});
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
 /** 用系统默认浏览器打开外链：触发型同步通道，不返回 Promise。 */
 export function openUrl(url) {
   if (!url) return false;
-  const webview = winWebview();
-  if (webview) {
-    try {
-      const sync = webview.hostObjects && webview.hostObjects.sync;
-      if (sync && sync.native_io && typeof sync.native_io.openUrl === "function") {
-        return !!sync.native_io.openUrl(url);
-      }
-    } catch (error) {
-      /* 没有 sync 代理时回落到异步代理 */
-    }
-    try {
-      Promise.resolve(webview.hostObjects.native_io)
-        .then((io) => io && typeof io.openUrl === "function" && io.openUrl(url))
-        .catch(() => {});
-      return true;
-    } catch (error) {
-      return false;
-    }
-  }
-  const handler = macHandler();
-  if (handler) {
-    try {
-      const ack = handler.postMessage({ kind: "openUrl", url });
-      if (ack && typeof ack.catch === "function") ack.catch(() => {});
-      return true;
-    } catch (error) {
-      return false;
-    }
-  }
-  return false;
+  if (winWebview()) return openWindowsUrl(url);
+  return openMacUrl(url);
 }
 
 export function base64ToBytes(base64) {

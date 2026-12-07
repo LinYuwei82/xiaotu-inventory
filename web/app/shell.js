@@ -10,35 +10,34 @@ import { itemPage } from "./masterdata_item.js";
 import { FIXED_PAGES } from "./pages.js";
 import { NAV_GROUPS, NAV_LAYOUT } from "./system.js";
 
-  export function buildNav(all) {
-    const groups = new Map(
-      NAV_GROUPS.map((group) => [group.key, { ...group, pages: [] }])
-    );
+  function groupNavPages(all, groups) {
     const direct = new Map();
     for (const page of all) {
       const group = page.group ? groups.get(page.group) : null;
-      if (group) {
-        group.pages.push(page);
-      } else {
-        direct.set(page.key, page);
-      }
+      if (group) group.pages.push(page);
+      else direct.set(page.key, page);
     }
+    return direct;
+  }
 
+  function navLayoutEntries(groups, direct, usedGroups, usedPages) {
     const entries = [];
-    const usedGroups = new Set();
-    const usedPages = new Set();
     for (const item of NAV_LAYOUT) {
       if (item.type === "group") {
         const group = groups.get(item.key);
-        if (group && group.pages.length) {
-          entries.push({ type: "group", group });
-          usedGroups.add(group.key);
-        }
+        if (!group || !group.pages.length) continue;
+        entries.push({ type: "group", group });
+        usedGroups.add(group.key);
       } else if (direct.has(item.key)) {
         entries.push({ type: "page", page: direct.get(item.key) });
         usedPages.add(item.key);
       }
     }
+    return entries;
+  }
+
+  function remainingNavEntries(groups, direct, usedGroups, usedPages) {
+    const entries = [];
     for (const group of groups.values()) {
       if (group.pages.length && !usedGroups.has(group.key)) {
         entries.push({ type: "group", group });
@@ -48,6 +47,17 @@ import { NAV_GROUPS, NAV_LAYOUT } from "./system.js";
       if (!usedPages.has(key)) entries.push({ type: "page", page });
     }
     return entries;
+  }
+
+  export function buildNav(all) {
+    const groups = new Map(NAV_GROUPS.map((group) => [group.key, { ...group, pages: [] }]));
+    const direct = groupNavPages(all, groups);
+    const usedGroups = new Set();
+    const usedPages = new Set();
+    return [
+      ...navLayoutEntries(groups, direct, usedGroups, usedPages),
+      ...remainingNavEntries(groups, direct, usedGroups, usedPages),
+    ];
   }
   export function navHtml(entries) {
     return entries

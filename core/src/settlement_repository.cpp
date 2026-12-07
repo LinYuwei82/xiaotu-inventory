@@ -41,28 +41,27 @@ SettlementRow read_settlement(const Stmt& stmt) {
 
 }  // namespace
 
-bool SettlementRepository::account_active(Conn& conn, std::int64_t account_id) {
+bool FundRepository::account_active(Conn& conn, std::int64_t account_id) {
   Stmt stmt(conn,
             "SELECT 1 FROM fund_account WHERE id = ? AND is_deleted = 0 AND status = 1;");
   stmt.bind(1, account_id);
   return stmt.step();
 }
 
-std::optional<std::int64_t> SettlementRepository::account_opening(Conn& conn,
-                                                                  std::int64_t account_id) {
+std::optional<std::int64_t> FundRepository::account_opening(Conn& conn, std::int64_t account_id) {
   Stmt stmt(conn, "SELECT opening_cents FROM fund_account WHERE id = ?;");
   stmt.bind(1, account_id);
   if (!stmt.step()) return std::nullopt;
   return stmt.i64(0);
 }
 
-std::int64_t SettlementRepository::all_accounts_opening(Conn& conn) {
+std::int64_t FundRepository::all_accounts_opening(Conn& conn) {
   Stmt stmt(conn,
             "SELECT COALESCE(SUM(opening_cents), 0) FROM fund_account WHERE is_deleted = 0;");
   return stmt.step() ? stmt.i64(0) : 0;
 }
 
-std::string SettlementRepository::partner_name(Conn& conn, std::string_view partner_key) {
+std::string ArApEntryRepository::partner_name(Conn& conn, std::string_view partner_key) {
   const auto query = [&](const char* sql, const std::string& id_text) {
     Stmt stmt(conn, sql);
     stmt.bind(1, std::stoll(id_text));
@@ -88,8 +87,7 @@ std::string SettlementRepository::partner_name(Conn& conn, std::string_view part
   return {};
 }
 
-std::optional<ArApEntryState> SettlementRepository::load_entry(Conn& conn,
-                                                               std::int64_t entry_id) {
+std::optional<ArApEntryState> ArApEntryRepository::load_entry(Conn& conn, std::int64_t entry_id) {
   Stmt stmt(conn,
             "SELECT id, amount_cents, settled_cents, partner_key, partner_name, direction, status"
             " FROM ar_ap_entry WHERE id = ?;");
@@ -106,8 +104,7 @@ std::optional<ArApEntryState> SettlementRepository::load_entry(Conn& conn,
   return state;
 }
 
-void SettlementRepository::apply_allocation(Conn& conn, std::int64_t entry_id,
-                                            std::int64_t amount) {
+void ArApEntryRepository::apply_allocation(Conn& conn, std::int64_t entry_id, std::int64_t amount) {
   Stmt update(conn, "UPDATE ar_ap_entry SET settled_cents = settled_cents + ? WHERE id = ?;");
   update.bind(1, amount).bind(2, entry_id).run();
   // 状态由缓存金额派生：0 未核销，全额已核销，其余为部分核销。
@@ -212,8 +209,8 @@ std::vector<SettlementRow> SettlementRepository::list(
   return rows;
 }
 
-std::int64_t SettlementRepository::prior_sum(Conn& conn, std::int64_t account_id,
-                                             std::string_view start) {
+std::int64_t FundRepository::prior_sum(Conn& conn, std::int64_t account_id,
+                                       std::string_view start) {
   Stmt prior(conn,
              "SELECT COALESCE(SUM(CASE WHEN direction = 1 THEN amount_cents"
              "                         ELSE -amount_cents END), 0)"
@@ -222,10 +219,8 @@ std::int64_t SettlementRepository::prior_sum(Conn& conn, std::int64_t account_id
   return prior.step() ? prior.i64(0) : 0;
 }
 
-std::vector<LedgerEntry> SettlementRepository::ledger_rows(Conn& conn,
-                                                           std::int64_t account_id,
-                                                           std::string_view start,
-                                                           std::string_view end) {
+std::vector<LedgerEntry> FundRepository::ledger_rows(Conn& conn, std::int64_t account_id,
+                                                     std::string_view start, std::string_view end) {
   std::vector<LedgerEntry> rows;
   Stmt stmt(conn,
             "SELECT settled_on, settle_no, partner_name, method, operator, note, direction,"
@@ -261,8 +256,7 @@ std::vector<LedgerEntry> SettlementRepository::ledger_rows(Conn& conn,
   return rows;
 }
 
-std::vector<FundBalanceRow> SettlementRepository::account_balances(Conn& conn,
-                                                                   std::string_view cut) {
+std::vector<FundBalanceRow> FundRepository::account_balances(Conn& conn, std::string_view cut) {
   std::vector<FundBalanceRow> rows;
   Stmt stmt(conn,
             "SELECT a.id, a.code, a.name, a.kind, a.opening_cents,"

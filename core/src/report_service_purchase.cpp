@@ -14,8 +14,70 @@
 #include <vector>
 
 namespace xiaotu {
+namespace {
 
-std::vector<PurchaseDetailRow> ReportService::purchase_detail(const ReportFilter& filter) const {
+struct PurchaseBatch {
+  std::vector<PurchaseDetailRow> rows;
+  std::int64_t last_line_id = 0;
+};
+
+PurchaseBatch read_purchase_batch(Db& db, const ReportFilter& filter, std::int64_t limit,
+                                  std::int64_t offset, const std::string& cursor_date,
+                                  const std::string& cursor_doc_no,
+                                  std::int64_t cursor_line_id, bool has_cursor) {
+  PurchaseBatch batch;
+  db.read([&](Conn& conn) {
+    Stmt stmt(conn,
+              "SELECT h.doc_date, h.doc_no, h.doc_type,"
+              " COALESCE(NULLIF(s.name, ''), NULLIF(h.customer, ''), '未指定供应商'),"
+              " h.partner_id,"
+              " l.item_id, i.code, i.name, i.spec, i.unit, w.name,"
+              " l.qty, l.price_cents, l.amount_cents, l.id"
+              " FROM doc_header h"
+              " JOIN doc_line l ON l.doc_id = h.id"
+              " JOIN item i ON i.id = l.item_id"
+              " JOIN warehouse w ON w.id = h.warehouse_id"
+              " LEFT JOIN supplier s ON s.id = h.partner_id"
+              " WHERE h.doc_type IN ('PUR_IN', 'PUR_RET') AND h.status = 'APPROVED'"
+              "   AND (? = '' OR h.doc_date >= ?)"
+              "   AND (? = '' OR h.doc_date <= ?)"
+              "   AND (? = 0 OR h.partner_id = ?)"
+              "   AND (? = 0 OR l.item_id = ?)"
+              "   AND (? = 0 OR h.warehouse_id = ?)"
+              "   AND (? = 0 OR h.doc_date > ?"
+              "        OR (h.doc_date = ? AND (h.doc_no > ?"
+              "            OR (h.doc_no = ? AND l.id > ?))))"
+              " ORDER BY h.doc_date, h.doc_no, l.id"
+              " LIMIT ? OFFSET ?;");
+    stmt.bind(1, filter.from)
+        .bind(2, filter.from)
+        .bind(3, filter.to)
+        .bind(4, filter.to)
+        .bind(5, filter.supplier_id)
+        .bind(6, filter.supplier_id)
+        .bind(7, filter.item_id)
+        .bind(8, filter.item_id)
+        .bind(9, filter.warehouse_id)
+        .bind(10, filter.warehouse_id)
+        .bind(11, has_cursor ? std::int64_t{1} : std::int64_t{0})
+        .bind(12, cursor_date)
+        .bind(13, cursor_date)
+        .bind(14, cursor_doc_no)
+        .bind(15, cursor_doc_no)
+        .bind(16, cursor_line_id)
+        .bind(17, limit)
+        .bind(18, static_cast<std::int64_t>(offset));
+    while (stmt.step()) {
+      batch.rows.push_back(report_internal::map_purchase_row(stmt));
+      batch.last_line_id = stmt.i64(14);
+    }
+  });
+  return batch;
+}
+
+}  // namespace
+
+std::vector<PurchaseDetailRow> PurchaseReportService::purchase_detail(const ReportFilter& filter) const {
   std::vector<PurchaseDetailRow> rows;
   db_.read([&](Conn& conn) {
     rows = report_internal::load_purchase_rows(conn, filter, filter.limit);
@@ -23,7 +85,7 @@ std::vector<PurchaseDetailRow> ReportService::purchase_detail(const ReportFilter
   return rows;
 }
 
-bool ReportService::stream_purchase_detail(
+bool PurchaseReportService::stream_purchase_detail(
     const ReportFilter& filter,
     const std::function<bool(const PurchaseDetailRow&)>& sink) const {
   // 键集分页：(doc_date, doc_no, l.id) 递增，逐批短读后释放读连接再写出。
@@ -37,77 +99,32 @@ bool ReportService::stream_purchase_detail(
     const std::int64_t batch_limit =
         remaining < 0 ? report_internal::kStreamBatchRows
                       : std::min(remaining, report_internal::kStreamBatchRows);
-    std::vector<PurchaseDetailRow> batch;
-    db_.read([&](Conn& conn) {
-      Stmt stmt(conn,
-                "SELECT h.doc_date, h.doc_no, h.doc_type,"
-                " COALESCE(NULLIF(s.name, ''), NULLIF(h.customer, ''), '未指定供应商'),"
-                " h.partner_id,"
-                " l.item_id, i.code, i.name, i.spec, i.unit, w.name,"
-                " l.qty, l.price_cents, l.amount_cents, l.id"
-                " FROM doc_header h"
-                " JOIN doc_line l ON l.doc_id = h.id"
-                " JOIN item i ON i.id = l.item_id"
-                " JOIN warehouse w ON w.id = h.warehouse_id"
-                " LEFT JOIN supplier s ON s.id = h.partner_id"
-                " WHERE h.doc_type IN ('PUR_IN', 'PUR_RET') AND h.status = 'APPROVED'"
-                "   AND (? = '' OR h.doc_date >= ?)"
-                "   AND (? = '' OR h.doc_date <= ?)"
-                "   AND (? = 0 OR h.partner_id = ?)"
-                "   AND (? = 0 OR l.item_id = ?)"
-                "   AND (? = 0 OR h.warehouse_id = ?)"
-                "   AND (? = 0 OR h.doc_date > ?"
-                "        OR (h.doc_date = ? AND (h.doc_no > ?"
-                "            OR (h.doc_no = ? AND l.id > ?))))"
-                " ORDER BY h.doc_date, h.doc_no, l.id"
-                " LIMIT ? OFFSET ?;");
-      stmt.bind(1, filter.from)
-          .bind(2, filter.from)
-          .bind(3, filter.to)
-          .bind(4, filter.to)
-          .bind(5, filter.supplier_id)
-          .bind(6, filter.supplier_id)
-          .bind(7, filter.item_id)
-          .bind(8, filter.item_id)
-          .bind(9, filter.warehouse_id)
-          .bind(10, filter.warehouse_id)
-          .bind(11, has_cursor ? std::int64_t{1} : std::int64_t{0})
-          .bind(12, cursor_date)
-          .bind(13, cursor_date)
-          .bind(14, cursor_doc_no)
-          .bind(15, cursor_doc_no)
-          .bind(16, cursor_line_id)
-          .bind(17, batch_limit)
-          .bind(18, static_cast<std::int64_t>(offset));
-      while (stmt.step()) {
-        batch.push_back(report_internal::map_purchase_row(stmt));
-        cursor_line_id = stmt.i64(14);
-      }
-    });
-    if (batch.empty()) {
+    PurchaseBatch batch = read_purchase_batch(
+        db_, filter, batch_limit, offset, cursor_date, cursor_doc_no, cursor_line_id, has_cursor);
+    if (batch.rows.empty()) {
       break;
     }
-    for (const auto& row : batch) {
+    for (const auto& row : batch.rows) {
       if (!sink(row)) {
         return false;
       }
     }
-    cursor_date = batch.back().date;
-    cursor_doc_no = batch.back().doc_no;
-    // cursor_line_id 已在读取批次时同步到最后一行。
+    cursor_date = batch.rows.back().date;
+    cursor_doc_no = batch.rows.back().doc_no;
+    cursor_line_id = batch.last_line_id;
     has_cursor = true;
     offset = 0;  // 偏移只作用于首批
     if (remaining > 0) {
-      remaining -= static_cast<std::int64_t>(batch.size());
+      remaining -= static_cast<std::int64_t>(batch.rows.size());
     }
-    if (static_cast<std::int64_t>(batch.size()) < batch_limit) {
+    if (static_cast<std::int64_t>(batch.rows.size()) < batch_limit) {
       break;
     }
   }
   return true;
 }
 
-std::vector<PurchaseSupplierSummaryRow> ReportService::purchase_summary_by_supplier(
+std::vector<PurchaseSupplierSummaryRow> PurchaseReportService::purchase_summary_by_supplier(
     const ReportFilter& filter) const {
   // 汇总需要全部明细，不受分页 limit 影响；键 = 供应商名称 + ID，天然按名称升序。
   std::map<std::string, PurchaseSupplierSummaryRow> grouped;
@@ -141,7 +158,7 @@ std::vector<PurchaseSupplierSummaryRow> ReportService::purchase_summary_by_suppl
   return rows;
 }
 
-std::vector<PurchaseItemSummaryRow> ReportService::purchase_summary_by_item(
+std::vector<PurchaseItemSummaryRow> PurchaseReportService::purchase_summary_by_item(
     const ReportFilter& filter) const {
   // 键 = 商品编码 + ID，按商品编码升序输出。
   std::map<std::string, PurchaseItemSummaryRow> grouped;
@@ -177,7 +194,7 @@ std::vector<PurchaseItemSummaryRow> ReportService::purchase_summary_by_item(
   return rows;
 }
 
-PurchaseSummaryTotals ReportService::purchase_summary_totals(const ReportFilter& filter) const {
+PurchaseSummaryTotals PurchaseReportService::purchase_summary_totals(const ReportFilter& filter) const {
   PurchaseSummaryTotals totals;
   db_.read([&](Conn& conn) {
     for (const auto& row : report_internal::load_purchase_rows(conn, filter, 0)) {
@@ -199,7 +216,7 @@ PurchaseSummaryTotals ReportService::purchase_summary_totals(const ReportFilter&
   return totals;
 }
 
-ReportTotals ReportService::purchase_detail_totals(const ReportFilter& filter) const {
+ReportTotals PurchaseReportService::purchase_detail_totals(const ReportFilter& filter) const {
   // 直接在库里聚合，避免导出时把全表明细读进内存；口径与 load_purchase_rows 一致
   // （退货数量与金额取负、同样的关联与筛选）。合计按全量算，不受分页 offset 影响。
   ReportTotals totals;

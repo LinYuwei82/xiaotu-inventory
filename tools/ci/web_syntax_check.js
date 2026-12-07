@@ -4,7 +4,7 @@
 // 文件列表由 check.sh 注入为 FILES；失败必须 throw（jsc 的 quit(0) 不透出退出码）。
 const IMPORT = /^[ \t]*import[ \t][\s\S]*?;[ \t]*$/gm;
 const EXPORT_DECL = /^[ \t]*export[ \t]+(?=(?:async[ \t]+)?(?:function|const|let|var|class)\b)/gm;
-const EXPORT_LIST = /^[ \t]*export[ \t]*\{[\s\S]*?\}[ \t]*;[ \t]*$/gm;
+const EXPORT_LIST = /^[ \t]*export[ \t]*\{[\s\S]*?\}[ \t]*(?:from[ \t]*["'][^"'\n]*["'][ \t]*)?;[ \t]*$/gm;
 
 let failed = 0;
 for (const file of FILES) {

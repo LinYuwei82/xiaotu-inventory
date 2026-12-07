@@ -74,6 +74,38 @@ def verify_original(body: dict[str, Any], seed: bytes) -> None:
         raise SystemExit("原清单签名无效，拒绝改写（清单已被改动或私钥不匹配）")
 
 
+def _rewrite_section(
+    section: dict[str, Any],
+    entries: list[str],
+    clear: bool,
+    rollout: int | None,
+) -> None:
+    if clear:
+        section.pop("rollout_whitelist", None)
+    elif entries:
+        section["rollout_whitelist"] = entries
+    if rollout is not None:
+        section["rollout_percent"] = int(rollout)
+
+
+def _rewrite_v2(
+    updated: dict[str, Any],
+    entries: list[str],
+    clear: bool,
+    rollout: int | None,
+    platform: str,
+) -> None:
+    platforms = updated.get("platforms")
+    if not isinstance(platforms, dict) or not platforms:
+        raise SystemExit("清单缺少 platforms")
+    targets = sorted(platforms) if platform == "all" else [platform]
+    for name in targets:
+        section = platforms.get(name)
+        if not isinstance(section, dict):
+            raise SystemExit(f"清单缺少 platforms.{name}")
+        _rewrite_section(section, entries, clear, rollout)
+
+
 def rewrite(
     body: dict[str, Any],
     entries: list[str],
@@ -84,40 +116,20 @@ def rewrite(
     updated = json.loads(json.dumps(body))
     updated.pop("signature", None)
     if updated.get("manifest_version") == m.SCHEMA_VERSION:
-        platforms = updated.get("platforms")
-        if not isinstance(platforms, dict) or not platforms:
-            raise SystemExit("清单缺少 platforms")
-        targets = sorted(platforms) if platform == "all" else [platform]
-        for name in targets:
-            section = platforms.get(name)
-            if not isinstance(section, dict):
-                raise SystemExit(f"清单缺少 platforms.{name}")
-            if clear:
-                section.pop("rollout_whitelist", None)
-            elif entries:
-                section["rollout_whitelist"] = entries
-            if rollout is not None:
-                section["rollout_percent"] = int(rollout)
+        _rewrite_v2(updated, entries, clear, rollout, platform)
     else:
-        if clear:
-            updated.pop("rollout_whitelist", None)
-        elif entries:
-            updated["rollout_whitelist"] = entries
-        if rollout is not None:
-            updated["rollout_percent"] = int(rollout)
+        _rewrite_section(updated, entries, clear, rollout)
     return updated
 
 
-def command_apply(args: argparse.Namespace) -> int:
-    path = Path(args.manifest)
-    body = json.loads(path.read_text(encoding="utf-8"))
-    seed = m.load_private_seed(Path(args.key))
-    verify_original(body, seed)
-
+def _read_entries(args: argparse.Namespace) -> list[str]:
     entries = normalize_whitelist(args.add or [])
     for extra in args.file or []:
         entries.extend(read_whitelist_file(Path(extra)))
-    entries = list(dict.fromkeys(entries))
+    return list(dict.fromkeys(entries))
+
+
+def _validate_apply_args(args: argparse.Namespace, entries: list[str]) -> None:
     if args.clear and entries:
         raise SystemExit("--clear 与 --add/--file 不能同时使用")
     if not entries and not args.clear and args.rollout is None:
@@ -127,8 +139,8 @@ def command_apply(args: argparse.Namespace) -> int:
     if args.rollout is not None and not 0 <= int(args.rollout) <= 100:
         raise SystemExit("--rollout 必须在 0–100 之间（0 表示停量，仅白名单放行）")
 
-    updated = rewrite(body, entries, args.clear, args.rollout, args.platform)
-    signed = m.sign_manifest(updated, seed)
+
+def _verify_resigned(signed: dict[str, Any], seed: bytes) -> None:
     # 自校验（v1/v2 通用），避免写出坏签名。
     if not m.ed25519_verify(
         m.ed25519_pubkey(seed),
@@ -137,11 +149,13 @@ def command_apply(args: argparse.Namespace) -> int:
     ):
         raise SystemExit("重签后自校验失败，未写出文件")
 
-    out = Path(args.out) if args.out else path
-    out.write_text(
-        json.dumps(signed, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+
+def _print_apply_result(
+    args: argparse.Namespace,
+    updated: dict[str, Any],
+    entries: list[str],
+    out: Path,
+) -> None:
     scope = args.platform if updated.get("manifest_version") == m.SCHEMA_VERSION else "v1"
     if args.clear:
         action = "清除白名单"
@@ -151,6 +165,26 @@ def command_apply(args: argparse.Namespace) -> int:
         action = "白名单未变"
     rollout = "" if args.rollout is None else f" · rollout={args.rollout}%"
     print(f"已重签：{out}（{action}{rollout} · {scope}）")
+
+
+def command_apply(args: argparse.Namespace) -> int:
+    path = Path(args.manifest)
+    body = json.loads(path.read_text(encoding="utf-8"))
+    seed = m.load_private_seed(Path(args.key))
+    verify_original(body, seed)
+
+    entries = _read_entries(args)
+    _validate_apply_args(args, entries)
+    updated = rewrite(body, entries, args.clear, args.rollout, args.platform)
+    signed = m.sign_manifest(updated, seed)
+    _verify_resigned(signed, seed)
+
+    out = Path(args.out) if args.out else path
+    out.write_text(
+        json.dumps(signed, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    _print_apply_result(args, updated, entries, out)
     return 0
 
 

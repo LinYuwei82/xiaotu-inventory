@@ -14,8 +14,59 @@
 #include <vector>
 
 namespace xiaotu {
+namespace {
 
-bool ReportService::stream_stock_ledger(
+struct LedgerBatch {
+  std::vector<LedgerDetailRow> rows;
+  std::int64_t last_id = 0;
+};
+
+LedgerBatch read_ledger_batch(Db& db, const ReportFilter& filter, std::int64_t limit,
+                              std::int64_t offset, std::int64_t last_id, bool has_cursor) {
+  LedgerBatch batch;
+  db.read([&](Conn& conn) {
+    Stmt stmt(conn,
+              "SELECT l.id, l.biz_time, l.biz_type, h.doc_no, h.doc_date, i.code, i.name,"
+              " w.name, l.qty, l.amount_cents, COALESCE(h.biz_category, '')"
+              " FROM stock_ledger l"
+              " JOIN doc_header h ON h.id = l.doc_id"
+              " JOIN item i ON i.id = l.item_id"
+              " JOIN warehouse w ON w.id = l.warehouse_id"
+              " WHERE (? = '' OR substr(l.biz_time, 1, 10) >= ?)"
+              "   AND (? = '' OR substr(l.biz_time, 1, 10) <= ?)"
+              "   AND (? = 0 OR l.item_id = ?)"
+              "   AND (? = 0 OR l.warehouse_id = ?)"
+              "   AND (? = 0 OR l.qty * ? > 0)"
+              "   AND (? = '' OR COALESCE(h.biz_category, '') = ?)"
+              "   AND (? = 0 OR l.id < ?)"
+              " ORDER BY l.id DESC LIMIT ? OFFSET ?;");
+    stmt.bind(1, filter.from)
+        .bind(2, filter.from)
+        .bind(3, filter.to)
+        .bind(4, filter.to)
+        .bind(5, filter.item_id)
+        .bind(6, filter.item_id)
+        .bind(7, filter.warehouse_id)
+        .bind(8, filter.warehouse_id)
+        .bind(9, static_cast<std::int64_t>(filter.qty_direction))
+        .bind(10, static_cast<std::int64_t>(filter.qty_direction))
+        .bind(11, filter.biz_category)
+        .bind(12, filter.biz_category)
+        .bind(13, has_cursor ? std::int64_t{1} : std::int64_t{0})
+        .bind(14, last_id)
+        .bind(15, limit)
+        .bind(16, static_cast<std::int64_t>(offset));
+    while (stmt.step()) {
+      batch.rows.push_back(report_internal::map_ledger_row(stmt));
+      batch.last_id = stmt.i64(0);
+    }
+  });
+  return batch;
+}
+
+}  // namespace
+
+bool StockReportService::stream_stock_ledger(
     const ReportFilter& filter,
     const std::function<bool(const LedgerDetailRow&)>& sink) const {
   // 键集分页：按 l.id 倒序逐批短读，批次之间释放读连接，慢速写出不占连接。
@@ -27,65 +78,29 @@ bool ReportService::stream_stock_ledger(
     const std::int64_t batch_limit =
         remaining < 0 ? report_internal::kStreamBatchRows
                       : std::min(remaining, report_internal::kStreamBatchRows);
-    std::vector<LedgerDetailRow> batch;
-    db_.read([&](Conn& conn) {
-      Stmt stmt(conn,
-                "SELECT l.id, l.biz_time, l.biz_type, h.doc_no, h.doc_date, i.code, i.name,"
-                " w.name, l.qty, l.amount_cents, COALESCE(h.biz_category, '')"
-                " FROM stock_ledger l"
-                " JOIN doc_header h ON h.id = l.doc_id"
-                " JOIN item i ON i.id = l.item_id"
-                " JOIN warehouse w ON w.id = l.warehouse_id"
-                " WHERE (? = '' OR substr(l.biz_time, 1, 10) >= ?)"
-                "   AND (? = '' OR substr(l.biz_time, 1, 10) <= ?)"
-                "   AND (? = 0 OR l.item_id = ?)"
-                "   AND (? = 0 OR l.warehouse_id = ?)"
-                "   AND (? = 0 OR l.qty * ? > 0)"
-                "   AND (? = '' OR COALESCE(h.biz_category, '') = ?)"
-                "   AND (? = 0 OR l.id < ?)"
-                " ORDER BY l.id DESC LIMIT ? OFFSET ?;");
-      stmt.bind(1, filter.from)
-          .bind(2, filter.from)
-          .bind(3, filter.to)
-          .bind(4, filter.to)
-          .bind(5, filter.item_id)
-          .bind(6, filter.item_id)
-          .bind(7, filter.warehouse_id)
-          .bind(8, filter.warehouse_id)
-          .bind(9, static_cast<std::int64_t>(filter.qty_direction))
-          .bind(10, static_cast<std::int64_t>(filter.qty_direction))
-          .bind(11, filter.biz_category)
-          .bind(12, filter.biz_category)
-          .bind(13, has_cursor ? std::int64_t{1} : std::int64_t{0})
-          .bind(14, last_id)
-          .bind(15, batch_limit)
-          .bind(16, static_cast<std::int64_t>(offset));
-      while (stmt.step()) {
-        batch.push_back(report_internal::map_ledger_row(stmt));
-      }
-    });
-    if (batch.empty()) {
+    LedgerBatch batch = read_ledger_batch(db_, filter, batch_limit, offset, last_id, has_cursor);
+    if (batch.rows.empty()) {
       break;
     }
-    for (const auto& row : batch) {
+    for (const auto& row : batch.rows) {
       if (!sink(row)) {
         return false;
       }
     }
-    last_id = batch.back().id;
+    last_id = batch.last_id;
     has_cursor = true;
     offset = 0;  // 偏移只作用于首批
     if (remaining > 0) {
-      remaining -= static_cast<std::int64_t>(batch.size());
+      remaining -= static_cast<std::int64_t>(batch.rows.size());
     }
-    if (static_cast<std::int64_t>(batch.size()) < batch_limit) {
+    if (static_cast<std::int64_t>(batch.rows.size()) < batch_limit) {
       break;
     }
   }
   return true;
 }
 
-std::vector<LedgerDetailRow> ReportService::stock_ledger(const ReportFilter& filter) const {
+std::vector<LedgerDetailRow> StockReportService::stock_ledger(const ReportFilter& filter) const {
   std::vector<LedgerDetailRow> rows;
   stream_stock_ledger(filter, [&rows](const LedgerDetailRow& row) {
     rows.push_back(row);
@@ -94,7 +109,7 @@ std::vector<LedgerDetailRow> ReportService::stock_ledger(const ReportFilter& fil
   return rows;
 }
 
-std::vector<GoodsFlowRow> ReportService::goods_flow(const ReportFilter& filter) const {
+std::vector<GoodsFlowRow> StockReportService::goods_flow(const ReportFilter& filter) const {
   const std::string from_start = filter.from.empty() ? std::string{} : filter.from + " 00:00:00";
   std::vector<GoodsFlowRow> rows;
   db_.read([&](Conn& conn) {
@@ -158,7 +173,7 @@ std::vector<GoodsFlowRow> ReportService::goods_flow(const ReportFilter& filter) 
   return rows;
 }
 
-std::vector<InventorySummaryRow> ReportService::inventory_summary(
+std::vector<InventorySummaryRow> StockReportService::inventory_summary(
     const ReportFilter& filter) const {
   const std::string from_start = filter.from.empty() ? std::string{} : filter.from + " 00:00:00";
   std::vector<InventorySummaryRow> rows;
@@ -223,7 +238,7 @@ std::vector<InventorySummaryRow> ReportService::inventory_summary(
   return rows;
 }
 
-std::vector<OtherFlowSummaryRow> ReportService::other_flow_summary(
+std::vector<OtherFlowSummaryRow> StockReportService::other_flow_summary(
     const ReportFilter& filter) const {
   // 只统计已审核的其他出入库单据：被反审核的单据连同其回冲行一起排除。
   std::map<std::string, OtherFlowSummaryRow> grouped;
@@ -283,7 +298,7 @@ std::vector<OtherFlowSummaryRow> ReportService::other_flow_summary(
   return rows;
 }
 
-ReportTotals ReportService::stock_ledger_totals(const ReportFilter& filter) const {
+ReportTotals StockReportService::stock_ledger_totals(const ReportFilter& filter) const {
   ReportTotals totals;
   db_.read([&](Conn& conn) {
     Stmt stmt(conn,

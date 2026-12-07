@@ -162,6 +162,67 @@ bool send_report_table(const httplib::Request& req, httplib::Response& res,
   return false;
 }
 
+// CSV 流式写出：produce 逐条取数，写入失败立即中止。
+template <typename Row>
+void write_csv_stream(
+    httplib::Response& res, const ReportTable& table,
+    const std::function<bool(const std::function<bool(const Row&)>&)>& produce,
+    const std::function<TableRow(const Row&)>& map_row, std::shared_ptr<ExportLease> lease) {
+  // provider 在路由处理器返回后才触发，必须按值捕获，否则引用会悬空。
+  send_csv_stream(
+      res, table.file_stem + "-" + date_stamp() + ".csv",
+      [table, produce, map_row](httplib::DataSink& sink, CsvStream& out) {
+        if (!table.bare) {
+          std::string preamble;
+          csv_preamble(preamble, table.title, table.scope);
+          if (!out.raw(sink, preamble)) return false;
+        }
+        if (!out.row(sink, table.header)) return false;
+        for (const TableRow& row : table.prefix) {
+          if (!out.row(sink, csv_cells(row))) return false;
+        }
+        const bool streamed = produce([&](const Row& row) {
+          return out.row(sink, csv_cells(map_row(row)));
+        });
+        if (!streamed) return false;
+        if (!table.total.empty() && !out.row(sink, csv_cells(table.total))) return false;
+        for (const TableRow& row : table.footer) {
+          if (!out.row(sink, csv_cells(row))) return false;
+        }
+        return true;
+      },
+      std::move(lease));
+}
+
+// XLSX 流式写出：先写临时 sheet，再用流式写入器封包；返回成品路径（失败为空）。
+template <typename Row>
+std::string build_xlsx_stream(
+    const ReportTable& table,
+    const std::function<bool(const std::function<bool(const Row&)>&)>& produce,
+    const std::function<TableRow(const Row&)>& map_row) {
+  XlsxStreamWriter sheet(table.title);
+  if (!table.bare) {
+    xlsx_preamble(sheet, table.title, table.scope);
+  }
+  sheet.add_header_row(table.header);
+  for (const TableRow& row : table.prefix) {
+    sheet.add_row(xlsx_cells(row));
+  }
+  const bool streamed = produce([&](const Row& row) {
+    sheet.add_row(xlsx_cells(map_row(row)));
+    return sheet.ok();
+  });
+  if (streamed && !table.total.empty()) {
+    sheet.add_row(xlsx_cells(table.total));
+  }
+  if (streamed) {
+    for (const TableRow& row : table.footer) {
+      sheet.add_row(xlsx_cells(row));
+    }
+  }
+  return sheet.finish();
+}
+
 // 流式版本：produce 把业务行逐条交给 emit（返回 false 表示写出失败），
 // 内存占用与总行数无关；非导出请求返回 false。
 template <typename Row>
@@ -175,59 +236,16 @@ bool send_report_table_stream(
   // 槽位覆盖「逐行取数 + 写出」整段；CSV 由 provider 持有到响应结束。
   auto lease = ensure_report_export_lease();
   if (want_csv) {
-    // provider 在路由处理器返回后才触发，必须按值捕获，否则引用会悬空。
-    send_csv_stream(
-        res, table.file_stem + "-" + date_stamp() + ".csv",
-        [table, produce, map_row](httplib::DataSink& sink, CsvStream& out) {
-          if (!table.bare) {
-            std::string preamble;
-            csv_preamble(preamble, table.title, table.scope);
-            if (!out.raw(sink, preamble)) return false;
-          }
-          if (!out.row(sink, table.header)) return false;
-          for (const TableRow& row : table.prefix) {
-            if (!out.row(sink, csv_cells(row))) return false;
-          }
-          const bool streamed = produce([&](const Row& row) {
-            return out.row(sink, csv_cells(map_row(row)));
-          });
-          if (!streamed) return false;
-          if (!table.total.empty() && !out.row(sink, csv_cells(table.total))) return false;
-          for (const TableRow& row : table.footer) {
-            if (!out.row(sink, csv_cells(row))) return false;
-          }
-          return true;
-        },
-        lease);
+    write_csv_stream<Row>(res, table, produce, map_row, std::move(lease));
     return true;
   }
   if (want_xlsx) {
-    XlsxStreamWriter sheet(table.title);
-    if (!table.bare) {
-      xlsx_preamble(sheet, table.title, table.scope);
-    }
-    sheet.add_header_row(table.header);
-    for (const TableRow& row : table.prefix) {
-      sheet.add_row(xlsx_cells(row));
-    }
-    const bool streamed = produce([&](const Row& row) {
-      sheet.add_row(xlsx_cells(map_row(row)));
-      return sheet.ok();
-    });
-    if (streamed && !table.total.empty()) {
-      sheet.add_row(xlsx_cells(table.total));
-    }
-    if (streamed) {
-      for (const TableRow& row : table.footer) {
-        sheet.add_row(xlsx_cells(row));
-      }
-    }
-    const std::string path = sheet.finish();
+    const std::string path = build_xlsx_stream<Row>(table, produce, map_row);
     if (path.empty()) {
       json_error(res, 500, "EXPORT_FAILED", "导出文件生成失败");
       return true;
     }
-    send_xlsx_file(res, table.file_stem + "-" + date_stamp() + ".xlsx", path, lease);
+    send_xlsx_file(res, table.file_stem + "-" + date_stamp() + ".xlsx", path, std::move(lease));
     return true;
   }
   return false;

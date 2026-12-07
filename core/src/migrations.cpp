@@ -213,18 +213,96 @@ bool has_user_schema(Db& db) {
   return found;
 }
 
-}  // namespace
+void insert_migration_record(Conn& conn, const Migration& migration,
+                             const std::string& checksum) {
+  Stmt record(conn,
+              "INSERT INTO schema_migration (version, name, checksum, applied_at)"
+              " VALUES (?, ?, ?, ?);");
+  record.bind(1, static_cast<std::int64_t>(migration.version))
+      .bind(2, migration.name)
+      .bind(3, checksum)
+      .bind(4, now_text())
+      .run();
+}
 
-void migrate_to(Db& db, int target_version) {
-  // 程序降级打开更高版本库：旧代码不了解新结构，继续写入会破坏数据。
-  const int current_version = static_cast<int>(db.schema_version());
-  if (current_version > target_version) {
-    throw AppError("DATABASE_TOO_NEW",
-                   "数据库结构版本 v" + std::to_string(current_version) +
-                       " 高于当前程序支持的 v" + std::to_string(target_version) +
-                       "，请升级程序后再打开");
+void rollback_quietly(Conn& conn) {
+  try {
+    exec_sql(conn, "ROLLBACK;");
+  } catch (...) {
   }
+}
 
+// 全新库基线：单事务建到指定版本并登记全部版本记录。
+void run_baseline(Db& db, int latest) {
+  const std::string sql = baseline_sql(latest);
+  db.write_raw([&](Conn& conn) {
+    exec_sql(conn, "BEGIN IMMEDIATE;");
+    try {
+      exec_sql(conn, sql);
+      for (const Migration& migration : all_migrations()) {
+        if (migration.version > latest) {
+          break;
+        }
+        insert_migration_record(conn, migration, checksum_of(migration.sql));
+      }
+      exec_sql(conn, "PRAGMA user_version = " + std::to_string(latest) + ";");
+      exec_sql(conn, "COMMIT;");
+    } catch (...) {
+      rollback_quietly(conn);
+      throw;
+    }
+  });
+}
+
+// 逐版执行一个迁移，并沿用 v13 前零金额流水的 ignore_check_constraints 抑制窗口。
+void apply_migration(Db& db, const Migration& migration, const std::string& checksum,
+                     bool& ledger_check_suppressed) {
+  db.write_raw([&](Conn& conn) {
+    exec_sql(conn, "BEGIN IMMEDIATE;");
+    try {
+      if (migration.version == 13 && !ledger_check_suppressed) {
+        Stmt probe(conn, "SELECT 1 FROM stock_ledger WHERE amount_cents = 0 LIMIT 1;");
+        if (probe.step()) {
+          exec_sql(conn, "PRAGMA ignore_check_constraints = ON;");
+          ledger_check_suppressed = true;
+        }
+      }
+      exec_sql(conn, migration.sql);
+      insert_migration_record(conn, migration, checksum);
+      exec_sql(conn, "PRAGMA user_version = " + std::to_string(migration.version) + ";");
+      if (migration.version == 40 && ledger_check_suppressed) {
+        exec_sql(conn, "PRAGMA ignore_check_constraints = OFF;");
+        ledger_check_suppressed = false;
+      }
+      exec_sql(conn, "COMMIT;");
+    } catch (...) {
+      if (ledger_check_suppressed) {
+        try {
+          exec_sql(conn, "PRAGMA ignore_check_constraints = OFF;");
+        } catch (...) {
+        }
+        ledger_check_suppressed = false;
+      }
+      rollback_quietly(conn);
+      throw;
+    }
+  });
+}
+
+void seed_default_fund_account(Db& db) {
+  db.write_raw([&](Conn& conn) {
+    exec_sql(conn,
+             "INSERT OR IGNORE INTO fund_account"
+             " (id, code, name, kind, account_no, bank_name, opening_cents,"
+             "  sort_order, status, is_deleted, created_at, created_by,"
+             "  updated_at, updated_by)"
+             " VALUES (1, 'CASH', '现金', 'CASH', '', '', 0, 10, 1, 0,"
+             "         datetime('now', 'localtime'), 'system',"
+             "         datetime('now', 'localtime'), 'system');");
+  });
+}
+
+void ensure_migration_table(Db& db) {
   db.write_raw([&](Conn& conn) {
     exec_sql(conn,
              "CREATE TABLE IF NOT EXISTS schema_migration ("
@@ -234,7 +312,9 @@ void migrate_to(Db& db, int target_version) {
              "  applied_at TEXT NOT NULL"
              ");");
   });
+}
 
+std::map<int, std::string> load_applied(Db& db) {
   std::map<int, std::string> applied;
   db.read([&](Conn& conn) {
     Stmt stmt(conn, "SELECT version, checksum FROM schema_migration ORDER BY version;");
@@ -242,40 +322,49 @@ void migrate_to(Db& db, int target_version) {
       applied[static_cast<int>(stmt.i64(0))] = stmt.text(1);
     }
   });
+  return applied;
+}
+
+// 已应用的迁移返回 true；脚本被改动则直接拒绝（不同版本程序会写出不同库结构）。
+bool skip_applied_migration(const Migration& migration,
+                            const std::map<int, std::string>& applied,
+                            std::string& checksum) {
+  checksum = checksum_of(migration.sql);
+  const auto existing = applied.find(migration.version);
+  if (existing == applied.end()) {
+    return false;
+  }
+  if (existing->second != checksum) {
+    throw AppError("MIGRATION_CHECKSUM",
+                   "迁移脚本 v" + std::to_string(migration.version) + " 的内容与数据库记录不一致");
+  }
+  return true;
+}
+
+// 程序降级打开更高版本库：旧代码不了解新结构，继续写入会破坏数据。
+void ensure_not_too_new(int current_version, int target_version) {
+  if (current_version > target_version) {
+    throw AppError("DATABASE_TOO_NEW",
+                   "数据库结构版本 v" + std::to_string(current_version) +
+                       " 高于当前程序支持的 v" + std::to_string(target_version) +
+                       "，请升级程序后再打开");
+  }
+}
+
+}  // namespace
+
+void migrate_to(Db& db, int target_version) {
+  ensure_not_too_new(static_cast<int>(db.schema_version()), target_version);
+
+  ensure_migration_table(db);
+  std::map<int, std::string> applied = load_applied(db);
 
   // 全新库走基线：单事务建到最新版本并登记全部版本记录，避免 40 次写事务提交；
   // 老库（有业务表或已有版本记录）仍逐版升级，迁移前的探测与回填逻辑保持不变。
   const int latest = target_schema_version();
   bool baselined = false;
   if (applied.empty() && target_version >= latest && !has_user_schema(db)) {
-    const std::string sql = baseline_sql(latest);
-    db.write_raw([&](Conn& conn) {
-      exec_sql(conn, "BEGIN IMMEDIATE;");
-      try {
-        exec_sql(conn, sql);
-        for (const Migration& migration : all_migrations()) {
-          if (migration.version > latest) {
-            break;
-          }
-          Stmt record(conn,
-                      "INSERT INTO schema_migration (version, name, checksum, applied_at)"
-                      " VALUES (?, ?, ?, ?);");
-          record.bind(1, static_cast<std::int64_t>(migration.version))
-              .bind(2, migration.name)
-              .bind(3, checksum_of(migration.sql))
-              .bind(4, now_text())
-              .run();
-        }
-        exec_sql(conn, "PRAGMA user_version = " + std::to_string(latest) + ";");
-        exec_sql(conn, "COMMIT;");
-      } catch (...) {
-        try {
-          exec_sql(conn, "ROLLBACK;");
-        } catch (...) {
-        }
-        throw;
-      }
-    });
+    run_baseline(db, latest);
     baselined = true;
   }
 
@@ -289,73 +378,18 @@ void migrate_to(Db& db, int target_version) {
     if (baselined || migration.version > target_version) {
       break;
     }
-    const std::string checksum = checksum_of(migration.sql);
-    const auto existing = applied.find(migration.version);
-    if (existing != applied.end()) {
-      // 已发布的迁移脚本不允许被修改，否则不同版本的程序会写出不同的库结构。
-      if (existing->second != checksum) {
-        throw AppError("MIGRATION_CHECKSUM",
-                       "迁移脚本 v" + std::to_string(migration.version) + " 的内容与数据库记录不一致");
-      }
+    std::string checksum;
+    if (skip_applied_migration(migration, applied, checksum)) {
       continue;
     }
-
-    db.write_raw([&](Conn& conn) {
-      exec_sql(conn, "BEGIN IMMEDIATE;");
-      try {
-        if (migration.version == 13 && !ledger_check_suppressed) {
-          Stmt probe(conn, "SELECT 1 FROM stock_ledger WHERE amount_cents = 0 LIMIT 1;");
-          if (probe.step()) {
-            exec_sql(conn, "PRAGMA ignore_check_constraints = ON;");
-            ledger_check_suppressed = true;
-          }
-        }
-        exec_sql(conn, migration.sql);
-        Stmt record(conn,
-                    "INSERT INTO schema_migration (version, name, checksum, applied_at)"
-                    " VALUES (?, ?, ?, ?);");
-        record.bind(1, static_cast<std::int64_t>(migration.version))
-            .bind(2, migration.name)
-            .bind(3, checksum)
-            .bind(4, now_text())
-            .run();
-        exec_sql(conn, "PRAGMA user_version = " + std::to_string(migration.version) + ";");
-        if (migration.version == 40 && ledger_check_suppressed) {
-          exec_sql(conn, "PRAGMA ignore_check_constraints = OFF;");
-          ledger_check_suppressed = false;
-        }
-        exec_sql(conn, "COMMIT;");
-      } catch (...) {
-        if (ledger_check_suppressed) {
-          try {
-            exec_sql(conn, "PRAGMA ignore_check_constraints = OFF;");
-          } catch (...) {
-          }
-          ledger_check_suppressed = false;
-        }
-        try {
-          exec_sql(conn, "ROLLBACK;");
-        } catch (...) {
-        }
-        throw;
-      }
-    });
+    apply_migration(db, migration, checksum, ledger_check_suppressed);
   }
 
   // 只有全新数据库才预置「现金」账户；升级库保持账户为空，由用户按实际情况建档，
   // 历史 settlement 一律 account_id=0，不把旧数据强行挂到现金上。
   // fund_account 是 v12 建的，只迁到低版本时不预置。
   if (applied.empty() && target_version >= 12) {
-    db.write_raw([&](Conn& conn) {
-      exec_sql(conn,
-               "INSERT OR IGNORE INTO fund_account"
-               " (id, code, name, kind, account_no, bank_name, opening_cents,"
-               "  sort_order, status, is_deleted, created_at, created_by,"
-               "  updated_at, updated_by)"
-               " VALUES (1, 'CASH', '现金', 'CASH', '', '', 0, 10, 1, 0,"
-               "         datetime('now', 'localtime'), 'system',"
-               "         datetime('now', 'localtime'), 'system');");
-    });
+    seed_default_fund_account(db);
   }
 }
 

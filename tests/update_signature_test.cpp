@@ -94,13 +94,7 @@ std::string sign_bytes(EVP_PKEY* key, const std::vector<unsigned char>& msg) {
   return base64_encode(sig.data(), sig.size());
 }
 
-int main() {
-  int fails = 0;
-
-  // === 准备：生成测试密钥对 ===
-  KeyPair kp = gen_test_keypair();
-  std::cout << "Test pubkey b64: " << kp.pub_base64 << "\n";
-
+static std::string check_signature_cases(const KeyPair& kp, int& fails) {
   // === Case 1: 正确签名通过验签 ===
   // 构造一份带 signature 占位字段的 manifest（验签前该字段会被剔除）。
   nlohmann::json manifest = {
@@ -172,6 +166,18 @@ int main() {
   } else {
     std::cout << "PASS Case 4: 缺 signature 正确拒绝\n";
   }
+  return canonical;
+}
+
+int main() {
+  int fails = 0;
+
+  // === 准备：生成测试密钥对 ===
+  KeyPair kp = gen_test_keypair();
+  std::cout << "Test pubkey b64: " << kp.pub_base64 << "\n";
+
+  const std::string canonical = check_signature_cases(kp, fails);
+
 
   // === Case 5: 规范化与 Python 字节级一致 ===
   // 期望值由 Python 生成（与 tools/package/update_manifest.py 同规则）：

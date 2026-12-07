@@ -65,26 +65,10 @@ const std::vector<std::string>* find_row(const xiaotu::MasterExport& table,
   return nullptr;
 }
 
-}  // namespace
-
-int main() {
-  namespace fs = std::filesystem;
-#if defined(_WIN32)
-  const long process_id = _getpid();
-#else
-  const long process_id = ::getpid();
-#endif
-  const fs::path dir =
-      fs::temp_directory_path() / ("xiaotu-masterdata-" + std::to_string(process_id));
-
-  try {
-    fs::remove_all(dir);
-    xiaotu::Db db(dir / "app.db", 2);
-    xiaotu::migrate(db);
-    const fs::path backup_dir = dir / "backups";
-
+static void check_item_upsert(xiaotu::Db& db, const std::filesystem::path& backup_dir) {
+  xiaotu::ImportReport report;
     // 1. 新增两条商品。
-    auto report = xiaotu::import_master(
+    report = xiaotu::import_master(
         db, xiaotu::MasterKind::Item,
         item_xlsx({{"SP001", "矿泉水", "550ml", "瓶", "", "", "13", "是"},
                    {"SP002", "方便面", "", "件", "", "", "", ""}}),
@@ -113,6 +97,10 @@ int main() {
       }
     }
 
+}
+
+static void check_item_metadata(xiaotu::Db& db) {
+  xiaotu::ImportReport report;
     // 2b. 分类路径 / 条码 / 税率：分类必须已存在；条码唯一；税率按百分数换算成万分比。
     xiaotu::ItemCategoryService categories(db);
     const auto food = categories.create(0, "食品", 0, true);
@@ -166,6 +154,10 @@ int main() {
     check(!report.ok() && report.issues.size() == 1 && report.issues[0].column == "税率%",
           "超过 100 的税率应整批拒绝");
 
+}
+
+static void check_batch_validation(xiaotu::Db& db, const std::filesystem::path& backup_dir) {
+  xiaotu::ImportReport report;
     // 3. 一行有错：整批不写，且不产生备份。
     const std::size_t before = backup_count(backup_dir);
     report = xiaotu::import_master(
@@ -205,6 +197,10 @@ int main() {
       check(rejected, "未知表头应被拒绝并指出列名");
     }
 
+}
+
+static void check_partner_imports(xiaotu::Db& db) {
+  xiaotu::ImportReport report;
     // 6. 供应商 / 客户：新增 + 空单元格保持原值。
     report = xiaotu::import_master(
         db, xiaotu::MasterKind::Supplier,
@@ -241,9 +237,13 @@ int main() {
       check(row != nullptr && (*row)[7] == "否", "客户的启用状态应为否");
     }
 
+}
+
+static void check_custom_backup_and_size(xiaotu::Db& db, const std::filesystem::path& dir, const std::filesystem::path& backup_dir) {
+  xiaotu::ImportReport report;
     // 6b. 指定自定义备份目录：pre-import 备份落到该目录，默认目录不再新增。
     {
-      const fs::path custom_backup = dir / "custom-backups";
+      const std::filesystem::path custom_backup = dir / "custom-backups";
       const std::size_t default_before = backup_count(backup_dir);
       report = xiaotu::import_master(
           db, xiaotu::MasterKind::Item,
@@ -263,6 +263,31 @@ int main() {
       too_large = error.code() == "IMPORT_TOO_LARGE";
     }
     check(too_large, "超过 5MB 应被拒绝");
+}
+
+}  // namespace
+
+int main() {
+  namespace fs = std::filesystem;
+#if defined(_WIN32)
+  const long process_id = _getpid();
+#else
+  const long process_id = ::getpid();
+#endif
+  const fs::path dir =
+      fs::temp_directory_path() / ("xiaotu-masterdata-" + std::to_string(process_id));
+
+  try {
+    fs::remove_all(dir);
+    xiaotu::Db db(dir / "app.db", 2);
+    xiaotu::migrate(db);
+    const fs::path backup_dir = dir / "backups";
+
+    check_item_upsert(db, backup_dir);
+    check_item_metadata(db);
+    check_batch_validation(db, backup_dir);
+    check_partner_imports(db);
+    check_custom_backup_and_size(db, dir, backup_dir);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: 未预期异常: " << error.what() << std::endl;
     ++g_failures;

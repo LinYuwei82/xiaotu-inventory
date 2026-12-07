@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "xiaotu/error.h"
 #include "xiaotu/http_guard.h"
@@ -29,21 +30,21 @@ std::string doc_type_label(const std::string& doc_type) {
   return doc_type;
 }
 
-std::string statement_kind_label(const StatementResult& result, const StatementLine& line) {
+std::string statement_kind_label(int direction, const StatementLine& line) {
   if (line.kind == "DOC") return "单据";
-  const std::string base = result.direction == -1 ? "付款" : "收款";
+  const std::string base = direction == -1 ? "付款" : "收款";
   return line.is_reverse ? base + "撤销" : base;
 }
 
-std::string statement_summary(const StatementResult& result, const StatementLine& line) {
+std::string statement_summary(int direction, const StatementLine& line) {
   if (line.kind == "DOC") return doc_type_label(line.doc_type);
   if (!line.is_reverse && !line.note.empty()) return line.note;
   std::string summary;
   if (line.is_reverse) {
-    summary = std::string("撤销") + (result.direction == -1 ? "付款" : "收款");
+    summary = std::string("撤销") + (direction == -1 ? "付款" : "收款");
     if (!line.reverses_no.empty()) summary += "（原单 " + line.reverses_no + "）";
   } else {
-    summary = statement_kind_label(result, line);
+    summary = statement_kind_label(direction, line);
   }
   if (!line.note.empty()) summary += "；" + line.note;
   return summary;
@@ -55,9 +56,9 @@ nlohmann::json statement_to_json(const StatementResult& result) {
     lines.push_back(nlohmann::json{
         {"date", line.date},
         {"kind", line.kind},
-        {"kind_label", statement_kind_label(result, line)},
+        {"kind_label", statement_kind_label(result.direction, line)},
         {"doc_no", line.doc_no},
-        {"summary", statement_summary(result, line)},
+        {"summary", statement_summary(result.direction, line)},
         {"is_reverse", line.is_reverse},
         {"reverses_no", line.reverses_no},
         {"increase_cents", line.increase_cents},
@@ -82,6 +83,67 @@ nlohmann::json statement_to_json(const StatementResult& result) {
   };
 }
 
+// 方向：显式参数优先；未传时按伙伴角色（P:）或台账方向推断，C:/T: 应收、S: 应付。
+int statement_direction(Services& services, const ReportParams& params,
+                        const std::string& partner_key) {
+  const std::string direction_param = params.text("direction");
+  if (!direction_param.empty()) {
+    return direction_param == "-1" || direction_param == "AP" ? -1 : 1;
+  }
+  int direction = 1;
+  services.db.read([&](Conn& conn) { direction = partner_key_direction(conn, partner_key); });
+  return direction;
+}
+
+std::vector<ReportColumn<StatementLine>> statement_columns(int direction) {
+  return {
+      text_column<StatementLine>("日期", "", &StatementLine::date),
+      text_column<StatementLine>(
+          "类型", "",
+          [direction](const StatementLine& line) { return statement_kind_label(direction, line); }),
+      text_column<StatementLine>("单号", "", &StatementLine::doc_no),
+      text_column<StatementLine>(
+          "摘要", "",
+          [direction](const StatementLine& line) { return statement_summary(direction, line); }),
+      money_column<StatementLine>("增加（元）", "", &StatementLine::increase_cents),
+      money_column<StatementLine>("减少（元）", "", &StatementLine::decrease_cents),
+      money_column<StatementLine>("余额（元）", "", &StatementLine::balance_cents),
+  };
+}
+
+ReportView<StatementLine> statement_view(const StatementResult& result, int direction,
+                                         const std::string& partner,
+                                         const std::string& period) {
+  return ReportView<StatementLine>{
+      .title = "对账单",
+      .scope = std::string("往来单位 ") + partner + "；方向 " +
+               (direction == -1 ? "应付" : "应收") + "；期间 " + period +
+               "；仅统计 v7 迁移后审核的单据，已反审核单据不计入；"
+               "撤销收付款按撤销当天入账，标注原单并单列净额",
+      .columns = statement_columns(direction),
+      .total = {TableCell::text_of("本期合计"), TableCell::text_of(""), TableCell::text_of(""),
+                TableCell::text_of(""), TableCell::money_of(result.increase_cents),
+                TableCell::money_of(result.decrease_cents),
+                TableCell::money_of(result.closing_cents)},
+      .file_stem = direction == -1 ? "statement-ap" : "statement-ar",
+      .prefix = {TableRow{TableCell::text_of("期初余额"), TableCell::text_of(""),
+                          TableCell::text_of(""), TableCell::text_of(""),
+                          TableCell::text_of(""), TableCell::text_of(""),
+                          TableCell::money_of(result.opening_cents)}},
+      .footer =
+          {TableRow{TableCell::text_of("其中：撤销收付款"), TableCell::text_of(""),
+                    TableCell::text_of(std::to_string(result.reverse_count) + " 笔"),
+                    TableCell::text_of(""), TableCell::money_of(result.reverse_cents),
+                    TableCell::text_of(""), TableCell::text_of("")},
+           TableRow{TableCell::text_of("期间核销净额"), TableCell::text_of(""),
+                    TableCell::text_of(""),
+                    TableCell::text_of((direction == -1 ? "付款" : "收款") +
+                                       std::string(" − 撤销回冲")),
+                    TableCell::text_of(""), TableCell::money_of(result.settle_net_cents),
+                    TableCell::text_of("")}},
+  };
+}
+
 }  // namespace
 
 const ReportRouteSpec kReportStatementRoute{"/api/reports/statement", "finance.read"};
@@ -95,19 +157,11 @@ void register_report_statement_routes(httplib::Server& server, Services& service
                        throw AppError("INVALID_INPUT", "请指定往来单位");
                      }
                      // 方向：显式参数优先；未传时按伙伴角色（P:）或台账方向推断，C:/T: 应收、S: 应付。
-                     int direction = 1;
-                     const std::string direction_param = params.text("direction");
-                     if (!direction_param.empty()) {
-                       direction = direction_param == "-1" || direction_param == "AP" ? -1 : 1;
-                     } else {
-                       services.db.read([&](Conn& conn) {
-                         direction = partner_key_direction(conn, partner_key);
-                       });
-                     }
+                     const int direction = statement_direction(services, params, partner_key);
                      const std::string from = params.text("from");
                      const std::string to = params.text("to");
                      const StatementResult result =
-                         services.reports.partner_statement(partner_key, direction, from, to);
+                         services.finance_reports.partner_statement(partner_key, direction, from, to);
                      res.set_header(kArApScopeHeader, kArApScope);
                      const std::string period =
                          from.empty() && to.empty()
@@ -118,70 +172,14 @@ void register_report_statement_routes(httplib::Server& server, Services& service
                          (result.partner_name.empty() ? std::string("未命名")
                                                       : result.partner_name) +
                          "（" + result.partner_key + "）";
-                     const ReportView<StatementLine> view{
-                         .title = "对账单",
-                         .scope = std::string("往来单位 ") + partner + "；方向 " +
-                                  (direction == -1 ? "应付" : "应收") + "；期间 " + period +
-                                  "；仅统计 v7 迁移后审核的单据，已反审核单据不计入；"
-                                  "撤销收付款按撤销当天入账，标注原单并单列净额",
-                         .columns =
-                             {
-                                 text_column<StatementLine>("日期", "", &StatementLine::date),
-                                 text_column<StatementLine>(
-                                     "类型", "",
-                                     [&result](const StatementLine& line) {
-                                       return statement_kind_label(result, line);
-                                     }),
-                                 text_column<StatementLine>("单号", "",
-                                                            &StatementLine::doc_no),
-                                 text_column<StatementLine>(
-                                     "摘要", "",
-                                     [&result](const StatementLine& line) {
-                                       return statement_summary(result, line);
-                                     }),
-                                 money_column<StatementLine>("增加（元）", "",
-                                                             &StatementLine::increase_cents),
-                                 money_column<StatementLine>("减少（元）", "",
-                                                             &StatementLine::decrease_cents),
-                                 money_column<StatementLine>("余额（元）", "",
-                                                             &StatementLine::balance_cents),
-                             },
-                         .total = {TableCell::text_of("本期合计"), TableCell::text_of(""),
-                                   TableCell::text_of(""), TableCell::text_of(""),
-                                   TableCell::money_of(result.increase_cents),
-                                   TableCell::money_of(result.decrease_cents),
-                                   TableCell::money_of(result.closing_cents)},
-                         .file_stem = direction == -1 ? "statement-ap" : "statement-ar",
-                         .prefix = {TableRow{TableCell::text_of("期初余额"),
-                                             TableCell::text_of(""), TableCell::text_of(""),
-                                             TableCell::text_of(""), TableCell::text_of(""),
-                                             TableCell::text_of(""),
-                                             TableCell::money_of(result.opening_cents)}},
-                         .footer = {TableRow{TableCell::text_of("其中：撤销收付款"),
-                                             TableCell::text_of(""),
-                                             TableCell::text_of(std::to_string(
-                                                                    result.reverse_count) +
-                                                                " 笔"),
-                                             TableCell::text_of(""),
-                                             TableCell::money_of(result.reverse_cents),
-                                             TableCell::text_of(""), TableCell::text_of("")},
-                                    TableRow{TableCell::text_of("期间核销净额"),
-                                             TableCell::text_of(""), TableCell::text_of(""),
-                                             TableCell::text_of((direction == -1 ? "付款" : "收款") +
-                                                                std::string(" − 撤销回冲")),
-                                             TableCell::text_of(""),
-                                             TableCell::money_of(result.settle_net_cents),
-                                             TableCell::text_of("")}},
-                     };
-                     if (send_declared_table(req, res, view, result.lines)) {
+                     if (send_declared_table(req, res, statement_view(result, direction, partner, period),
+                                             result.lines)) {
                        return;
                      }
                      nlohmann::json body = statement_to_json(result);
                      body["data_scope"] = kArApScope;
                      json_ok(res, body);
                    });
-
-
 }
 
 }  // namespace xiaotu

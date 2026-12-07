@@ -37,6 +37,52 @@ nlohmann::json sales_detail_to_json(const SalesDetailRow& row) {
                         {"profit_cents", row.amount_cents - row.cost_cents}};
 }
 
+std::vector<ReportColumn<SalesDetailRow>> sales_detail_columns() {
+  return {
+      text_column<SalesDetailRow>("日期", "", &SalesDetailRow::date),
+      text_column<SalesDetailRow>("单号", "", &SalesDetailRow::doc_no),
+      text_column<SalesDetailRow>("客户", "", &SalesDetailRow::customer),
+      text_column<SalesDetailRow>("业务员", "", &SalesDetailRow::salesperson),
+      text_column<SalesDetailRow>("商品编码", "", &SalesDetailRow::item_code),
+      text_column<SalesDetailRow>("商品名称", "", &SalesDetailRow::item_name),
+      text_column<SalesDetailRow>("规格", "", &SalesDetailRow::spec),
+      text_column<SalesDetailRow>("单位", "", &SalesDetailRow::unit),
+      text_column<SalesDetailRow>(
+          "数量", "",
+          [](const SalesDetailRow& row) { return qty_text(row.qty); }),
+      money_column<SalesDetailRow>("单价（元）", "", &SalesDetailRow::price_cents),
+      money_column<SalesDetailRow>("金额（元）", "", &SalesDetailRow::amount_cents),
+      money_column<SalesDetailRow>("成本（元）", "", &SalesDetailRow::cost_cents),
+      money_column<SalesDetailRow>(
+          "毛利（元）", "",
+          [](const SalesDetailRow& row) { return row.amount_cents - row.cost_cents; }),
+  };
+}
+
+TableRow sales_detail_total_row(const SalesDetailTotals& totals) {
+  return {TableCell::text_of("合计"), TableCell::text_of(""), TableCell::text_of(""),
+          TableCell::text_of(""), TableCell::text_of(""), TableCell::text_of(""),
+          TableCell::text_of(""), TableCell::text_of(""), TableCell::text_of(qty_text(totals.qty)),
+          TableCell::text_of(""), TableCell::money_of(totals.amount_cents),
+          TableCell::money_of(totals.cost_cents), TableCell::money_of(totals.profit_cents)};
+}
+
+nlohmann::json sales_detail_body(const std::vector<SalesDetailRow>& rows,
+                                 const SalesDetailTotals& totals, const ReportFilter& filter) {
+  nlohmann::json list = nlohmann::json::array();
+  for (const auto& row : rows) list.push_back(sales_detail_to_json(row));
+  return nlohmann::json{
+      {"rows", list},
+      {"total", totals.rows},
+      {"limit", filter.limit},
+      {"offset", filter.offset},
+      {"totals",
+       {{"qty", qty_text(totals.qty)},
+        {"amount_cents", totals.amount_cents},
+        {"cost_cents", totals.cost_cents},
+        {"profit_cents", totals.profit_cents}}}};
+}
+
 }  // namespace
 
 const ReportRouteSpec kReportSalesDetailRoute{"/api/reports/sales-detail", "finance.read"};
@@ -45,7 +91,7 @@ void register_report_sales_detail_routes(httplib::Server& server, Services& serv
   register_report_route(server, kReportSalesDetailRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      ReportFilter filter = parse_filter(req);
-                     const auto totals = services.reports.sales_detail_totals(filter);
+                     const auto totals = services.sales_reports.sales_detail_totals(filter);
                      const std::string title = "销售明细";
                      const std::string scope =
                          period_label(filter) + "；只计已审核的销售出库与销售退货；共 " +
@@ -57,73 +103,21 @@ void register_report_sales_detail_routes(httplib::Server& server, Services& serv
                      const ReportView<SalesDetailRow> export_view{
                          .title = title,
                          .scope = scope + "；全部导出",
-                         .columns =
-                             {
-                                 text_column<SalesDetailRow>("日期", "", &SalesDetailRow::date),
-                                 text_column<SalesDetailRow>("单号", "", &SalesDetailRow::doc_no),
-                                 text_column<SalesDetailRow>("客户", "",
-                                                             &SalesDetailRow::customer),
-                                 text_column<SalesDetailRow>("业务员", "",
-                                                             &SalesDetailRow::salesperson),
-                                 text_column<SalesDetailRow>("商品编码", "",
-                                                             &SalesDetailRow::item_code),
-                                 text_column<SalesDetailRow>("商品名称", "",
-                                                             &SalesDetailRow::item_name),
-                                 text_column<SalesDetailRow>("规格", "", &SalesDetailRow::spec),
-                                 text_column<SalesDetailRow>("单位", "", &SalesDetailRow::unit),
-                                 text_column<SalesDetailRow>(
-                                     "数量", "",
-                                     [](const SalesDetailRow& row) {
-                                       return qty_text(row.qty);
-                                     }),
-                                 money_column<SalesDetailRow>("单价（元）", "",
-                                                              &SalesDetailRow::price_cents),
-                                 money_column<SalesDetailRow>("金额（元）", "",
-                                                              &SalesDetailRow::amount_cents),
-                                 money_column<SalesDetailRow>("成本（元）", "",
-                                                              &SalesDetailRow::cost_cents),
-                                 money_column<SalesDetailRow>(
-                                     "毛利（元）", "",
-                                     [](const SalesDetailRow& row) {
-                                       return row.amount_cents - row.cost_cents;
-                                     }),
-                             },
-                         .total = {TableCell::text_of("合计"),
-                                   TableCell::text_of(""), TableCell::text_of(""),
-                                   TableCell::text_of(""), TableCell::text_of(""),
-                                   TableCell::text_of(""), TableCell::text_of(""),
-                                   TableCell::text_of(""),
-                                   TableCell::text_of(qty_text(totals.qty)),
-                                   TableCell::text_of(""),
-                                   TableCell::money_of(totals.amount_cents),
-                                   TableCell::money_of(totals.cost_cents),
-                                   TableCell::money_of(totals.profit_cents)},
+                         .columns = sales_detail_columns(),
+                         .total = sales_detail_total_row(totals),
                          .file_stem = "sales-detail",
                      };
                      if (send_declared_stream<SalesDetailRow>(
                              req, res, export_view,
                              [&services, export_filter](
                                  const std::function<bool(const SalesDetailRow&)>& emit) {
-                               return services.reports.stream_sales_detail(export_filter, emit);
+                               return services.sales_reports.stream_sales_detail(export_filter, emit);
                              })) {
                        return;
                      }
-                     const auto rows = services.reports.sales_detail(filter, "customer");
-                     nlohmann::json list = nlohmann::json::array();
-                     for (const auto& row : rows) list.push_back(sales_detail_to_json(row));
-                     json_ok(res, nlohmann::json{
-                                     {"rows", list},
-                                     {"total", totals.rows},
-                                     {"limit", filter.limit},
-                                     {"offset", filter.offset},
-                                     {"totals",
-                                      {{"qty", qty_text(totals.qty)},
-                                       {"amount_cents", totals.amount_cents},
-                                       {"cost_cents", totals.cost_cents},
-                                       {"profit_cents", totals.profit_cents}}}});
+                     const auto rows = services.sales_reports.sales_detail(filter, "customer");
+                     json_ok(res, sales_detail_body(rows, totals, filter));
                    });
-
-
 }
 
 }  // namespace xiaotu

@@ -17,6 +17,40 @@ inline constexpr Qty kQtyLimit = 10000000000LL;
 
 inline Qty qty_from_int(std::int64_t value) { return value * kQtyScale; }
 
+namespace qty_detail {
+
+inline bool parse_whole_digits(std::string_view text, std::size_t& pos,
+                               std::int64_t& whole) {
+  const std::size_t start = pos;
+  int digits = 0;
+  while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+    whole = whole * 10 + (text[pos] - '0');
+    ++digits;
+    ++pos;
+    if (digits > 9) return false;
+  }
+  return pos > start;
+}
+
+inline bool parse_fraction_digits(std::string_view text, std::size_t& pos,
+                                   int max_decimals, std::int64_t& fraction) {
+  if (pos == text.size() || text[pos] != '.') return true;
+  ++pos;
+  const std::size_t start = pos;
+  int digits = 0;
+  while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+    if (digits >= max_decimals) return false;
+    fraction = fraction * 10 + (text[pos] - '0');
+    ++digits;
+    ++pos;
+  }
+  if (pos == start) return false;
+  for (int i = digits; i < kQtyMaxDecimals; ++i) fraction *= 10;
+  return true;
+}
+
+}  // namespace qty_detail
+
 // 十进制文本 → 定点整数。最多 max_decimals 位小数，不接受正号、指数、空串与负数。
 // 返回 nullopt 表示格式不合法或超出允许的小数位。
 inline std::optional<Qty> parse_qty(std::string_view text,
@@ -24,58 +58,19 @@ inline std::optional<Qty> parse_qty(std::string_view text,
   if (text.empty() || max_decimals < 0 || max_decimals > kQtyMaxDecimals) {
     return std::nullopt;
   }
-  std::size_t pos = 0;
-  bool negative = false;
-  if (text[pos] == '-') {
-    negative = true;
-    ++pos;
-  }
-  if (pos == text.size()) {
-    return std::nullopt;
-  }
+  std::size_t pos = text.front() == '-' ? 1 : 0;
+  const bool negative = pos == 1;
+  if (pos == text.size()) return std::nullopt;
 
   std::int64_t whole = 0;
-  int whole_digits = 0;
-  while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
-    whole = whole * 10 + (text[pos] - '0');
-    ++whole_digits;
-    ++pos;
-    if (whole_digits > 9) {
-      return std::nullopt;
-    }
-  }
-  if (whole_digits == 0) {
-    return std::nullopt;
-  }
-
   std::int64_t fraction = 0;
-  int fraction_digits = 0;
-  if (pos < text.size() && text[pos] == '.') {
-    ++pos;
-    const std::size_t start = pos;
-    while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
-      if (fraction_digits >= max_decimals) {
-        return std::nullopt;
-      }
-      fraction = fraction * 10 + (text[pos] - '0');
-      ++fraction_digits;
-      ++pos;
-    }
-    if (pos == start) {
-      return std::nullopt;
-    }
-  }
-  if (pos != text.size()) {
+  if (!qty_detail::parse_whole_digits(text, pos, whole) ||
+      !qty_detail::parse_fraction_digits(text, pos, max_decimals, fraction) ||
+      pos != text.size()) {
     return std::nullopt;
   }
-
-  for (int i = fraction_digits; i < kQtyMaxDecimals; ++i) {
-    fraction *= 10;
-  }
-  Qty scaled = whole * kQtyScale + fraction;
-  if (scaled > kQtyLimit) {
-    return std::nullopt;
-  }
+  const Qty scaled = whole * kQtyScale + fraction;
+  if (scaled > kQtyLimit) return std::nullopt;
   return negative ? -scaled : scaled;
 }
 

@@ -6,8 +6,66 @@ import { askConfirm } from "./core_dialog.js";
 import { showNotice } from "./core_state.js";
 import { loadOptions, openForm, readForm } from "./masterdata_form.js";
 
-  export function bindFormActions(ctx) {
+  function validateIntegerField(field, value) {
+    const tooSmall = field.min !== undefined && value < field.min;
+    const tooLarge = field.max !== undefined && value > field.max;
+    if (Number.isInteger(value) && !tooSmall && !tooLarge) return "";
+    const range =
+      field.min !== undefined && field.max !== undefined
+        ? "应在 " + field.min + "–" + field.max + " 之间"
+        : "应为整数";
+    return field.label + range;
+  }
+
+  function validateField(field, value) {
+    if (field.required && !value) return field.label + "不能为空";
+    if (field.type !== "int") return "";
+    return validateIntegerField(field, value);
+  }
+
+  function validateForm(def, payload) {
+    for (const field of def.fields) {
+      const problem = validateField(field, payload[field.key]);
+      if (problem) {
+        showNotice(problem, "error");
+        return false;
+      }
+    }
+    if (def.beforeSave) {
+      const problem = def.beforeSave(payload);
+      if (problem) {
+        showNotice(problem, "error");
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function saveForm(ctx, payload) {
     const def = ctx.def;
+    let saved = null;
+    if (ctx.editingId) {
+      saved = await api("PUT", def.api + "/" + ctx.editingId, payload);
+    } else {
+      saved = await api("POST", def.api, payload);
+    }
+    if (def.afterSave) await def.afterSave(saved, payload, ctx.editingId);
+    ctx.formCard.hidden = true;
+    showNotice("");
+    await ctx.reload();
+  }
+
+  async function submitForm(ctx) {
+    const payload = readForm(ctx);
+    if (!validateForm(ctx.def, payload)) return;
+    try {
+      await saveForm(ctx, payload);
+    } catch (error) {
+      showNotice(error.message, "error");
+    }
+  }
+
+  export function bindFormActions(ctx) {
     ctx.mount.querySelector('[data-role="new"]').addEventListener("click", async () => {
       await loadOptions(ctx);
       openForm(ctx, null);
@@ -15,51 +73,7 @@ import { loadOptions, openForm, readForm } from "./masterdata_form.js";
     ctx.mount.querySelector('[data-role="cancel"]').addEventListener("click", () => {
       ctx.formCard.hidden = true;
     });
-    ctx.mount.querySelector('[data-role="save"]').addEventListener("click", async () => {
-      const payload = readForm(ctx);
-      for (const field of def.fields) {
-        if (field.required && !payload[field.key]) {
-          showNotice(field.label + "不能为空", "error");
-          return;
-        }
-        if (field.type === "int") {
-          const value = payload[field.key];
-          const tooSmall = field.min !== undefined && value < field.min;
-          const tooLarge = field.max !== undefined && value > field.max;
-          if (!Number.isInteger(value) || tooSmall || tooLarge) {
-            const range =
-              field.min !== undefined && field.max !== undefined
-                ? "应在 " + field.min + "–" + field.max + " 之间"
-                : "应为整数";
-            showNotice(field.label + range, "error");
-            return;
-          }
-        }
-      }
-      if (def.beforeSave) {
-        const problem = def.beforeSave(payload);
-        if (problem) {
-          showNotice(problem, "error");
-          return;
-        }
-      }
-      try {
-        let saved = null;
-        if (ctx.editingId) {
-          saved = await api("PUT", def.api + "/" + ctx.editingId, payload);
-        } else {
-          saved = await api("POST", def.api, payload);
-        }
-        if (def.afterSave) {
-          await def.afterSave(saved, payload, ctx.editingId);
-        }
-        ctx.formCard.hidden = true;
-        showNotice("");
-        await ctx.reload();
-      } catch (error) {
-        showNotice(error.message, "error");
-      }
-    });
+    ctx.mount.querySelector('[data-role="save"]').addEventListener("click", () => submitForm(ctx));
   }
 
   export function bindTableActions(ctx) {

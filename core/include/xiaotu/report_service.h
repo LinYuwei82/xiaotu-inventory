@@ -270,30 +270,33 @@ struct ReportFilter {
 int partner_key_direction(Conn& conn, std::string_view partner_key);
 std::string partner_key_name(Conn& conn, std::string_view partner_key);
 
-class ReportService {
+// 库存流水、进销存与其他出入库查询。
+class StockReportService {
  public:
-  explicit ReportService(Db& db) : db_(db) {}
+  explicit StockReportService(Db& db) : db_(db) {}
 
   std::vector<LedgerDetailRow> stock_ledger(const ReportFilter& filter) const;
+  ReportTotals stock_ledger_totals(const ReportFilter& filter) const;
   std::vector<GoodsFlowRow> goods_flow(const ReportFilter& filter) const;
   std::vector<InventorySummaryRow> inventory_summary(const ReportFilter& filter) const;
-  std::vector<SalesProfitRow> sales_profit(const ReportFilter& filter) const;
-  // 采购明细与汇总：默认含采购入库与采购退货，退货按负数冲减。
-  std::vector<PurchaseDetailRow> purchase_detail(const ReportFilter& filter) const;
+  std::vector<OtherFlowSummaryRow> other_flow_summary(const ReportFilter& filter) const;
 
   // 大报表导出用的逐行取数：limit <= 0 表示不限行数，offset 仍按 filter 生效；
   // 回调返回 false 立即停止并返回 false，内存占用与总行数无关。
   bool stream_stock_ledger(const ReportFilter& filter,
                            const std::function<bool(const LedgerDetailRow&)>& sink) const;
-  bool stream_purchase_detail(const ReportFilter& filter,
-                              const std::function<bool(const PurchaseDetailRow&)>& sink) const;
-  std::vector<PurchaseSupplierSummaryRow> purchase_summary_by_supplier(
-      const ReportFilter& filter) const;
-  std::vector<PurchaseItemSummaryRow> purchase_summary_by_item(
-      const ReportFilter& filter) const;
-  PurchaseSummaryTotals purchase_summary_totals(const ReportFilter& filter) const;
-  std::vector<OtherFlowSummaryRow> other_flow_summary(const ReportFilter& filter) const;
-  // 销售报表：dimension = "customer"（默认）或 "salesperson"。
+
+ private:
+  Db& db_;
+};
+
+// 销售毛利、汇总与明细查询。
+class SalesReportService {
+ public:
+  explicit SalesReportService(Db& db) : db_(db) {}
+
+  std::vector<SalesProfitRow> sales_profit(const ReportFilter& filter) const;
+  // dimension = "customer"（默认）或 "salesperson"。
   std::vector<SalesSummaryRow> sales_summary(const ReportFilter& filter,
                                              std::string_view dimension) const;
   std::vector<SalesDetailRow> sales_detail(const ReportFilter& filter,
@@ -301,15 +304,51 @@ class ReportService {
   bool stream_sales_detail(const ReportFilter& filter,
                            const std::function<bool(const SalesDetailRow&)>& sink) const;
   SalesDetailTotals sales_detail_totals(const ReportFilter& filter) const;
-  // 经营看板：today 传 YYYY-MM-DD，本月按自然月 1 号起算。
-  DashboardResult dashboard(std::string_view today) const;
-  ReportTotals purchase_detail_totals(const ReportFilter& filter) const;
-  ReportTotals stock_ledger_totals(const ReportFilter& filter) const;
-  std::vector<AgingRow> ar_ap_aging(int direction, std::string_view as_of) const;
 
-  // 往来对账单：期初 + 期间单据 - 期间核销 = 期末；只读，不落表。
+ private:
+  Db& db_;
+};
+
+// 采购明细与汇总：默认含采购入库与采购退货，退货按负数冲减。
+class PurchaseReportService {
+ public:
+  explicit PurchaseReportService(Db& db) : db_(db) {}
+
+  std::vector<PurchaseDetailRow> purchase_detail(const ReportFilter& filter) const;
+  ReportTotals purchase_detail_totals(const ReportFilter& filter) const;
+  std::vector<PurchaseSupplierSummaryRow> purchase_summary_by_supplier(
+      const ReportFilter& filter) const;
+  std::vector<PurchaseItemSummaryRow> purchase_summary_by_item(
+      const ReportFilter& filter) const;
+  PurchaseSummaryTotals purchase_summary_totals(const ReportFilter& filter) const;
+  bool stream_purchase_detail(
+      const ReportFilter& filter,
+      const std::function<bool(const PurchaseDetailRow&)>& sink) const;
+
+ private:
+  Db& db_;
+};
+
+// 应收应付账龄与往来对账单。
+class FinanceReportService {
+ public:
+  explicit FinanceReportService(Db& db) : db_(db) {}
+
+  std::vector<AgingRow> ar_ap_aging(int direction, std::string_view as_of) const;
+  // 期初 + 期间单据 - 期间核销 = 期末；只读，不落表。
   StatementResult partner_statement(std::string_view partner_key, int direction,
                                     std::string_view from, std::string_view to) const;
+
+ private:
+  Db& db_;
+};
+
+// 经营看板：today 传 YYYY-MM-DD，本月按自然月 1 号起算。
+class DashboardService {
+ public:
+  explicit DashboardService(Db& db) : db_(db) {}
+
+  DashboardResult dashboard(std::string_view today) const;
 
  private:
   Db& db_;

@@ -42,29 +42,17 @@
   export function mapEngineLastResult(raw, hasPending) {
     if (!raw) return "";
     if (raw === "CHANNEL_MISMATCH" || raw === "PLATFORM_MISMATCH") return "NO_UPDATE";
-    if (
-      raw === "DOWNLOAD_STARTED" ||
-      raw === "DOWNLOADED" ||
-      raw === "CANCELED" ||
-      raw === "VERIFY_FAILED" ||
-      raw === "INSTALL_FAILED" ||
-      raw === "MANUAL" ||
-      raw === "UPDATE_REQUIRED"
-    ) {
-      return "UPDATE_AVAILABLE";
-    }
-    if (
-      raw === "MANIFEST_JSON_INVALID" ||
-      raw === "MANIFEST_SIGNATURE_INVALID" ||
-      raw === "MANIFEST_INVALID" ||
-      raw === "MANIFEST_URL_EMPTY" ||
-      raw === "NO_TRANSPORT" ||
-      raw === "VERSION_INVALID" ||
-      raw === "MANIFEST_PLATFORM_MISSING" ||
-      raw === "MANIFEST_ARTIFACTS_MISSING"
-    ) {
-      return "CHECK_FAILED";
-    }
+    const available = [
+      "DOWNLOAD_STARTED", "DOWNLOADED", "CANCELED", "VERIFY_FAILED",
+      "INSTALL_FAILED", "MANUAL", "UPDATE_REQUIRED",
+    ];
+    if (available.includes(raw)) return "UPDATE_AVAILABLE";
+    const failed = [
+      "MANIFEST_JSON_INVALID", "MANIFEST_SIGNATURE_INVALID", "MANIFEST_INVALID",
+      "MANIFEST_URL_EMPTY", "NO_TRANSPORT", "VERSION_INVALID",
+      "MANIFEST_PLATFORM_MISSING", "MANIFEST_ARTIFACTS_MISSING",
+    ];
+    if (failed.includes(raw)) return "CHECK_FAILED";
     // 手动冷却已移除；此映射仅为兼容旧壳落盘的 last_result=COOLDOWN。
     if (raw === "COOLDOWN") return hasPending ? "UPDATE_AVAILABLE" : "NO_UPDATE";
     return raw;  // NO_UPDATE / UPDATE_AVAILABLE / SKIPPED / NOT_IN_ROLLOUT /
@@ -72,50 +60,61 @@
   }
   export function normalizeUpdateStatus(raw, platform) {
     const s = raw || {};
-    const manifestVersion = s.manifest_version || s.version || "";
-    const updateAvailable = !!manifestVersion;
-    const state = s.state || "IDLE";
+    // 直通字段按「候选源值 → 缺省」声明，候选取首个真值，等价于原来的
+    // `a || b || 缺省`，集中一处避免逐字段重复分支。
+    const n = {};
+    for (const [key, candidates, fallback] of [
+      ["channel", [s.channel], "stable"],
+      ["last_check_at", [s.last_check_epoch], 0],
+      ["next_check_at", [s.next_check_epoch], 0],
+      ["check_failures", [s.consecutive_failures], 0],
+      ["manifest_version", [s.manifest_version, s.version], ""],
+      ["pending_build", [s.manifest_build], 0],
+      ["pending_size", [s.manifest_size, s.pending_size], 0],
+      ["pending_deadline", [s.mandatory_deadline], ""],
+      ["notes_url", [s.notes_url, s.release_notes_url], ""],
+      ["reason", [s.mandatory_reason], ""],
+      ["skipped_version", [s.skipped_version], ""],
+      ["skip_until", [s.skip_until_epoch], 0],
+      ["prefetch_bytes", [s.bytes_done], 0],
+      ["prefetch_total", [s.bytes_total, s.manifest_size], 0],
+      ["pending_path", [s.pending_path], ""],
+      ["prefetch_version", [s.prefetch_version, s.manifest_version, s.version], ""],
+      ["state", [s.state], "IDLE"],
+      ["last_result", [s.last_result], ""],
+      // mac 唯一在用的平台扩展键（sparkle/package）；win 无此键按 package 处理。
+      ["install_engine", [s.install_engine], "package"],
+    ]) {
+      n[key] = candidates.find(Boolean) || fallback;
+    }
+    const updateAvailable = !!n.manifest_version;
     // prefetch_state 由 state 派生。引擎收缩为「检测 + 状态」后只产出
     // IDLE/CHECKING/UPDATE_AVAILABLE/FAILED；DOWNLOADING/DONE/INSTALLING
     // 由 Windows 壳的下载器合并进 statusJson（见 shell/win/update_downloader），
     // mac 安装走 Sparkle 无自研下载，恒为 idle。
-    let prefetchState;
-    if (state === "DOWNLOADING") {
-      prefetchState = "running";
-    } else if (state === "DONE" || state === "INSTALLING") {
-      prefetchState = "done";
-    } else if (state === "FAILED") {
-      prefetchState = s.last_result === "CANCELED" ? "canceled" : "failed";
-    } else {
-      prefetchState = "idle";
+    const derivedState = {
+      DOWNLOADING: "running", DONE: "done", INSTALLING: "done",
+    }[n.state] || "idle";
+    let prefetchState = derivedState;
+    if (n.state === "FAILED") {
+      prefetchState = n.last_result === "CANCELED" ? "canceled" : "failed";
     }
-    const pendingPath = s.pending_path || "";
-    const pendingBase = pendingPath ? pendingPath.split(/[\\/]/).pop() : "";
+    // pending_path 为空时 split/pop 仍得到空串，与原先的三元判断一致。
+    const pendingBase = n.pending_path.split(/[\\/]/).pop();
     return {
-      channel: s.channel || "stable",
-      last_check_at: s.last_check_epoch || 0,
-      next_check_at: s.next_check_epoch || 0,
-      check_failures: s.consecutive_failures || 0,
-      last_result: mapEngineLastResult(s.last_result || "", updateAvailable),
-      update_available: updateAvailable,
-      pending_version: manifestVersion,
-      pending_build: platform === "macos" ? 0 : s.manifest_build || 0,
-      pending_size: s.manifest_size || s.pending_size || 0,
-      pending_deadline: s.mandatory_deadline || "",
-      notes_url: s.notes_url || s.release_notes_url || "",
-      mandatory: !!s.mandatory && updateAvailable,
-      reason: s.mandatory_reason || "",
-      auto_check: s.auto_check !== false,
-      prefetch: s.prefetch !== false,
-      skipped_version: s.skipped_version || "",
-      skip_until: s.skip_until_epoch || 0,
-      prefetch_state: prefetchState,
-      prefetch_bytes: s.bytes_done || 0,
-      prefetch_total: s.bytes_total || s.manifest_size || 0,
-      prefetch_version: s.prefetch_version || manifestVersion,
-      prefetch_file: pendingBase,
-      // mac 唯一在用的平台扩展键（sparkle/package）；win 无此键按 package 处理。
-      install_engine: s.install_engine || "package",
+      channel: n.channel, last_check_at: n.last_check_at,
+      next_check_at: n.next_check_at, check_failures: n.check_failures,
+      last_result: mapEngineLastResult(n.last_result, updateAvailable),
+      update_available: updateAvailable, pending_version: n.manifest_version,
+      pending_build: platform === "macos" ? 0 : n.pending_build,
+      pending_size: n.pending_size, pending_deadline: n.pending_deadline,
+      notes_url: n.notes_url, mandatory: !!s.mandatory && updateAvailable,
+      reason: n.reason,
+      auto_check: s.auto_check !== false, prefetch: s.prefetch !== false,
+      skipped_version: n.skipped_version, skip_until: n.skip_until,
+      prefetch_state: prefetchState, prefetch_bytes: n.prefetch_bytes,
+      prefetch_total: n.prefetch_total, prefetch_version: n.prefetch_version,
+      prefetch_file: pendingBase, install_engine: n.install_engine,
     };
   }
 

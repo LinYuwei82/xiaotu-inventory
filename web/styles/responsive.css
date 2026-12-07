@@ -1,0 +1,26 @@
+/* 窄窗口压缩明细行列宽：1024 宽时 9 列表格仍能放进卡片，
+   不产生横向滚动条；1280 及以上保持原有列宽。 */
+@media screen and (max-width: 1180px) {
+  .lines th,
+  .lines td {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .lines input[type="number"],
+  .lines input.readonly {
+    width: 70px;
+  }
+
+  /* 数量是文本输入框，宽度来自浏览器默认的 size，这里一并收窄。 */
+  .lines .qty-cell input {
+    width: 80px;
+  }
+
+  /* 表头折行已在全局屏幕样式中处理，这里只收窄列宽。 */
+
+  .lines select {
+    max-width: 150px;
+  }
+}
+

@@ -494,6 +494,8 @@ macOS：`BUILD=<BUILD.txt 的值> PRODUCT=xiaotu tools/release/publish_macos.sh`
 - 用户手册（面向使用者）：`docs/用户手册.md`
 - 开发参考（代码生成、单据引擎、横切逻辑、CI）：`docs/开发参考.md`
 - 技术方案：`docs/进销存技术方案.md`
+- 2.0 独立新仓重构方案（待迁移到新仓，不属于 1.x 已实施改造）：`docs/重构方案-Fenestra-Vue3.md`、`docs/重构方案-文件级映射.md`
+- 长期经验库草稿（计划随 2.0 方案迁入新仓）：`experience/README.md` 与 `experience/INDEX.md`
 - 数据库结构：`core/migrations/`（当前 v40；`core/src/migrations.cpp` 为加载器）
 - API：`/api/health`、`/api/session`、`/api/items`、`/api/items/import`、`/api/items/export`、`/api/items/template`、`/api/warehouses`、`/api/suppliers`、`/api/suppliers/import`、`/api/suppliers/export`、`/api/suppliers/template`、`/api/customers`、`/api/customers/import`、`/api/customers/export`、`/api/customers/template`、`/api/units`、`/api/users`、`/api/audit-logs`、`/api/ar-ap`、`/api/settlements`、`/api/settlements/{id}/reverse`、`/api/reports/stock-balance`、`/api/reports/stock-ledger`、`/api/reports/goods-flow`、`/api/reports/inventory-summary`、`/api/reports/sales-profit`、`/api/reports/sales-summary`、`/api/reports/sales-detail`、`/api/reports/purchase-summary`、`/api/reports/purchase-detail`、`/api/reports/other-flow-summary`、`/api/reports/dashboard`、`/api/reports/ar-ap-aging`、`/api/reports/fund-ledger`、`/api/reports/fund-balances`、`/api/reports/statement`（报表接口加 `?format=csv` 或 `?format=xlsx` 导出）、`/api/documents`、`/api/documents/page`、`/api/documents/{id}`、`/api/documents/{id}/approve`、`/api/documents/{id}/reverse`、`/api/documents/{id}/convert`、`/api/documents/{id}/close`、`/api/cost-adjustments/drafts`、`/api/fund-accounts`、`/api/print-templates`、`/api/print-templates/{id}/default`、`/api/print/targets`、`/api/print/render`、`/api/stock/balances`、`/api/stock/ledger`、`/api/stock/cost-recalc`
 

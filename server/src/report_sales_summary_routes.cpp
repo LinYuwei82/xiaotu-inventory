@@ -67,7 +67,7 @@ void register_report_sales_summary_routes(httplib::Server& server, Services& ser
                      const ReportFilter filter = parse_filter(req);
                      const ReportParams params(req);
                      const bool by_salesperson = params.text("dimension") == "salesperson";
-                     const auto rows = services.reports.sales_summary(
+                     const auto rows = services.sales_reports.sales_summary(
                          filter, by_salesperson ? "salesperson" : "customer");
                      std::int64_t total_orders = 0;
                      std::int64_t total_qty = 0;

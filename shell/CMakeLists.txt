@@ -1,7 +1,31 @@
+set(XIAOTU_MAC_SOURCES
+  app_lifecycle.mm
+  app_menu.mm
+  file_export.mm
+  keychain_ipc.mm
+  native_io_core.mm
+  native_io_file_ops.mm
+  native_io_handler.mm
+  navigation_ui.mm
+  print_handler.mm
+  print_paper_bridge.mm
+  printing.mm
+  shell_window.mm
+  sparkle_delegate.mm
+  update_bridge.mm
+  update_checks.mm
+  update_http.mm
+  update_install.mm
+  update_platform.mm
+  update_recovery_cleanup.mm
+  update_startup.mm
+  updater.mm
+  webview.mm)
+list(TRANSFORM XIAOTU_MAC_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/mac/")
+
 set(SHELL_SOURCES
   "${CMAKE_SOURCE_DIR}/server/src/cli_main.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/mac/updater.mm"
-  "${CMAKE_CURRENT_SOURCE_DIR}/mac/webview.mm")
+  ${XIAOTU_MAC_SOURCES})
 
 # Info.plist 里的更新地址与公钥由打包脚本通过 CMake 变量注入；空值表示更新关闭。
 # 只做最小 XML 转义，避免 URL 中的 & 破坏 plist。
@@ -22,16 +46,15 @@ target_link_libraries(xiaotu-inventory PRIVATE xiaotu_server)
 target_compile_definitions(xiaotu-inventory PRIVATE XIAOTU_VERSION="${PROJECT_VERSION}"
                                                      XIAOTU_WEBVIEW_SHELL=1)
 if(XIAOTU_RELEASE_BUILD_EFFECTIVE)
-  # 发布构建禁止「打开 dmg」的安装兜底，见 shell/mac/updater.mm 的编译期检查。
+  # 发布构建禁止「打开 dmg」的安装兜底，见 shell/mac/sparkle_support.h 的编译期检查。
   target_compile_definitions(xiaotu-inventory PRIVATE XIAOTU_RELEASE_BUILD=1)
 endif()
 
 target_link_libraries(xiaotu-inventory PRIVATE "-framework Cocoa" "-framework WebKit"
                                              "-framework Security"
                                              "-framework UniformTypeIdentifiers")
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/mac/webview.mm"
-  PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/mac/updater.mm"
+# 当前 mac 源全部为 ARC；若以后加入 MRC 文件，必须从这个列表单独排除并显式设置。
+set_source_files_properties(${XIAOTU_MAC_SOURCES}
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 # Sparkle 2 自更新：仓库内 third_party/sparkle 随包分发（与 DevCard / Mote 一致）。

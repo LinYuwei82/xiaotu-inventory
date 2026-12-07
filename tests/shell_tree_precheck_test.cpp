@@ -57,13 +57,7 @@ fs::path make_root() {
   return root;
 }
 
-}  // namespace
-
-int main() {
-  const auto base = make_root();
-  const auto install = base / "app";
-  const auto payload = base / "payload";
-
+static void check_basic_and_payload_cases(const fs::path& base, const fs::path& install, const fs::path& payload) {
   // 1) 正常：安装根文件是 payload 的子集。
   write_file(install / "xiaotu-shell.exe");
   write_file(install / "xiaotu-server.exe");
@@ -112,6 +106,9 @@ int main() {
     std::printf("skip: 当前环境无法创建符号链接\n");
   }
 
+}
+
+static void check_symlink_and_readonly(const fs::path& base, const fs::path& install, const fs::path& payload) {
   // 6) 父目录不可写：POSIX 下 chmod 0555 模拟；Windows 跳过（只读属性不阻止建文件）。
 #if !defined(_WIN32)
   const auto readonly = base / "readonly";
@@ -136,6 +133,17 @@ int main() {
   fs::permissions(readonly, fs::perms::owner_all, fs::perm_options::replace);
 #endif
 
+}
+
+}  // namespace
+
+int main() {
+  const auto base = make_root();
+  const auto install = base / "app";
+  const auto payload = base / "payload";
+
+  check_basic_and_payload_cases(base, install, payload);
+  check_symlink_and_readonly(base, install, payload);
   // 7) 用户文件列表有上限：提示只列前 max_listed 个，避免安装根文件一多文案失控。
   const auto many = base / "many";
   write_file(many / "xiaotu-shell.exe");

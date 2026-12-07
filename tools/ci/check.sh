@@ -68,6 +68,11 @@ print_ccache_stats() {
 
 print_toolchain
 
+# 规模门禁：文件 ≤500 行、函数 ≤80 行且 CC≤15、无上帝类信号。
+# 与本地 pre-commit 共用同一实现，避免两套阈值漂移。
+echo "==> 检查文件/函数/类规模"
+python3 "$ROOT/tools/quality/check.py" --enforce-functions --enforce-classes
+
 # 前端纯逻辑测试必须真跑：缺 node 时直接失败，避免 CI/本地静默跳过。
 echo "==> 前端纯逻辑测试（node）"
 if ! command -v node >/dev/null 2>&1; then

@@ -58,130 +58,146 @@ std::filesystem::path write_verifier_stub(const std::filesystem::path& directory
 
 }  // namespace
 
-int main() {
-  namespace fs = std::filesystem;
-  const fs::path root = fs::temp_directory_path() / "xiaotu-update-download-test";
-  fs::remove_all(root);
-  fs::create_directories(root);
-
-  const std::string payload(1024, 'x');
+struct DownloadContext {
+  std::filesystem::path root = std::filesystem::temp_directory_path() /
+                               "xiaotu-update-download-test";
+  std::string payload = std::string(1024, 'x');
   httplib::Server server;
-  server.Get("/pkg.dmg",
-             [&payload](const httplib::Request&, httplib::Response& res) {
-               res.set_content(payload, "application/octet-stream");
-             });
-  server.Get("/missing.dmg",
-             [](const httplib::Request&, httplib::Response& res) { res.status = 404; });
-  const int port = server.bind_to_any_port("127.0.0.1");
-  if (port <= 0) {
-    std::cerr << "FAIL: 无法监听本地测试端口" << std::endl;
-    return 1;
-  }
-  std::thread serving([&server]() { server.listen_after_bind(); });
-
-  const fs::path marker = root / "reject.marker";
-  const fs::path public_key = root / "update.pub.pem";
-  const fs::path script = root / "update_manifest.py";
-  std::ofstream(public_key) << "test-public-key";
-  std::ofstream(script) << "# test verifier";
-  const fs::path stub = write_verifier_stub(root, marker);
-
+  std::thread serving;
+  int port = 0;
+  std::filesystem::path marker = root / "reject.marker";
+  std::filesystem::path public_key = root / "update.pub.pem";
+  std::filesystem::path script = root / "update_manifest.py";
+  std::filesystem::path stub;
   xiaotu::UpdateSettings settings;
-  settings.manifest_file = (root / "latest.json").string();
-  settings.public_key_file = public_key.string();
-  settings.verifier_script = script.string();
-  settings.verifier_python = stub.string();
-
   xiaotu::UpdateManifest manifest;
-  manifest.version = "9.9.9";
-  manifest.build = 2026111301;
-  manifest.url = "http://127.0.0.1:" + std::to_string(port) + "/pkg.dmg";
-  manifest.size = static_cast<std::int64_t>(payload.size());
-  manifest.sha256 = "0123456789abcdef";
+  std::filesystem::path download_dir = root / "updates";
+  xiaotu::UpdatePackageResult result;
+};
 
-  const fs::path download_dir = root / "updates";
-  // 下载目录里的旧版本包：开始下载前应被清掉，只保留当前待装包。
-  fs::create_directories(download_dir);
-  const fs::path stale = download_dir / "1.0.0-1-old.dmg";
+static void start_download_server(DownloadContext& c) {
+  namespace fs = std::filesystem;
+  fs::remove_all(c.root);
+  fs::create_directories(c.root);
+  c.server.Get("/pkg.dmg", [&](const httplib::Request&, httplib::Response& res) {
+    res.set_content(c.payload, "application/octet-stream");
+  });
+  c.server.Get("/missing.dmg", [](const httplib::Request&, httplib::Response& res) {
+    res.status = 404;
+  });
+  c.port = c.server.bind_to_any_port("127.0.0.1");
+  c.serving = std::thread([&] { c.server.listen_after_bind(); });
+  std::ofstream(c.public_key) << "test-public-key";
+  std::ofstream(c.script) << "# test verifier";
+  c.stub = write_verifier_stub(c.root, c.marker);
+  c.settings.manifest_file = (c.root / "latest.json").string();
+  c.settings.public_key_file = c.public_key.string();
+  c.settings.verifier_script = c.script.string();
+  c.settings.verifier_python = c.stub.string();
+  c.manifest.version = "9.9.9";
+  c.manifest.build = 2026111301;
+  c.manifest.url = "http://127.0.0.1:" + std::to_string(c.port) + "/pkg.dmg";
+  c.manifest.size = static_cast<std::int64_t>(c.payload.size());
+  c.manifest.sha256 = "0123456789abcdef";
+  fs::create_directories(c.download_dir);
+}
+
+static void check_download_success(DownloadContext& c) {
+  namespace fs = std::filesystem;
+  const auto stale = c.download_dir / "1.0.0-1-old.dmg";
   std::ofstream(stale) << "stale";
-  xiaotu::UpdatePackageResult result =
-      xiaotu::download_update_package(settings, settings.manifest_file, manifest, download_dir);
-  check(result.ok, "下载并通过校验后返回成功");
-  check(fs::exists(result.path), "成功时保留安装包");
+  c.result = xiaotu::download_update_package(c.settings, c.settings.manifest_file,
+                                             c.manifest, c.download_dir);
+  check(c.result.ok, "下载并通过校验后返回成功");
+  check(fs::exists(c.result.path), "成功时保留安装包");
   check(!fs::exists(stale), "下载前删除目录内的旧安装包");
-  check(result.bytes == payload.size(), "成功时字节数与下载内容一致");
-  check(result.path.filename().string().find("9.9.9-2026111301-") == 0,
+  check(c.result.bytes == c.payload.size(), "成功时字节数与下载内容一致");
+  check(c.result.path.filename().string().find("9.9.9-2026111301-") == 0,
         "安装包文件名带版本与构建号");
+}
 
-  // 验签失败：删除文件、错误码稳定、错误信息带工具输出。
-  std::ofstream(marker) << "reject";
-  manifest.build = 2026111302;
-  result = xiaotu::download_update_package(settings, settings.manifest_file, manifest, download_dir);
-  check(!result.ok && result.error_code == "UPDATE_SIGNATURE_INVALID",
+static void check_validation_failures(DownloadContext& c) {
+  namespace fs = std::filesystem;
+  std::ofstream(c.marker) << "reject";
+  c.manifest.build = 2026111302;
+  c.result = xiaotu::download_update_package(c.settings, c.settings.manifest_file,
+                                             c.manifest, c.download_dir);
+  check(!c.result.ok && c.result.error_code == "UPDATE_SIGNATURE_INVALID",
         "校验失败返回 UPDATE_SIGNATURE_INVALID");
-  check(result.error_message.find("sha256 不符") != std::string::npos,
+  check(c.result.error_message.find("sha256 不符") != std::string::npos,
         "校验失败信息包含验签工具输出");
-  check(!fs::exists(result.path), "校验失败不保留下载文件");
-  fs::remove(marker);
+  check(!fs::exists(c.result.path), "校验失败不保留下载文件");
+  fs::remove(c.marker);
 
-  // 大小不符：下载后先拒绝，不进入验签。
-  manifest.build = 2026111303;
-  manifest.size = 10;
-  result = xiaotu::download_update_package(settings, settings.manifest_file, manifest, download_dir);
-  check(!result.ok && result.error_code == "UPDATE_SIZE_MISMATCH", "大小不符时拒绝");
-  check(!fs::exists(result.path), "大小不符时不保留文件");
+  c.manifest.build = 2026111303;
+  c.manifest.size = 10;
+  c.result = xiaotu::download_update_package(c.settings, c.settings.manifest_file,
+                                             c.manifest, c.download_dir);
+  check(!c.result.ok && c.result.error_code == "UPDATE_SIZE_MISMATCH", "大小不符时拒绝");
+  check(!fs::exists(c.result.path), "大小不符时不保留文件");
 
-  // 下载失败：HTTP 404 不留下半截文件。
-  manifest.build = 2026111304;
-  manifest.size = static_cast<std::int64_t>(payload.size());
-  manifest.url = "http://127.0.0.1:" + std::to_string(port) + "/missing.dmg";
-  result = xiaotu::download_update_package(settings, settings.manifest_file, manifest, download_dir);
-  check(!result.ok && result.error_code == "UPDATE_DOWNLOAD_FAILED", "HTTP 404 返回下载失败");
-  check(!fs::exists(result.path), "下载失败不保留文件");
+  c.manifest.build = 2026111304;
+  c.manifest.size = static_cast<std::int64_t>(c.payload.size());
+  c.manifest.url = "http://127.0.0.1:" + std::to_string(c.port) + "/missing.dmg";
+  c.result = xiaotu::download_update_package(c.settings, c.settings.manifest_file,
+                                             c.manifest, c.download_dir);
+  check(!c.result.ok && c.result.error_code == "UPDATE_DOWNLOAD_FAILED", "HTTP 404 返回下载失败");
+  check(!fs::exists(c.result.path), "下载失败不保留文件");
+}
 
+static void check_missing_curl_output(DownloadContext& c) {
 #if !defined(_WIN32)
-  // curl 退出码 0 但没生成文件：用 PATH 上的 curl 替身模拟。
-  // Windows 的 SearchPathW 只认 .exe，测试里造不出替身，这段覆盖仅限 POSIX。
-  const fs::path fake_bin = root / "fake-bin";
+  namespace fs = std::filesystem;
+  const auto fake_bin = c.root / "fake-bin";
   fs::create_directories(fake_bin);
-  {
-    std::ofstream out(fake_bin / "curl");
-    out << "#!/bin/sh\n"
-        << "exit 0\n";
-  }
+  std::ofstream out(fake_bin / "curl");
+  out << "#!/bin/sh\nexit 0\n";
+  out.close();
   fs::permissions(fake_bin / "curl",
                   fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
                   fs::perm_options::add);
   const char* old_path = std::getenv("PATH");
-  const std::string saved_path = old_path != nullptr ? old_path : "";
-  ::setenv("PATH", (fake_bin.string() + ":" + saved_path).c_str(), 1);
-  manifest.build = 2026111305;
-  manifest.url = "http://127.0.0.1:" + std::to_string(port) + "/pkg.dmg";
-  result = xiaotu::download_update_package(settings, settings.manifest_file, manifest, download_dir);
-  ::setenv("PATH", saved_path.c_str(), 1);
-  check(!result.ok && result.error_code == "UPDATE_DOWNLOAD_FAILED",
+  const std::string saved = old_path != nullptr ? old_path : "";
+  ::setenv("PATH", (fake_bin.string() + ":" + saved).c_str(), 1);
+  c.manifest.build = 2026111305;
+  c.manifest.url = "http://127.0.0.1:" + std::to_string(c.port) + "/pkg.dmg";
+  c.result = xiaotu::download_update_package(c.settings, c.settings.manifest_file,
+                                             c.manifest, c.download_dir);
+  ::setenv("PATH", saved.c_str(), 1);
+  check(!c.result.ok && c.result.error_code == "UPDATE_DOWNLOAD_FAILED",
         "退出码 0 但无文件时仍返回下载失败");
-  check(result.error_message.find("未生成安装包文件") != std::string::npos,
+  check(c.result.error_message.find("未生成安装包文件") != std::string::npos,
         "无文件时说明真实原因");
-  check(result.error_message.find("退出码 0") == std::string::npos,
+  check(c.result.error_message.find("退出码 0") == std::string::npos,
         "不再用「退出码 0」兜底描述与退出码无关的失败");
 #endif
+}
 
-  // 已取消：标志在下载前就置位时不启动 curl，不留下文件。
+static void check_canceled_download(DownloadContext& c) {
   std::atomic<bool> cancel{true};
-  manifest.build = 2026111306;
-  manifest.url = "http://127.0.0.1:" + std::to_string(port) + "/pkg.dmg";
-  result = xiaotu::download_update_package(settings, settings.manifest_file, manifest,
-                                           download_dir, &cancel);
-  check(!result.ok && result.error_code == "UPDATE_DOWNLOAD_CANCELED",
+  c.manifest.build = 2026111306;
+  c.manifest.url = "http://127.0.0.1:" + std::to_string(c.port) + "/pkg.dmg";
+  c.result = xiaotu::download_update_package(c.settings, c.settings.manifest_file,
+                                             c.manifest, c.download_dir, &cancel);
+  check(!c.result.ok && c.result.error_code == "UPDATE_DOWNLOAD_CANCELED",
         "取消标志置位时返回 UPDATE_DOWNLOAD_CANCELED");
-  check(!fs::exists(result.path), "取消后不保留下载文件");
+  check(!std::filesystem::exists(c.result.path), "取消后不保留下载文件");
+}
 
-  server.stop();
-  serving.join();
-  fs::remove_all(root);
-  if (failures == 0) {
-    std::cout << "update_download_smoke 全部通过" << std::endl;
+int main() {
+  DownloadContext c;
+  start_download_server(c);
+  if (c.port <= 0) {
+    std::cerr << "FAIL: 无法监听本地测试端口" << std::endl;
+    return 1;
   }
+  check_download_success(c);
+  check_validation_failures(c);
+  check_missing_curl_output(c);
+  check_canceled_download(c);
+  c.server.stop();
+  c.serving.join();
+  std::filesystem::remove_all(c.root);
+  if (failures == 0) std::cout << "update_download_smoke 全部通过" << std::endl;
   return failures == 0 ? 0 : 1;
 }

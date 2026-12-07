@@ -8,6 +8,73 @@ import { showNotice } from "./core_state.js";
 import { documentLineRowHtml, documentLinesHead } from "./document_view.js";
 import { itemOptionsHtml, warehouseOptionsHtml } from "./select_options.js";
 
+  /** @param {HTMLTableRowElement} row @param {string} selector */
+  function lineField(row, selector) {
+    return /** @type {HTMLInputElement} */ (row.querySelector(selector));
+  }
+
+  function bindCostAdjustLine(row, line) {
+    row.querySelector('[data-role="remove"]').addEventListener("click", () => row.remove());
+    if (!line) return;
+    lineField(row, '[data-role="adjust"]').value = (line.adjust_cents / 100).toFixed(2);
+    lineField(row, '[data-role="reason"]').value = line.adjust_reason || "";
+  }
+
+  function recalculateDocumentLine(ctx, row) {
+    const qty = parseQty(lineField(row, '[data-role="qty"]').value, true);
+    const price = Math.round(Number(lineField(row, '[data-role="price"]').value || 0) * 100);
+    const amount = qtyAmountCents(qty, price);
+    const rateBp = Math.round(Number(lineField(row, '[data-role="tax-rate"]').value || 0) * 100);
+    const includesTax = lineField(row, '[data-role="tax-included"]').checked;
+    lineField(row, '[data-role="amount"]').value = qtyAmountText(qty, price);
+    const lineTax = taxForAmount(amount, rateBp, includesTax).tax;
+    lineField(row, '[data-role="tax"]').value = money(lineTax);
+    lineField(row, '[data-role="with-tax"]').value = money(includesTax ? amount : amount + lineTax);
+    ctx.recalcTotals();
+  }
+
+  function updateDocumentLineUnit(ctx, row, line, recalc) {
+    const itemSelect = /** @type {HTMLSelectElement} */ (row.querySelector('[data-role="item"]'));
+    const unitHint = /** @type {HTMLElement} */ (row.querySelector('[data-role="unit"]'));
+    const item = ctx.items.find((candidate) => String(candidate.id) === String(itemSelect.value));
+    unitHint.textContent = item && item.unit ? item.unit : "";
+    // 新行跟随商品默认税率；编辑历史单据时保留落库税率。
+    if (!line) {
+      const bp = item && item.tax_rate_bp ? item.tax_rate_bp : 0;
+      lineField(row, '[data-role="tax-rate"]').value = (bp / 100)
+        .toFixed(2)
+        .replace(/\.?0+$/, "");
+    }
+    recalc();
+  }
+
+  function fillExistingDocumentLine(row, line, recalc) {
+    if (!line) return;
+    lineField(row, '[data-role="qty"]').value = qtyText(line.qty);
+    lineField(row, '[data-role="price"]').value = (line.price_cents / 100).toFixed(2);
+    lineField(row, '[data-role="tax-rate"]').value = ((line.tax_rate_bp || 0) / 100)
+      .toFixed(2)
+      .replace(/\.?0+$/, "");
+    lineField(row, '[data-role="tax-included"]').checked = !!line.price_includes_tax;
+    recalc();
+  }
+
+  function bindQuantityLine(ctx, row, line) {
+    row.querySelector('[data-role="remove"]').addEventListener("click", () => {
+      row.remove();
+      ctx.recalcTotals();
+    });
+    const recalc = () => recalculateDocumentLine(ctx, row);
+    for (const role of ["qty", "price", "tax-rate"]) {
+      lineField(row, `[data-role="${role}"]`).addEventListener("input", recalc);
+    }
+    lineField(row, '[data-role="tax-included"]').addEventListener("change", recalc);
+    const itemSelect = row.querySelector('[data-role="item"]');
+    itemSelect.addEventListener("change", () => updateDocumentLineUnit(ctx, row, line, recalc));
+    updateDocumentLineUnit(ctx, row, line, recalc);
+    fillExistingDocumentLine(row, line, recalc);
+  }
+
   /**
    * @param {any} ctx
    * @param {import("./types.js").DocLine} [line]
@@ -21,63 +88,8 @@ import { itemOptionsHtml, warehouseOptionsHtml } from "./select_options.js";
       (selected) => warehouseOptionsHtml(ctx.warehouses, selected)
     );
     ctx.linesTable.querySelector("tbody").appendChild(row);
-    /** @param {string} sel @returns {HTMLInputElement} */
-    const field = (sel) => /** @type {HTMLInputElement} */ (row.querySelector(sel));
-    if (ctx.costAdjust) {
-      row.querySelector('[data-role="remove"]').addEventListener("click", () => row.remove());
-      if (line) {
-        field('[data-role="adjust"]').value = (line.adjust_cents / 100).toFixed(2);
-        field('[data-role="reason"]').value = line.adjust_reason || "";
-      }
-      return;
-    }
-    row.querySelector('[data-role="remove"]').addEventListener("click", () => {
-      row.remove();
-      ctx.recalcTotals();
-    });
-    const recalc = () => {
-      const qty = parseQty(field('[data-role="qty"]').value, true);
-      const price = Math.round(Number(field('[data-role="price"]').value || 0) * 100);
-      const amount = qtyAmountCents(qty, price);
-      const rateBp = Math.round(Number(field('[data-role="tax-rate"]').value || 0) * 100);
-      const includesTax = field('[data-role="tax-included"]').checked;
-      field('[data-role="amount"]').value = qtyAmountText(qty, price);
-      const lineTax = taxForAmount(amount, rateBp, includesTax).tax;
-      field('[data-role="tax"]').value = money(lineTax);
-      field('[data-role="with-tax"]').value = money(
-        includesTax ? amount : amount + lineTax
-      );
-      ctx.recalcTotals();
-    };
-    field('[data-role="qty"]').addEventListener("input", recalc);
-    field('[data-role="price"]').addEventListener("input", recalc);
-    field('[data-role="tax-rate"]').addEventListener("input", recalc);
-    field('[data-role="tax-included"]').addEventListener("change", recalc);
-    const itemSelect = /** @type {HTMLSelectElement} */ (row.querySelector('[data-role="item"]'));
-    const unitHint = /** @type {HTMLElement} */ (row.querySelector('[data-role="unit"]'));
-    const updateUnit = () => {
-      const item = ctx.items.find((candidate) => String(candidate.id) === String(itemSelect.value));
-      unitHint.textContent = item && item.unit ? item.unit : "";
-      // 新行跟随商品默认税率；编辑历史单据时保留落库税率。
-      if (!line) {
-        const bp = item && item.tax_rate_bp ? item.tax_rate_bp : 0;
-        field('[data-role="tax-rate"]').value = (bp / 100)
-          .toFixed(2)
-          .replace(/\.?0+$/, "");
-      }
-      recalc();
-    };
-    itemSelect.addEventListener("change", updateUnit);
-    updateUnit();
-    if (line) {
-      field('[data-role="qty"]').value = qtyText(line.qty);
-      field('[data-role="price"]').value = (line.price_cents / 100).toFixed(2);
-      field('[data-role="tax-rate"]').value = ((line.tax_rate_bp || 0) / 100)
-        .toFixed(2)
-        .replace(/\.?0+$/, "");
-      field('[data-role="tax-included"]').checked = !!line.price_includes_tax;
-      recalc();
-    }
+    if (ctx.costAdjust) bindCostAdjustLine(row, line);
+    else bindQuantityLine(ctx, row, line);
   }
 
   export function recalcDocumentTotals(ctx) {
@@ -150,18 +162,42 @@ import { itemOptionsHtml, warehouseOptionsHtml } from "./select_options.js";
     return data;
   }
 
-  export function applyDocumentDraft(ctx, draft) {
-    const data = draft.form;
-    ctx.editingId = 0;
-    ctx.editingVersion = -1;
-    // 恢复出来的是新的提交意图，重新生成幂等键。
-    ctx.requestId = newRequestId();
-    ctx.mount.querySelector('[data-role="cancel-edit"]').hidden = true;
+  // 草稿里的行只做合法性校验与定点换算，字段语义与录入页一致。
+  function draftLinePayload(ctx, line) {
+    if (ctx.costAdjust) {
+      return {
+        item_id: line.item_id,
+        qty: "0",
+        price_cents: 0,
+        warehouse_id: line.warehouse_id,
+        adjust_cents: Math.round(Number(line.adjust || 0) * 100),
+        adjust_reason: line.reason || "",
+      };
+    }
+    return {
+      item_id: line.item_id,
+      // 草稿里存的就是十进制文本，这里只做合法性校验。
+      qty: parseQty(line.qty, true) === null ? "0" : String(line.qty).trim(),
+      price_cents: Math.round(Number(line.price || 0) * 100),
+      tax_rate_bp: Math.round(Number(line.tax_rate || 0) * 100),
+      price_includes_tax: Boolean(line.tax_included),
+    };
+  }
+
+  function applyDraftHeader(ctx, data) {
+    applyDraftWarehouse(ctx, data);
+    applyDraftParty(ctx, data);
+  }
+
+  function applyDraftWarehouse(ctx, data) {
     if (data.warehouse_id) ctx.warehouseSelect.value = String(data.warehouse_id);
     if (ctx.config.twoWarehouse && data.target_warehouse_id) {
       ctx.targetWarehouseSelect.value = String(data.target_warehouse_id);
     }
     if (data.doc_date) ctx.dateInput.value = data.doc_date;
+  }
+
+  function applyDraftParty(ctx, data) {
     ctx.form.querySelector('[data-role="partner"]').value = data.partner || "";
     if (ctx.partnerSelect && !ctx.partnerSelect.hidden) {
       ctx.partnerSelect.value = data.partner_id ? String(data.partner_id) : "";
@@ -169,27 +205,19 @@ import { itemOptionsHtml, warehouseOptionsHtml } from "./select_options.js";
     if (ctx.otherDoc) ctx.bizCategorySelect.value = data.biz_category || "OTHER";
     if (ctx.salesDoc) ctx.salespersonSelect.value = String(data.salesperson_id || 0);
     ctx.remarkInput.value = data.remark || "";
+  }
+
+  export function applyDocumentDraft(ctx, draft) {
+    const data = draft.form;
+    ctx.editingId = 0;
+    ctx.editingVersion = -1;
+    // 恢复出来的是新的提交意图，重新生成幂等键。
+    ctx.requestId = newRequestId();
+    ctx.mount.querySelector('[data-role="cancel-edit"]').hidden = true;
+    applyDraftHeader(ctx, data);
     ctx.linesTable.innerHTML = documentLinesHead(ctx.costAdjust);
     for (const line of data.lines || []) {
-      ctx.addLine(
-        ctx.costAdjust
-          ? {
-              item_id: line.item_id,
-              qty: "0",
-              price_cents: 0,
-              warehouse_id: line.warehouse_id,
-              adjust_cents: Math.round(Number(line.adjust || 0) * 100),
-              adjust_reason: line.reason || "",
-            }
-          : {
-              item_id: line.item_id,
-              // 草稿里存的就是十进制文本，这里只做合法性校验。
-              qty: parseQty(line.qty, true) === null ? "0" : String(line.qty).trim(),
-              price_cents: Math.round(Number(line.price || 0) * 100),
-              tax_rate_bp: Math.round(Number(line.tax_rate || 0) * 100),
-              price_includes_tax: Boolean(line.tax_included),
-            }
-      );
+      ctx.addLine(draftLinePayload(ctx, line));
     }
     if (!ctx.linesTable.querySelector("tbody tr")) ctx.addLine();
     if (!ctx.costAdjust) ctx.recalcTotals();

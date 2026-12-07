@@ -120,7 +120,12 @@ if (TARGET xiaotu_core)
   set(_core_link xiaotu_core)
 else()
   add_library(xiaotu_core_updater STATIC
-    "${_repo_root}/core/src/update.cpp"
+    "${_repo_root}/core/src/update_legacy/update_version.cpp"
+    "${_repo_root}/core/src/update_legacy/update_json.cpp"
+    "${_repo_root}/core/src/update_legacy/update_manifest.cpp"
+    "${_repo_root}/core/src/update_legacy/update_manifest_v2.cpp"
+    "${_repo_root}/core/src/update_legacy/update_rollout.cpp"
+    "${_repo_root}/core/src/update_legacy/update_decision.cpp"
     "${_repo_root}/core/src/update_engine.cpp"
     "${_repo_root}/core/src/update_signature.cpp"
     "${_repo_root}/core/src/update_state.cpp"
@@ -277,8 +282,25 @@ endif()
 
 add_executable(xiaotu-shell WIN32
   main.cpp
+  shell_common.cpp
+  shell_dispatch.cpp
+  updater_host.cpp
+  native_io_host.cpp
+  native_io_ipc_win.cpp
+  native_io_operations.cpp
+  native_file_io.cpp
+  print_pdf.cpp
+  webview_events.cpp
+  server_process.cpp
+  window_messages.cpp
   updater_win.cpp
+  updater_store.cpp
+  updater_install.cpp
+  update_install_result.cpp
+  updater_support.cpp
   update_downloader.cpp
+  win_http.cpp
+  download_prune.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../common/update_download_core.cpp"
   update_guard.cpp
   shell_paths.cpp

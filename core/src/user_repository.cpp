@@ -27,22 +27,22 @@ UserRow read_row(const Stmt& stmt) {
 
 }  // namespace
 
-std::vector<UserRow> UserRepository::list(Conn& conn) {
+std::vector<UserRow> UserAccountRepository::list(Conn& conn) {
   std::vector<UserRow> rows;
   Stmt stmt(conn, std::string(kSelect) + " WHERE u.is_deleted = 0 ORDER BY u.id;");
   while (stmt.step()) rows.push_back(read_row(stmt));
   return rows;
 }
 
-std::optional<UserRow> UserRepository::get(Conn& conn, std::int64_t id) {
+std::optional<UserRow> UserAccountRepository::get(Conn& conn, std::int64_t id) {
   Stmt stmt(conn, std::string(kSelect) + " WHERE u.id = ? AND u.is_deleted = 0 LIMIT 1;");
   stmt.bind(1, id);
   if (!stmt.step()) return std::nullopt;
   return read_row(stmt);
 }
 
-std::optional<UserRow> UserRepository::find_by_username(Conn& conn,
-                                                        std::string_view username) {
+std::optional<UserRow> UserAccountRepository::find_by_username(Conn& conn,
+                                                               std::string_view username) {
   Stmt stmt(conn,
             std::string(kSelect) + " WHERE u.username = ? AND u.is_deleted = 0 LIMIT 1;");
   stmt.bind(1, username);
@@ -50,34 +50,34 @@ std::optional<UserRow> UserRepository::find_by_username(Conn& conn,
   return read_row(stmt);
 }
 
-std::int64_t UserRepository::role_id(Conn& conn, std::string_view role) {
+std::int64_t UserAccountRepository::role_id(Conn& conn, std::string_view role) {
   Stmt stmt(conn, "SELECT id FROM app_role WHERE code = ?;");
   stmt.bind(1, role);
   return stmt.step() ? stmt.i64(0) : 0;
 }
 
-bool UserRepository::username_taken(Conn& conn, std::string_view username,
-                                    std::int64_t exclude_id) {
+bool UserAccountRepository::username_taken(Conn& conn, std::string_view username,
+                                           std::int64_t exclude_id) {
   // 唯一的索引不区分 is_deleted，软删除行也占用用户名。
   Stmt stmt(conn, "SELECT 1 FROM app_user WHERE username = ? AND id <> ? LIMIT 1;");
   stmt.bind(1, username).bind(2, exclude_id);
   return stmt.step();
 }
 
-bool UserRepository::exists(Conn& conn, std::int64_t id) {
+bool UserAccountRepository::exists(Conn& conn, std::int64_t id) {
   Stmt stmt(conn, "SELECT 1 FROM app_user WHERE id = ? AND is_deleted = 0 LIMIT 1;");
   stmt.bind(1, id);
   return stmt.step();
 }
 
-void UserRepository::revoke_sessions(Conn& conn, std::int64_t user_id) {
+void UserAccountRepository::revoke_sessions(Conn& conn, std::int64_t user_id) {
   Stmt stmt(conn, "DELETE FROM app_session WHERE user_id = ?;");
   stmt.bind(1, user_id).run();
 }
 
-std::int64_t UserRepository::insert(Conn& conn, const UserInput& input,
-                                    std::int64_t role_id, std::string_view hash,
-                                    std::string_view at, std::string_view by) {
+std::int64_t UserAccountRepository::insert(Conn& conn, const UserInput& input, std::int64_t role_id,
+                                           std::string_view hash, std::string_view at,
+                                           std::string_view by) {
   Stmt stmt(conn,
             "INSERT INTO app_user (username, display_name, role_id, password_hash, status,"
             " is_deleted, created_at, created_by, updated_at, updated_by)"
@@ -95,7 +95,7 @@ std::int64_t UserRepository::insert(Conn& conn, const UserInput& input,
   return conn.last_insert_id();
 }
 
-std::string UserRepository::role_code(Conn& conn, std::int64_t id) {
+std::string UserAccountRepository::role_code(Conn& conn, std::int64_t id) {
   Stmt stmt(conn,
             "SELECT r.code FROM app_user u JOIN app_role r ON r.id = u.role_id"
             " WHERE u.id = ? AND u.is_deleted = 0 LIMIT 1;");
@@ -103,9 +103,9 @@ std::string UserRepository::role_code(Conn& conn, std::int64_t id) {
   return stmt.step() ? stmt.text(0) : std::string{};
 }
 
-void UserRepository::update(Conn& conn, std::int64_t id, const UserInput& input,
-                            std::int64_t role_id, std::string_view new_hash,
-                            std::string_view at, std::string_view by) {
+void UserAccountRepository::update(Conn& conn, std::int64_t id, const UserInput& input,
+                                   std::int64_t role_id, std::string_view new_hash,
+                                   std::string_view at, std::string_view by) {
   if (new_hash.empty()) {
     Stmt stmt(conn,
               "UPDATE app_user SET username = ?, display_name = ?, role_id = ?, status = ?,"
@@ -136,8 +136,8 @@ void UserRepository::update(Conn& conn, std::int64_t id, const UserInput& input,
       .run();
 }
 
-std::optional<UserAuthRecord> UserRepository::auth_record(Conn& conn,
-                                                          std::string_view username) {
+std::optional<UserAuthRecord> UserLoginRepository::auth_record(Conn& conn,
+                                                               std::string_view username) {
   Stmt stmt(conn,
             "SELECT u.id, u.username, u.display_name, r.code, u.status, u.must_change_password,"
             " u.created_at, u.updated_at, u.password_hash, u.failed_count"
@@ -152,7 +152,7 @@ std::optional<UserAuthRecord> UserRepository::auth_record(Conn& conn,
   return record;
 }
 
-std::int64_t UserRepository::lock_remaining_minutes(Conn& conn, std::int64_t id) {
+std::int64_t UserLoginRepository::lock_remaining_minutes(Conn& conn, std::int64_t id) {
   Stmt lock(conn,
             "SELECT CAST((julianday(locked_until) - julianday('now', 'localtime')) * 1440 + 0.999"
             " AS INTEGER) FROM app_user WHERE id = ?;");
@@ -160,18 +160,18 @@ std::int64_t UserRepository::lock_remaining_minutes(Conn& conn, std::int64_t id)
   return lock.step() ? lock.i64(0) : 0;
 }
 
-void UserRepository::reset_failures(Conn& conn, std::int64_t id) {
+void UserLoginRepository::reset_failures(Conn& conn, std::int64_t id) {
   Stmt reset(conn, "UPDATE app_user SET failed_count = 0, locked_until = '' WHERE id = ?;");
   reset.bind(1, id).run();
 }
 
-void UserRepository::set_failed_count(Conn& conn, std::int64_t id, std::int64_t failed) {
+void UserLoginRepository::set_failed_count(Conn& conn, std::int64_t id, std::int64_t failed) {
   Stmt bump(conn, "UPDATE app_user SET failed_count = ? WHERE id = ?;");
   bump.bind(1, failed).bind(2, id).run();
 }
 
-void UserRepository::lock_account(Conn& conn, std::int64_t id, std::int64_t failed,
-                                  int minutes) {
+void UserLoginRepository::lock_account(Conn& conn, std::int64_t id, std::int64_t failed,
+                                       int minutes) {
   Stmt bump(conn,
             "UPDATE app_user SET failed_count = ?, locked_until ="
             " datetime('now', 'localtime', '+" +
@@ -179,7 +179,7 @@ void UserRepository::lock_account(Conn& conn, std::int64_t id, std::int64_t fail
   bump.bind(1, failed).bind(2, id).run();
 }
 
-std::optional<std::string> UserRepository::password_hash(Conn& conn, std::int64_t id) {
+std::optional<std::string> UserCredentialRepository::password_hash(Conn& conn, std::int64_t id) {
   Stmt stmt(conn,
             "SELECT password_hash FROM app_user WHERE id = ? AND is_deleted = 0 LIMIT 1;");
   stmt.bind(1, id);
@@ -187,9 +187,9 @@ std::optional<std::string> UserRepository::password_hash(Conn& conn, std::int64_
   return stmt.text(0);
 }
 
-void UserRepository::set_password(Conn& conn, std::int64_t id, std::string_view hash,
-                                  bool force_change_on_first_set, std::string_view at,
-                                  std::string_view by) {
+void UserCredentialRepository::set_password(Conn& conn, std::int64_t id, std::string_view hash,
+                                            bool force_change_on_first_set, std::string_view at,
+                                            std::string_view by) {
   // 只有首次设置（原散列为空）才要求下次登录强制改密；管理员重设已有口令
   // 不再触发改密页，避免每次跑 --set-password 后登录都弹一次。
   const std::string must_change =
@@ -206,8 +206,8 @@ void UserRepository::set_password(Conn& conn, std::int64_t id, std::string_view 
       .run();
 }
 
-std::optional<std::pair<std::string, std::string>> UserRepository::credentials(
-    Conn& conn, std::int64_t id) {
+std::optional<std::pair<std::string, std::string>>
+UserCredentialRepository::credentials(Conn& conn, std::int64_t id) {
   Stmt stmt(conn,
             "SELECT username, password_hash FROM app_user WHERE id = ? AND is_deleted = 0"
             " LIMIT 1;");
@@ -216,8 +216,8 @@ std::optional<std::pair<std::string, std::string>> UserRepository::credentials(
   return std::make_pair(stmt.text(0), stmt.text(1));
 }
 
-void UserRepository::change_password(Conn& conn, std::int64_t id, std::string_view hash,
-                                     std::string_view at, std::string_view by) {
+void UserCredentialRepository::change_password(Conn& conn, std::int64_t id, std::string_view hash,
+                                               std::string_view at, std::string_view by) {
   Stmt stmt(conn,
             "UPDATE app_user SET password_hash = ?, must_change_password = 0, failed_count = 0,"
             " locked_until = '', updated_at = ?, updated_by = ?"
@@ -229,14 +229,14 @@ void UserRepository::change_password(Conn& conn, std::int64_t id, std::string_vi
       .run();
 }
 
-std::optional<std::string> UserRepository::username(Conn& conn, std::int64_t id) {
+std::optional<std::string> UserAccountRepository::username(Conn& conn, std::int64_t id) {
   Stmt stmt(conn, "SELECT username FROM app_user WHERE id = ?;");
   stmt.bind(1, id);
   if (!stmt.step()) return std::nullopt;
   return stmt.text(0);
 }
 
-std::int64_t UserRepository::count_active(Conn& conn) {
+std::int64_t UserAccountRepository::count_active(Conn& conn) {
   Stmt stmt(conn, "SELECT COUNT(*) FROM app_user WHERE is_deleted = 0 AND status = 1;");
   return stmt.step() ? stmt.i64(0) : 0;
 }

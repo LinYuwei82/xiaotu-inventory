@@ -1,0 +1,21 @@
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --line: #e3e6ea;
+  --text: #1f2328;
+  --muted: #6b7280;
+  --accent: #2563eb;
+  --danger: #c0392b;
+  --ok: #15803d;
+  /* 表单控件统一尺寸：按钮、输入框、下拉共用同一组值，避免各页面各写一套。
+     高度统一由 height 决定，不再靠 padding 撑；行高按「高度 - 上下边框」算，
+     与按钮的 flex 居中在视觉上对齐。 */
+  --control-height: 32px;
+  --control-radius: 6px;
+  --control-border: var(--line);
+  --control-padding-x: 10px;
+  --control-font-size: 13px;
+  --control-line-height: calc(var(--control-height) - 2px);
+  --control-select-padding-right: 28px;
+}
+

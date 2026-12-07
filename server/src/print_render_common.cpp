@@ -76,26 +76,40 @@ std::string doc_type_label(const std::string& doc_type) {
   return doc_type;
 }
 
+namespace {
+
+bool has_suffix(const std::string& value, std::string_view suffix) {
+  return value.size() >= suffix.size() &&
+         value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+const char* stock_biz_base_label(const std::string& biz_type) {
+  struct Label {
+    const char* key;
+    const char* text;
+  };
+  static constexpr Label kLabels[] = {
+      {"PUR_IN", "采购入库"},      {"PUR_RET", "采购退货"},   {"SAL_OUT", "销售出库"},
+      {"SAL_RET", "销售退货"},     {"OTH_IN", "其他入库"},    {"OTH_OUT", "其他出库"},
+      {"STK_TRF", "调拨出库"},     {"STK_TRF_IN", "调拨入库"}, {"STK_CNT_IN", "盘盈"},
+      {"STK_CNT_OUT", "盘亏"},     {"STK_CNT", "盘点调整"},   {"CST_ADJ", "成本调整"},
+  };
+  for (const auto& label : kLabels) {
+    if (biz_type == label.key) return label.text;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
 // 库存流水类型标签：盘盈/盘亏与各种 *_REVERSE 统一转中文。
 std::string stock_biz_label(const std::string& biz_type) {
   if (biz_type == "REVERSE") return "反审核回冲";
   constexpr std::string_view kReverse = "_REVERSE";
-  if (biz_type.size() > kReverse.size() &&
-      biz_type.compare(biz_type.size() - kReverse.size(), kReverse.size(), kReverse) == 0) {
+  if (biz_type.size() > kReverse.size() && has_suffix(biz_type, kReverse)) {
     return stock_biz_label(biz_type.substr(0, biz_type.size() - kReverse.size())) + "回冲";
   }
-  if (biz_type == "PUR_IN") return "采购入库";
-  if (biz_type == "PUR_RET") return "采购退货";
-  if (biz_type == "SAL_OUT") return "销售出库";
-  if (biz_type == "SAL_RET") return "销售退货";
-  if (biz_type == "OTH_IN") return "其他入库";
-  if (biz_type == "OTH_OUT") return "其他出库";
-  if (biz_type == "STK_TRF") return "调拨出库";
-  if (biz_type == "STK_TRF_IN") return "调拨入库";
-  if (biz_type == "STK_CNT_IN") return "盘盈";
-  if (biz_type == "STK_CNT_OUT") return "盘亏";
-  if (biz_type == "STK_CNT") return "盘点调整";
-  if (biz_type == "CST_ADJ") return "成本调整";
+  if (const char* label = stock_biz_base_label(biz_type)) return label;
   return biz_type;
 }
 

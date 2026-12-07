@@ -27,10 +27,8 @@ from .v2_schema import (
 )
 
 
-def resign_manifest(body: Dict[str, Any], seed: bytes, rollout=None,
-                    platform: str = "all", notes_url=None,
-                    clear_mandatory: bool = False) -> Dict[str, Any]:
-    """改灰度比例、说明页或撤回强制更新后整体重签，其他内容保持原样。"""
+def resign_targets(body: Dict[str, Any], platform: str, rollout, notes_url,
+                   clear_mandatory: bool) -> list[str]:
     if body.get("manifest_version") != SCHEMA_VERSION:
         die(f"输入清单不是 v2（manifest_version={body.get('manifest_version')}）")
     if not isinstance(body.get("signature"), str) or not body["signature"]:
@@ -45,9 +43,11 @@ def resign_manifest(body: Dict[str, Any], seed: bytes, rollout=None,
     for name in targets:
         if not isinstance(platforms.get(name), dict):
             die(f"清单缺少 platforms.{name}")
+    return targets
 
-    updated = json.loads(json.dumps(body))
-    updated.pop("signature", None)
+
+def apply_resign_changes(updated: Dict[str, Any], targets: list[str], rollout,
+                         notes_url, clear_mandatory: bool) -> None:
     for name in targets:
         section = updated["platforms"][name]
         if rollout is not None:
@@ -57,6 +57,16 @@ def resign_manifest(body: Dict[str, Any], seed: bytes, rollout=None,
         if clear_mandatory:
             for key in ("mandatory", "mandatory_reason", "mandatory_deadline"):
                 section.pop(key, None)
+
+
+def resign_manifest(body: Dict[str, Any], seed: bytes, rollout=None,
+                    platform: str = "all", notes_url=None,
+                    clear_mandatory: bool = False) -> Dict[str, Any]:
+    """改灰度比例、说明页或撤回强制更新后整体重签，其他内容保持原样。"""
+    targets = resign_targets(body, platform, rollout, notes_url, clear_mandatory)
+    updated = json.loads(json.dumps(body))
+    updated.pop("signature", None)
+    apply_resign_changes(updated, targets, rollout, notes_url, clear_mandatory)
     if notes_url is not None or clear_mandatory:
         # 清单内容变了，时间戳随之更新；rollout 放量不算内容变化，保持原值。
         updated["updated_at"] = now_iso()
@@ -90,14 +100,7 @@ def command_resign(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_platform_section(args: argparse.Namespace) -> Dict[str, Any]:
-    version = args.version
-    if not VERSION_RE.fullmatch(version):
-        die(f"版本号必须是 x.y.z：{version}")
-    build = int(args.build)
-    if build <= 0:
-        die(f"{args.platform} 平台必须提供 --build（>0，纯数字单调递增）")
-
+def collect_artifacts(args: argparse.Namespace, version: str) -> Dict[str, Any]:
     artifacts: Dict[str, Any] = {}
     for item in args.artifact or []:
         role, sep, path_str = item.partition("=")
@@ -116,19 +119,18 @@ def build_platform_section(args: argparse.Namespace) -> Dict[str, Any]:
             "size": path.stat().st_size,
             "sha256": sha256_file(path),
         }
+    return artifacts
 
-    if args.platform == "macos" and not ("dmg" in artifacts or "zip" in artifacts):
+
+def validate_required_artifacts(platform: str, artifacts: Dict[str, Any]) -> None:
+    if platform == "macos" and not ("dmg" in artifacts or "zip" in artifacts):
         die("macos 平台至少需要 dmg 或 zip 产物")
-    if args.platform == "windows" and not any(
+    if platform == "windows" and not any(
             role in artifacts for role in ("setup", "portable", "shell", "shell-tree")):
         die("windows 平台至少需要 setup / portable / shell / shell-tree 之一")
 
-    section: Dict[str, Any] = {
-        "version": version,
-        "build": build,
-        "min_os": args.min_os or "",
-        "artifacts": artifacts,
-    }
+
+def apply_release_policy(section: Dict[str, Any], args: argparse.Namespace) -> None:
     if args.notes_url:
         if not args.notes_url.startswith("https://"):
             die("notes_url 必须是 https 绝对地址")
@@ -136,13 +138,32 @@ def build_platform_section(args: argparse.Namespace) -> Dict[str, Any]:
     rollout = int(args.rollout)
     validate_rollout_and_notes(rollout, None)
     section["rollout_percent"] = rollout
-    if args.mandatory:
-        if args.mandatory_reason not in MANDATORY_REASONS:
-            die(f"强制更新必须给出理由之一：{MANDATORY_REASONS}")
-        section["mandatory"] = True
-        section["mandatory_reason"] = args.mandatory_reason
-        if args.mandatory_deadline:
-            section["mandatory_deadline"] = args.mandatory_deadline
+    if not args.mandatory:
+        return
+    if args.mandatory_reason not in MANDATORY_REASONS:
+        die(f"强制更新必须给出理由之一：{MANDATORY_REASONS}")
+    section["mandatory"] = True
+    section["mandatory_reason"] = args.mandatory_reason
+    if args.mandatory_deadline:
+        section["mandatory_deadline"] = args.mandatory_deadline
+
+
+def build_platform_section(args: argparse.Namespace) -> Dict[str, Any]:
+    version = args.version
+    if not VERSION_RE.fullmatch(version):
+        die(f"版本号必须是 x.y.z：{version}")
+    build = int(args.build)
+    if build <= 0:
+        die(f"{args.platform} 平台必须提供 --build（>0，纯数字单调递增）")
+    artifacts = collect_artifacts(args, version)
+    validate_required_artifacts(args.platform, artifacts)
+    section: Dict[str, Any] = {
+        "version": version,
+        "build": build,
+        "min_os": args.min_os or "",
+        "artifacts": artifacts,
+    }
+    apply_release_policy(section, args)
     return section
 
 

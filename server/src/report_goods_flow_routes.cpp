@@ -27,7 +27,7 @@ void register_report_goods_flow_routes(httplib::Server& server, Services& servic
   register_report_route(server, kReportGoodsFlowRoute,
                    [&services](const httplib::Request& req, httplib::Response& res) {
                      const ReportFilter filter = parse_filter(req);
-                     const auto rows = services.reports.goods_flow(filter);
+                     const auto rows = services.stock_reports.goods_flow(filter);
                      // 数量跨单位不可加总，合计行只汇总收入 / 发出 / 其他调整金额。
                      std::int64_t flow_in_amount = 0;
                      std::int64_t flow_out_amount = 0;

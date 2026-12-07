@@ -29,22 +29,8 @@ struct LedgerEntry {
   std::int64_t signed_amount = 0;
 };
 
-// 收付款仓储：本模块所有 SQL 的唯一出口。全部为无状态静态方法，
-// 调用方必须传入当前事务的 Conn。业务校验与错误文案留在服务层。
+// 收付款单及其核销分摊记录。
 struct SettlementRepository {
-  // --- 资金账户 ---
-  static bool account_active(Conn& conn, std::int64_t account_id);
-  static std::optional<std::int64_t> account_opening(Conn& conn, std::int64_t account_id);
-  static std::int64_t all_accounts_opening(Conn& conn);
-
-  // --- 往来单位 ---
-  static std::string partner_name(Conn& conn, std::string_view partner_key);
-
-  // --- 往来记录核销 ---
-  static std::optional<ArApEntryState> load_entry(Conn& conn, std::int64_t entry_id);
-  static void apply_allocation(Conn& conn, std::int64_t entry_id, std::int64_t amount);
-
-  // --- 收付款单 ---
   static std::string last_settle_no(Conn& conn, std::string_view prefix);
   static void insert(Conn& conn, const SettlementRow& row, std::string_view created_at,
                      std::string_view created_by);
@@ -57,8 +43,21 @@ struct SettlementRepository {
                                                      std::int64_t settlement_id);
   static std::vector<SettlementRow> list(Conn& conn, int direction,
                                          const std::vector<std::string>& partner_keys);
+};
 
-  // --- 资金流水与余额 ---
+// 应收应付记录的核销余额与状态更新。
+struct ArApEntryRepository {
+  static std::string partner_name(Conn& conn, std::string_view partner_key);
+  static std::optional<ArApEntryState> load_entry(Conn& conn, std::int64_t entry_id);
+  static void apply_allocation(Conn& conn, std::int64_t entry_id, std::int64_t amount);
+};
+
+// 资金账户期初、期间流水与余额汇总。
+struct FundRepository {
+  static bool account_active(Conn& conn, std::int64_t account_id);
+  static std::optional<std::int64_t> account_opening(Conn& conn, std::int64_t account_id);
+  static std::int64_t all_accounts_opening(Conn& conn);
+
   static std::int64_t prior_sum(Conn& conn, std::int64_t account_id,
                                 std::string_view start);
   static std::vector<LedgerEntry> ledger_rows(Conn& conn, std::int64_t account_id,

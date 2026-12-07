@@ -108,46 +108,17 @@ PrintTemplate template_from_json(const nlohmann::json& body) {
   return tmpl;
 }
 
-void respond_render(Services& services, const httplib::Request& req, httplib::Response& res) {
-  const std::string target_type = param_text(req, "target_type");
-  const std::string target_key = param_text(req, "target_key");
-  const PrintTargetDef* target = find_print_target(target_type, target_key);
-  if (target == nullptr) {
-    throw AppError("INVALID_INPUT", "未知的打印目标：" + target_type + "/" + target_key);
-  }
-
-  // 两层权限：渲染不要求模板管理权限，但必须拥有该目标本身的数据权限。
-  const char* permission = data_permission(*target);
+// 两层权限：渲染不要求模板管理权限，但必须拥有该目标本身的数据权限。
+bool ensure_render_permission(const PrintTargetDef& target, httplib::Response& res) {
+  const char* permission = data_permission(target);
   if (!role_has_permission(current_context().role, permission)) {
     json_error(res, 403, "FORBIDDEN", std::string("没有权限查看该数据: ") + permission);
-    return;
+    return false;
   }
+  return true;
+}
 
-  const PrintTemplate tmpl =
-      services.print_templates.resolve(target->type, target->key,
-                                       param_i64(req, "template_id", 0));
-
-  PrintRender render;
-  render.title = target->name;
-  if (target->type == "DOC") {
-    render_document(services, *target, req, render);
-  } else {
-    const ReportFilter filter = report_filter(req);
-    PrintReportContext context{services, *target, req, filter, render};
-    render_report(context);
-  }
-
-  render.placeholders["title"] = render.title;
-  render.placeholders["date"] = today_text();
-  render.placeholders["printed_at"] = now_text();
-  render.placeholders["period"] = render.subtitle;
-  // 公司抬头来自系统参数，模板里可用 {{company_name}} / {{company_phone}} / {{company_address}}。
-  const CompanySettings company = services.settings.company();
-  render.placeholders["company_name"] = company.name;
-  render.placeholders["company_phone"] = company.phone;
-  render.placeholders["company_address"] = company.address;
-
-  const std::vector<PrintRenderColumn> resolved = resolved_print_columns(tmpl);
+nlohmann::json render_columns_json(const std::vector<PrintRenderColumn>& resolved) {
   nlohmann::json columns = nlohmann::json::array();
   for (const auto& column : resolved) {
     columns.push_back({{"key", column.def.key},
@@ -158,13 +129,17 @@ void respond_render(Services& services, const httplib::Request& req, httplib::Re
                        {"font_size_pt", column.font_size_pt},
                        {"bold", column.bold}});
   }
+  return columns;
+}
 
-  std::string source = "BUILTIN";
-  if (tmpl.id > 0) source = tmpl.is_default ? "DEFAULT" : "EXPLICIT";
+std::string template_source(const PrintTemplate& tmpl) {
+  if (tmpl.id <= 0) return "BUILTIN";
+  return tmpl.is_default ? "DEFAULT" : "EXPLICIT";
+}
 
-  // 打印布局：纸型、可打印宽度、表宽、缩放与告警一次算清，页面 / 打印 / PDF 共用。
-  const PrintLayoutPlan plan = plan_print_layout(tmpl, resolved);
-  const nlohmann::json layout = {
+// 打印布局：纸型、可打印宽度、表宽、缩放与告警一次算清，页面 / 打印 / PDF 共用。
+nlohmann::json render_layout_json(const PrintTemplate& tmpl, const PrintLayoutPlan& plan) {
+  return {
       {"page_size", tmpl.page_size},
       {"orientation", tmpl.orientation},
       {"paper_kind", tmpl.paper_kind},
@@ -182,9 +157,25 @@ void respond_render(Services& services, const httplib::Request& req, httplib::Re
       {"warn", plan.warn},
       {"warn_text", plan.warn_text},
   };
+}
 
+void fill_render_placeholders(PrintRender& render, const CompanySettings& company) {
+  render.placeholders["title"] = render.title;
+  render.placeholders["date"] = today_text();
+  render.placeholders["printed_at"] = now_text();
+  render.placeholders["period"] = render.subtitle;
+  // 公司抬头来自系统参数，模板里可用 {{company_name}} / {{company_phone}} / {{company_address}}。
+  render.placeholders["company_name"] = company.name;
+  render.placeholders["company_phone"] = company.phone;
+  render.placeholders["company_address"] = company.address;
+}
+
+nlohmann::json build_render_body(const PrintTargetDef& target, const PrintTemplate& tmpl,
+                                 const std::string& source, const nlohmann::json& columns,
+                                 const nlohmann::json& layout, PrintRender& render,
+                                 const CompanySettings& company) {
   nlohmann::json body;
-  body["target"] = {{"type", target->type}, {"key", target->key}, {"name", target->name}};
+  body["target"] = {{"type", target.type}, {"key", target.key}, {"name", target.name}};
   body["template"] = template_to_json(tmpl);
   body["template_source"] = source;
   body["columns"] = columns;
@@ -203,7 +194,43 @@ void respond_render(Services& services, const httplib::Request& req, httplib::Re
   body["header_fields"] = render.header_fields;
   body["totals"] = render.totals;
   body["rows"] = render.rows;
-  json_ok(res, body);
+  return body;
+}
+
+void respond_render(Services& services, const httplib::Request& req, httplib::Response& res) {
+  const std::string target_type = param_text(req, "target_type");
+  const std::string target_key = param_text(req, "target_key");
+  const PrintTargetDef* target = find_print_target(target_type, target_key);
+  if (target == nullptr) {
+    throw AppError("INVALID_INPUT", "未知的打印目标：" + target_type + "/" + target_key);
+  }
+  if (!ensure_render_permission(*target, res)) {
+    return;
+  }
+
+  const PrintTemplate tmpl =
+      services.print_templates.resolve(target->type, target->key,
+                                       param_i64(req, "template_id", 0));
+
+  PrintRender render;
+  render.title = target->name;
+  if (target->type == "DOC") {
+    render_document(services, *target, req, render);
+  } else {
+    const ReportFilter filter = report_filter(req);
+    PrintReportContext context{services, *target, req, filter, render};
+    render_report(context);
+  }
+
+  const CompanySettings company = services.settings.company();
+  fill_render_placeholders(render, company);
+
+  const std::vector<PrintRenderColumn> resolved = resolved_print_columns(tmpl);
+  const nlohmann::json columns = render_columns_json(resolved);
+  const std::string source = template_source(tmpl);
+  const PrintLayoutPlan plan = plan_print_layout(tmpl, resolved);
+  const nlohmann::json layout = render_layout_json(tmpl, plan);
+  json_ok(res, build_render_body(*target, tmpl, source, columns, layout, render, company));
 }
 
 }  // namespace

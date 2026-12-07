@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -20,62 +21,69 @@ constexpr char32_t kReplacement = 0xFFFD;
 
 // 严格解码一个 UTF-8 码点：拒绝过长编码、代理区、> U+10FFFF、截断序列。
 // 成功时回填码点与字节宽度。
+struct LeadRange {
+    std::size_t extra;
+    char32_t value;
+    unsigned char min_second;
+    unsigned char max_second;
+};
+
+bool lead_range(unsigned char lead, LeadRange *range)
+{
+    range->min_second = 0x80;
+    range->max_second = 0xBF;
+    if ((lead & 0xE0) == 0xC0) {
+        range->extra = 1;
+        range->value = lead & 0x1F;
+        return lead >= 0xC2;
+    }
+    if ((lead & 0xF0) == 0xE0) {
+        range->extra = 2;
+        range->value = lead & 0x0F;
+        if (lead == 0xE0) range->min_second = 0xA0;
+        if (lead == 0xED) range->max_second = 0x9F;
+        return true;
+    }
+    if ((lead & 0xF8) == 0xF0) {
+        range->extra = 3;
+        range->value = lead & 0x07;
+        if (lead == 0xF0) range->min_second = 0x90;
+        if (lead == 0xF4) range->max_second = 0x8F;
+        return lead <= 0xF4;
+    }
+    return false;
+}
+
+bool valid_continuation(const unsigned char *bytes, std::size_t index,
+                        std::size_t k, const LeadRange &range, char32_t *value)
+{
+    const unsigned char byte = bytes[index + k];
+    if (k == 1) {
+        if (byte < range.min_second || byte > range.max_second) return false;
+    } else if ((byte & 0xC0) != 0x80) {
+        return false;
+    }
+    *value = (*value << 6) | (byte & 0x3F);
+    return true;
+}
+
+// 严格解码一个 UTF-8 码点：拒绝过长编码、代理区、> U+10FFFF、截断序列。
 bool decode_one(std::string_view text, std::size_t index, char32_t *code, std::size_t *width)
 {
     const auto *bytes = reinterpret_cast<const unsigned char *>(text.data());
-    const std::size_t size = text.size();
     const unsigned char lead = bytes[index];
     if (lead < 0x80) {
         *code = lead;
         *width = 1;
         return true;
     }
-
-    std::size_t extra = 0;
-    char32_t value = 0;
-    unsigned char min_second = 0x80;
-    unsigned char max_second = 0xBF;
-    if ((lead & 0xE0) == 0xC0) {
-        extra = 1;
-        value = lead & 0x1F;
-        if (lead < 0xC2)
-            return false; // 过长编码 C0 / C1
-    } else if ((lead & 0xF0) == 0xE0) {
-        extra = 2;
-        value = lead & 0x0F;
-        if (lead == 0xE0)
-            min_second = 0xA0; // 过长编码
-        if (lead == 0xED)
-            max_second = 0x9F; // UTF-16 代理区
-    } else if ((lead & 0xF8) == 0xF0) {
-        extra = 3;
-        value = lead & 0x07;
-        if (lead == 0xF0)
-            min_second = 0x90; // 过长编码
-        if (lead == 0xF4)
-            max_second = 0x8F; // 超过 U+10FFFF
-        if (lead > 0xF4)
-            return false;
-    } else {
-        return false;
+    LeadRange range{};
+    if (!lead_range(lead, &range) || index + range.extra >= text.size()) return false;
+    for (std::size_t k = 1; k <= range.extra; ++k) {
+        if (!valid_continuation(bytes, index, k, range, &range.value)) return false;
     }
-
-    if (index + extra >= size)
-        return false; // 截断序列
-
-    for (std::size_t k = 1; k <= extra; ++k) {
-        const unsigned char byte = bytes[index + k];
-        if (k == 1) {
-            if (byte < min_second || byte > max_second)
-                return false;
-        } else if ((byte & 0xC0) != 0x80) {
-            return false;
-        }
-        value = (value << 6) | (byte & 0x3F);
-    }
-
-    *code = value;
-    *width = extra + 1;
+    *code = range.value;
+    *width = range.extra + 1;
     return true;
 }
 
@@ -285,13 +293,12 @@ void write_stderr(std::string_view utf8)
 #endif
 }
 
+namespace {
 #if defined(_WIN32)
-// 清理 FormatMessageW(FORMAT_MESSAGE_IGNORE_INSERTS) 的产物：
-//   1) 去掉 %1 / %n / %r / %t 等占位符（用空格替代，避免词粘连），%% 还原为字面 %；
-//   2) 压缩连续空白；
-//   3) 删除占位符消失后留下的空括号，反复清理直到稳定；
-//   4) 去掉首尾空白与句末标点（系统描述常以 “。” 或 “.” 结尾）。
-std::string clean_error_text(const std::string &text)
+
+// 去掉 %1 / %n / %r / %t 等占位符（用空格替代，避免词粘连），%% 还原为字面 %；
+// 不是占位符（例如 “50%”）原样保留。
+std::string remove_format_placeholders(std::string_view text)
 {
     std::string without;
     without.reserve(text.size());
@@ -319,21 +326,24 @@ std::string clean_error_text(const std::string &text)
             i = end;
             continue;
         }
-        if (next == 'n' || next == 'N' || next == 'r' || next == 'R' || next == 't'
-            || next == 'T') {
+        if (std::string_view("nNrRtT").find(next) != std::string_view::npos) {
             without.push_back(' ');
             i += 2;
             continue;
         }
-        // 不是占位符（例如 “50%”），原样保留。
         without.push_back('%');
         ++i;
     }
+    return without;
+}
 
+// 压缩连续空白。
+std::string collapse_spaces(std::string_view text)
+{
     std::string collapsed;
     bool pending_space = false;
-    for (const char ch : without) {
-        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+    for (const char ch : text) {
+        if (std::string_view(" \t\r\n").find(ch) != std::string_view::npos) {
             pending_space = true;
             continue;
         }
@@ -342,46 +352,70 @@ std::string clean_error_text(const std::string &text)
         pending_space = false;
         collapsed.push_back(ch);
     }
+    return collapsed;
+}
 
-    const char *empty_pairs[] = {"()",  "[]",  "{}",  "（）", "【】",
-                                 "《》", "「」", "『』", "\"\"", "''"};
+// 删除占位符消失后留下的空括号，反复清理直到稳定。
+void remove_empty_pairs(std::string &text)
+{
+    static const char *kPairs[] = {"()",  "[]",  "{}",  "（）", "【】",
+                                   "《》", "「」", "『』", "\"\"", "''"};
     bool changed = true;
     while (changed) {
         changed = false;
-        for (const char *pair : empty_pairs) {
+        for (const char *pair : kPairs) {
             const std::string target(pair);
             std::size_t pos = 0;
-            while ((pos = collapsed.find(target, pos)) != std::string::npos) {
-                collapsed.erase(pos, target.size());
+            while ((pos = text.find(target, pos)) != std::string::npos) {
+                text.erase(pos, target.size());
                 changed = true;
             }
         }
     }
+}
 
+bool ends_with_mark(const std::string &text, std::string_view mark)
+{
+    return text.size() >= mark.size()
+           && text.compare(text.size() - mark.size(), mark.size(), mark) == 0;
+}
+
+// 去掉首尾空白与句末标点（系统描述常以 “。” 或 “.” 结尾）。
+void trim_trailing_marks(std::string &text)
+{
     bool trimmed = true;
-    while (trimmed && !collapsed.empty()) {
+    while (trimmed && !text.empty()) {
         trimmed = false;
-        while (!collapsed.empty()) {
-            const char tail = collapsed.back();
-            if (tail == ' ' || tail == '\t' || tail == '\r' || tail == '\n' || tail == '.'
-                || tail == ',' || tail == ';' || tail == ':') {
-                collapsed.pop_back();
-                trimmed = true;
-                continue;
-            }
-            break;
+        while (!text.empty()
+               && std::string_view(" \t\r\n.,;:").find(text.back())
+                      != std::string_view::npos) {
+            text.pop_back();
+            trimmed = true;
         }
         for (const char *mark : {"。", "，", "；", "：", "！", "？"}) {
-            const std::string suffix(mark);
-            if (collapsed.size() >= suffix.size()
-                && collapsed.compare(collapsed.size() - suffix.size(), suffix.size(), suffix)
-                       == 0) {
-                collapsed.erase(collapsed.size() - suffix.size());
+            if (ends_with_mark(text, mark)) {
+                text.erase(text.size() - std::string(mark).size());
                 trimmed = true;
                 break;
             }
         }
     }
+}
+
+#endif // _WIN32
+} // namespace
+
+#if defined(_WIN32)
+// 清理 FormatMessageW(FORMAT_MESSAGE_IGNORE_INSERTS) 的产物：
+//   1) 去掉 %1 / %n / %r / %t 等占位符，%% 还原为字面 %；
+//   2) 压缩连续空白；
+//   3) 删除占位符消失后留下的空括号，反复清理直到稳定；
+//   4) 去掉首尾空白与句末标点。
+std::string clean_error_text(const std::string &text)
+{
+    std::string collapsed = collapse_spaces(remove_format_placeholders(text));
+    remove_empty_pairs(collapsed);
+    trim_trailing_marks(collapsed);
     return collapsed;
 }
 #endif // _WIN32

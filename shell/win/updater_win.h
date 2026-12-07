@@ -81,6 +81,10 @@ class UpdaterWin {
   // 检查主体：在后台线程同步跑引擎 check + 预取，结果交给 cb。
   void doCheck(const Completion& cb);
 
+  // 下载线程结果回调；download_running_ 在回调前清除，保持原顺序。
+  void downloadWorker(const Completion& cb, const std::string& url,
+                      const std::string& sha, std::int64_t size);
+
   // 安装主体：等预取 → 需要本地包的通道补下载（带规则 2 等价复核）→ 分流安装。
   void installWorker(const Completion& cb);
 

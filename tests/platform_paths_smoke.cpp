@@ -49,10 +49,9 @@ class EnvGuard {
 
 }  // namespace
 
-int main() {
+static void check_data_dir_fallback() {
   namespace fs = std::filesystem;
   namespace platform = xiaotu::platform;
-
 #if defined(_WIN32)
   EnvGuard local_app_data("LOCALAPPDATA");
   EnvGuard user_profile("USERPROFILE");
@@ -94,6 +93,15 @@ int main() {
   check(dir.parent_path().filename() == "Application Support",
         "macOS 应用数据目录应在 Application Support 下");
 #endif
+
+}
+
+int main() {
+  namespace fs = std::filesystem;
+  namespace platform = xiaotu::platform;
+
+  check_data_dir_fallback();
+
 
   // 同步目录识别：iCloud 与 OneDrive 路径应命中，普通目录不应误报。
   const fs::path sync_root = fs::temp_directory_path() / "xiaotu-paths-smoke";

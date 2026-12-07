@@ -227,7 +227,7 @@ def command_resign(args: argparse.Namespace) -> None:
     print(f"已重签：{out}（rollout_percent={resigned.get('rollout_percent')}）")
 
 
-def command_generate(args: argparse.Namespace) -> None:
+def _validate_generate_args(args: argparse.Namespace) -> Path:
     package = Path(args.file)
     if not package.is_file():
         raise SystemExit(f"安装包不存在：{package}")
@@ -240,10 +240,14 @@ def command_generate(args: argparse.Namespace) -> None:
         "MIN_SUPPORTED",
     }:
         raise SystemExit("强制更新必须给出四类理由之一")
+    return package
+
+
+def _generate_manifest_body(args: argparse.Namespace, package: Path) -> dict[str, Any]:
     published_at = args.published_at or dt.datetime.now(dt.timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
-    body: dict[str, Any] = {
+    return {
         "manifest_version": 1,
         "key_id": args.key_id,
         "platform": args.platform,
@@ -265,29 +269,42 @@ def command_generate(args: argparse.Namespace) -> None:
         "api_max": int(args.api_max),
         "rollout_percent": int(args.rollout),
     }
-    if args.portable_file:
-        portable = Path(args.portable_file)
-        if not portable.is_file():
-            raise SystemExit(f"绿色包不存在：{portable}")
-        portable_url = args.portable_url or (
-            args.url.rsplit("/", 1)[0] + "/" + portable.name
+
+
+def _add_portable_fields(args: argparse.Namespace, body: dict[str, Any]) -> None:
+    if not args.portable_file:
+        return
+    portable = Path(args.portable_file)
+    if not portable.is_file():
+        raise SystemExit(f"绿色包不存在：{portable}")
+    portable_url = args.portable_url or (
+        args.url.rsplit("/", 1)[0] + "/" + portable.name
+    )
+    if not portable_url.startswith("https://"):
+        raise SystemExit("portable_url 必须是 https")
+    body["portable_url"] = portable_url
+    body["portable_size"] = portable.stat().st_size
+    body["portable_sha256"] = sha256_file(portable)
+
+
+def _parse_upgrade_steps(raw_steps: list[str]) -> list[dict[str, Any]]:
+    steps = []
+    for raw in raw_steps:
+        parts = raw.split(":")
+        if len(parts) != 3:
+            raise SystemExit("--upgrade-step 格式应为 schema:version:build")
+        steps.append(
+            {"schema": int(parts[0]), "version": parts[1], "build": int(parts[2])}
         )
-        if not portable_url.startswith("https://"):
-            raise SystemExit("portable_url 必须是 https")
-        body["portable_url"] = portable_url
-        body["portable_size"] = portable.stat().st_size
-        body["portable_sha256"] = sha256_file(portable)
-    if args.upgrade_step:
-        steps = []
-        for raw in args.upgrade_step:
-            parts = raw.split(":")
-            if len(parts) != 3:
-                raise SystemExit("--upgrade-step 格式应为 schema:version:build")
-            steps.append(
-                {"schema": int(parts[0]), "version": parts[1], "build": int(parts[2])}
-            )
-        body["upgrade_path"] = steps
-    private_key = load_private_key(Path(args.key))
+    return steps
+
+
+def _write_generate_outputs(
+    args: argparse.Namespace,
+    package: Path,
+    body: dict[str, Any],
+    private_key: Ed25519PrivateKey,
+) -> None:
     signed = sign_manifest(body, private_key)
     Path(args.out).write_text(
         json.dumps(signed, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -299,6 +316,16 @@ def command_generate(args: argparse.Namespace) -> None:
             appcast_xml(signed, package.read_bytes(), private_key), encoding="utf-8"
         )
         print(f"appcast 已生成：{args.appcast}")
+
+
+def command_generate(args: argparse.Namespace) -> None:
+    package = _validate_generate_args(args)
+    body = _generate_manifest_body(args, package)
+    _add_portable_fields(args, body)
+    if args.upgrade_step:
+        body["upgrade_path"] = _parse_upgrade_steps(args.upgrade_step)
+    private_key = load_private_key(Path(args.key))
+    _write_generate_outputs(args, package, body, private_key)
 
 
 def command_verify(args: argparse.Namespace) -> None:

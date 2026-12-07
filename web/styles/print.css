@@ -1,0 +1,180 @@
+/* ---------- 打印视图 ---------- */
+
+@media print {
+  /* 中性兜底：只给页边距，不锁纸张尺寸/方向。
+     模板打印视图会动态追加带具体纸型的 @page 规则并覆盖这里；
+     浏览器直接打印非模板页时由打印机默认纸型决定，避免被固定成 A4 横向。 */
+  @page {
+    margin: 12mm;
+  }
+
+  body {
+    background: #fff;
+  }
+
+  .sidebar,
+  .notice,
+  .toolbar,
+  .btn,
+  .link {
+    display: none !important;
+  }
+
+  /* 打印时不能被视口高度裁掉，恢复成普通文档流。 */
+  .layout {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+
+  main {
+    padding: 0;
+    overflow: visible;
+  }
+
+  .page-head {
+    margin-bottom: 8px;
+  }
+
+  .card {
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    margin: 0 0 14px;
+  }
+
+  .card-head {
+    margin-bottom: 6px;
+  }
+
+  .table {
+    font-size: 10pt;
+  }
+
+  .table th,
+  .table td {
+    padding: 4px 6px;
+    border-bottom: 1px solid #999;
+  }
+
+  .table th {
+    background: transparent;
+    color: #000;
+  }
+
+  .table thead {
+    display: table-header-group;
+  }
+
+  .table tr {
+    break-inside: avoid;
+  }
+}
+
+/* ---------- 自定义打印模板 ---------- */
+
+.print-view {
+  display: none;
+}
+
+@media print {
+  /* 套用模板打印时只输出打印视图，屏幕上的页面整体隐藏。 */
+  body.print-mode .layout {
+    display: none !important;
+  }
+
+  body.print-mode .print-view {
+    display: block;
+    /* 连续纸超宽时按原始尺寸出纸、由纸边裁切；不让溢出内容把整页拉进
+       WKWebView 的 shrink-to-fit（那会把 252mm 的表缩到纸宽）。 */
+    overflow: hidden;
+  }
+
+  .print-sheet {
+    color: #000;
+  }
+
+  .print-header {
+    font-size: 11pt;
+    margin-bottom: 4mm;
+    white-space: pre-wrap;
+  }
+
+  .print-title {
+    font-size: 1.6em;
+    text-align: center;
+    margin: 0 0 2mm;
+  }
+
+  .print-subtitle {
+    font-size: 0.9em;
+    color: #333;
+    text-align: center;
+    margin-bottom: 2mm;
+  }
+
+  .print-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1mm 8mm;
+    font-size: 0.9em;
+    margin-bottom: 2mm;
+  }
+
+  .print-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+
+  .print-table th,
+  .print-table td {
+    border: 1px solid #555;
+    padding: 1.2mm 1.5mm;
+    word-break: break-all;
+  }
+
+  .print-table thead {
+    display: table-header-group;
+  }
+
+  .print-table tr {
+    break-inside: avoid;
+  }
+
+  .print-totals {
+    margin-top: 2mm;
+    font-weight: 600;
+    white-space: pre-line;
+  }
+
+  .print-meta {
+    margin-top: 2mm;
+    font-size: 0.8em;
+    color: #444;
+  }
+
+  .print-footer {
+    margin-top: 3mm;
+    padding-top: 1mm;
+    border-top: 1px solid #555;
+    font-size: 0.85em;
+    white-space: pre-wrap;
+  }
+}
+
+/* 模板编辑器的列配置 */
+
+.print-columns .col-num {
+  width: 80px;
+  font-size: 13px;
+}
+
+.print-columns td {
+  vertical-align: middle;
+}
+
+.print-columns .page-sub {
+  font-size: 11px;
+}
+

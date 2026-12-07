@@ -57,6 +57,115 @@ std::string package_command_error(const ProcessResult& process) {
   return "退出码 " + std::to_string(process.exit_code);
 }
 
+void mark_download_canceled(UpdatePackageResult& result,
+                            const std::filesystem::path& path) {
+  result.error_code = "UPDATE_DOWNLOAD_CANCELED";
+  result.error_message = "已取消下载";
+  log_info("更新下载已取消：" + path.filename().string());
+}
+
+bool ensure_download_directory(const std::filesystem::path& directory,
+                               UpdatePackageResult& result) {
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error) {
+    result.error_code = "UPDATE_DOWNLOAD_FAILED";
+    result.error_message = "无法创建下载目录：" + error.message();
+    log_warn("更新下载失败：" + result.error_message);
+    return false;
+  }
+  // 同一时间只保留一个待装包：开始下载前清掉目录里的旧包，避免版本累积占磁盘。
+  remove_update_packages(directory, result.path);
+  std::filesystem::remove(result.path, error);
+  return true;
+}
+
+// curl 在 Windows 10 1803 以上与 macOS 均随系统提供；不引入新的网络依赖。
+bool fetch_package(const UpdateManifest& manifest, const std::filesystem::path& target,
+                   const std::atomic<bool>* cancel, UpdatePackageResult& result) {
+  if (cancel != nullptr && cancel->load()) {
+    mark_download_canceled(result, target);
+    return false;
+  }
+  const std::vector<std::string> args = {
+      "-f",          "-L",           "--silent", "--show-error",
+      "--connect-timeout", "10",     "--max-time", "600",
+      "--output",    target.string(),
+      manifest.url};
+  const ProcessResult process = run_process_capture("curl", args, cancel);
+  std::error_code error;
+  if (process.canceled) {
+    result.error_code = "UPDATE_DOWNLOAD_CANCELED";
+    result.error_message = "已取消下载";
+    std::filesystem::remove(target, error);
+    log_info("更新下载已取消：" + target.filename().string());
+    return false;
+  }
+  if (!process.started) {
+    result.error_code = "UPDATE_DOWNLOAD_UNAVAILABLE";
+    result.error_message = "无法启动 curl 下载安装包：" + process_failure_text(process);
+    log_warn("更新下载失败：" + result.error_message);
+    return false;
+  }
+  if (!process.collected) {
+    // curl 已经跑起来，但收不到退出状态：失败原因不是「启动不了」。
+    result.error_code = "UPDATE_DOWNLOAD_FAILED";
+    result.error_message = "下载安装包失败：" + process_failure_text(process);
+    log_warn("更新下载失败：" + process_failure_text(process));
+    return false;
+  }
+  if (process.exit_code != 0) {
+    result.error_code = "UPDATE_DOWNLOAD_FAILED";
+    result.error_message = "下载安装包失败：" + package_command_error(process);
+    std::filesystem::remove(target, error);
+    log_warn("更新下载失败（exit=" + std::to_string(process.exit_code) + "）：" +
+             compact_output(process.output));
+    return false;
+  }
+  if (!std::filesystem::exists(target)) {
+    // curl 正常退出却没留下文件：失败原因与退出码无关，不要回落到「退出码 0」。
+    result.error_code = "UPDATE_DOWNLOAD_FAILED";
+    result.error_message = "下载安装包失败：curl 已正常退出，但未生成安装包文件";
+    log_warn("更新下载失败：未生成安装包文件 " + target.string());
+    return false;
+  }
+  return true;
+}
+
+bool check_package_size(const UpdateManifest& manifest, UpdatePackageResult& result) {
+  std::error_code error;
+  result.bytes = std::filesystem::file_size(result.path, error);
+  if (error) {
+    result.bytes = 0;
+  }
+  if (manifest.size > 0 && result.bytes != static_cast<std::uintmax_t>(manifest.size)) {
+    result.error_code = "UPDATE_SIZE_MISMATCH";
+    result.error_message = "安装包大小与清单不一致：清单 " + std::to_string(manifest.size) +
+                           " 字节，实际 " + std::to_string(result.bytes) + " 字节";
+    std::filesystem::remove(result.path, error);
+    log_warn("更新安装包大小不符，已删除下载文件：" + result.error_message);
+    return false;
+  }
+  return true;
+}
+
+bool verify_downloaded_package(const UpdateSettings& settings,
+                               const std::string& manifest_file,
+                               UpdatePackageResult& result) {
+  const PackageVerifyResult verified =
+      verify_package(settings, manifest_file, result.path.string());
+  if (!verified.ok) {
+    result.error_code = verified.error_code;
+    result.error_message = verified.error_message;
+    std::error_code error;
+    std::filesystem::remove(result.path, error);
+    log_warn("更新安装包校验失败，已删除下载文件：" + verified.error_code + " " +
+             verified.error_message);
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 std::filesystem::path update_package_path(const std::filesystem::path& directory,
@@ -98,89 +207,16 @@ UpdatePackageResult download_update_package(const UpdateSettings& settings,
   result.path = update_package_path(directory, manifest);
   result.sha256 = manifest.sha256;
 
-  std::error_code error;
-  std::filesystem::create_directories(directory, error);
-  if (error) {
-    result.error_code = "UPDATE_DOWNLOAD_FAILED";
-    result.error_message = "无法创建下载目录：" + error.message();
-    log_warn("更新下载失败：" + result.error_message);
+  if (!ensure_download_directory(directory, result)) {
     return result;
   }
-  // 同一时间只保留一个待装包：开始下载前清掉目录里的旧包，避免版本累积占磁盘。
-  remove_update_packages(directory, result.path);
-  std::filesystem::remove(result.path, error);
-  error.clear();
-
-  if (cancel != nullptr && cancel->load()) {
-    result.error_code = "UPDATE_DOWNLOAD_CANCELED";
-    result.error_message = "已取消下载";
-    log_info("更新下载已取消：" + result.path.filename().string());
+  if (!fetch_package(manifest, result.path, cancel, result)) {
     return result;
   }
-
-  // curl 在 Windows 10 1803 以上与 macOS 均随系统提供；不引入新的网络依赖。
-  const std::vector<std::string> args = {
-      "-f",          "-L",           "--silent", "--show-error",
-      "--connect-timeout", "10",     "--max-time", "600",
-      "--output",    result.path.string(),
-      manifest.url};
-  const ProcessResult process = run_process_capture("curl", args, cancel);
-  if (process.canceled) {
-    result.error_code = "UPDATE_DOWNLOAD_CANCELED";
-    result.error_message = "已取消下载";
-    std::filesystem::remove(result.path, error);
-    log_info("更新下载已取消：" + result.path.filename().string());
+  if (!check_package_size(manifest, result)) {
     return result;
   }
-  if (!process.started) {
-    result.error_code = "UPDATE_DOWNLOAD_UNAVAILABLE";
-    result.error_message = "无法启动 curl 下载安装包：" + process_failure_text(process);
-    log_warn("更新下载失败：" + result.error_message);
-    return result;
-  }
-  if (!process.collected) {
-    // curl 已经跑起来，但收不到退出状态：失败原因不是「启动不了」。
-    result.error_code = "UPDATE_DOWNLOAD_FAILED";
-    result.error_message = "下载安装包失败：" + process_failure_text(process);
-    log_warn("更新下载失败：" + process_failure_text(process));
-    return result;
-  }
-  if (process.exit_code != 0) {
-    result.error_code = "UPDATE_DOWNLOAD_FAILED";
-    result.error_message = "下载安装包失败：" + package_command_error(process);
-    std::filesystem::remove(result.path, error);
-    log_warn("更新下载失败（exit=" + std::to_string(process.exit_code) + "）：" +
-             compact_output(process.output));
-    return result;
-  }
-  if (!std::filesystem::exists(result.path)) {
-    // curl 正常退出却没留下文件：失败原因与退出码无关，不要回落到「退出码 0」。
-    result.error_code = "UPDATE_DOWNLOAD_FAILED";
-    result.error_message = "下载安装包失败：curl 已正常退出，但未生成安装包文件";
-    log_warn("更新下载失败：未生成安装包文件 " + result.path.string());
-    return result;
-  }
-
-  result.bytes = std::filesystem::file_size(result.path, error);
-  if (error) {
-    result.bytes = 0;
-  }
-  if (manifest.size > 0 && result.bytes != static_cast<std::uintmax_t>(manifest.size)) {
-    result.error_code = "UPDATE_SIZE_MISMATCH";
-    result.error_message = "安装包大小与清单不一致：清单 " + std::to_string(manifest.size) +
-                           " 字节，实际 " + std::to_string(result.bytes) + " 字节";
-    std::filesystem::remove(result.path, error);
-    log_warn("更新安装包大小不符，已删除下载文件：" + result.error_message);
-    return result;
-  }
-
-  const PackageVerifyResult verified = verify_package(settings, manifest_file, result.path.string());
-  if (!verified.ok) {
-    result.error_code = verified.error_code;
-    result.error_message = verified.error_message;
-    std::filesystem::remove(result.path, error);
-    log_warn("更新安装包校验失败，已删除下载文件：" + verified.error_code + " " +
-             verified.error_message);
+  if (!verify_downloaded_package(settings, manifest_file, result)) {
     return result;
   }
 

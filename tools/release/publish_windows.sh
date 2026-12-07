@@ -89,10 +89,12 @@ if [ ! -f "$OSS_CRED_FILE" ] && [ -f "$HOME/.config/xiaotu-updates/.env" ]; then
   OSS_CRED_FILE="$HOME/.config/xiaotu-updates/.env"
 fi
 
-cred_value() {  # cred_value <文件> <键名>
-  sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -1 \
-    | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
-}
+# 阶段实现拆到 lib/，仍在当前 shell 执行，保留全局变量、trap 与退出行为。
+for _windows_lib in common relayup shell manifest notes upload finish; do
+  # shellcheck source=tools/release/lib/publish_windows_common.sh
+  source "$REPO_ROOT/tools/release/lib/publish_windows_${_windows_lib}.sh"
+done
+unset _windows_lib
 
 # 桶名 / 区域也允许写在凭据文件里，省去每次手工 export
 if [ -z "$OSS_BUCKET" ] && [ -f "$OSS_CRED_FILE" ]; then
@@ -174,57 +176,8 @@ SIGNING_KEY="${SIGNING_KEY:-$DEFAULT_KEY}"
 SIGNING_PUB="${SIGNING_KEY%.pem}.pub.pem"
 [ -f "$SIGNING_PUB" ] || { echo "公钥不存在：$SIGNING_PUB" >&2; exit 1; }
 
-# ---- relayup 清单：旧清单继续给旧更新器，新清单给随包分发的 relayup（v3 统一信封，需 ≥0.4.0） ----
-RELAYUP_ENABLE="${RELAYUP_ENABLE:-auto}"
-RELAYUP_ARTIFACT_LOCAL=""
-RELAYUP_MANIFEST_LOCAL=""
-RELAYUP_ARTIFACT_KEY=""
-RELAYUP_MANIFEST_KEY=""
-if [ "$RELAYUP_ENABLE" != "false" ] && [ "$NOTES_ONLY" != "true" ]; then
-  RELAYUP_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-server-${VERSION}-win64.exe"
-  RELAYUP_READY=0
-  if [ -n "${RELAYUP_ARTIFACT:-}" ]; then
-    cp -f "$RELAYUP_ARTIFACT" "$RELAYUP_ARTIFACT_LOCAL"
-    RELAYUP_READY=1
-  elif [ -f "$ZIP_PATH" ]; then
-    python3 - "$ZIP_PATH" "$RELAYUP_ARTIFACT_LOCAL" <<'PY_RELAYUP_EXTRACT'
-import sys, zipfile
-src, dst = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(src) as zf:
-    names = [n for n in zf.namelist() if n.replace("\\", "/").endswith("/xiaotu-server.exe")]
-    if not names:
-        names = [n for n in zf.namelist() if n.replace("\\", "/") == "xiaotu-server.exe"]
-    if len(names) != 1:
-        raise SystemExit(f"绿色包内应恰好有一个 xiaotu-server.exe，实际 {names}")
-    with zf.open(names[0]) as fin, open(dst, "wb") as fout:
-        fout.write(fin.read())
-PY_RELAYUP_EXTRACT
-    RELAYUP_READY=1
-  elif [ -f "$REPO_ROOT/build/windows/server/xiaotu-server.exe" ]; then
-    cp -f "$REPO_ROOT/build/windows/server/xiaotu-server.exe" "$RELAYUP_ARTIFACT_LOCAL"
-    RELAYUP_READY=1
-  elif [ "$RELAYUP_ENABLE" = "true" ]; then
-    echo "启用 relayup 清单但找不到 xiaotu-server.exe：请提供 RELAYUP_ARTIFACT 或绿色包。" >&2
-    exit 1
-  else
-    echo "[relayup] 未提供绿色包 / RELAYUP_ARTIFACT，跳过新清单（RELAYUP_ENABLE=auto）"
-  fi
-  if [ "$RELAYUP_READY" = "1" ]; then
-    [ -f "$RELAYUP_ARTIFACT_LOCAL" ] || { echo "relayup 产物不存在：$RELAYUP_ARTIFACT_LOCAL" >&2; exit 1; }
-    RELAYUP_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-server-${VERSION}-win64.exe"
-    RELAYUP_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/relayup/manifest.json"
-    RELAYUP_MANIFEST_LOCAL="$DIST_DIR/relayup/manifest.json"
-    python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
-      --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
-      --artifact "$RELAYUP_ARTIFACT_LOCAL" \
-      --artifact-url "$CDN_DOMAIN/$RELAYUP_ARTIFACT_KEY" \
-      --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
-      --out-dir "$DIST_DIR/relayup"
-    python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
-      --manifest "$RELAYUP_MANIFEST_LOCAL" \
-      --pub "$SIGNING_PUB" --artifact "$RELAYUP_ARTIFACT_LOCAL"
-  fi
-fi
+# ---- relayup 清单：旧清单继续给旧更新器，新清单给随包分发的 relayup ----
+prepare_relayup
 
 KEY_ID="${KEY_ID:-2026-11}"
 MIN_OS="${MIN_OS:-10.0}"
@@ -238,45 +191,7 @@ PURGE="${PURGE:-false}"
 command -v python3 >/dev/null 2>&1 || { echo "未找到 python3" >&2; exit 1; }
 command -v shasum >/dev/null 2>&1 || { echo "未找到 shasum" >&2; exit 1; }
 
-# ---- 凭据文件路径与解析函数已在脚本开头定义 ----
-mask_ak() {
-  local key="${1:-}"
-  if [ "${#key}" -le 8 ]; then printf '****'; else printf '%s****' "${key:0:8}"; fi
-}
-
-load_oss_credentials() {
-  if [ -n "${OSS_ACCESS_KEY_ID:-}" ] && [ -n "${OSS_ACCESS_KEY_SECRET:-}" ]; then
-    OSS_CRED_SOURCE="环境变量"
-  else
-    if [ ! -f "$OSS_CRED_FILE" ]; then
-      echo "缺少 OSS 凭据：请设置 OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET，" >&2
-      echo "或写入仓库外的 ${OSS_CRED_FILE}（权限 600）。" >&2
-      exit 1
-    fi
-    local perm
-    perm="$(stat -c %a "$OSS_CRED_FILE" 2>/dev/null || stat -f %Lp "$OSS_CRED_FILE" 2>/dev/null || echo unknown)"
-    case "$perm" in
-      600|400) ;;
-      *) echo "凭据文件权限过宽（${perm}）：先 chmod 600 $OSS_CRED_FILE 再重试。" >&2; exit 1 ;;
-    esac
-    OSS_ACCESS_KEY_ID="$(cred_value "$OSS_CRED_FILE" OSS_ACCESS_KEY_ID)"
-    OSS_ACCESS_KEY_SECRET="$(cred_value "$OSS_CRED_FILE" OSS_ACCESS_KEY_SECRET)"
-    if [ -z "$OSS_ACCESS_KEY_ID" ] || [ -z "$OSS_ACCESS_KEY_SECRET" ]; then
-      echo "凭据文件缺少 OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET：$OSS_CRED_FILE" >&2
-      exit 1
-    fi
-    OSS_CRED_SOURCE="$(basename "$OSS_CRED_FILE")"
-  fi
-  AK_MASK="$(mask_ak "$OSS_ACCESS_KEY_ID")"
-}
-
-assert_cred_not_tracked() {
-  git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || return 0
-  if git -C "$REPO_ROOT" grep -qF -- "$OSS_ACCESS_KEY_ID" -- . 2>/dev/null; then
-    echo "✗ AccessKey 出现在仓库受版本控制的文件里，已拒绝发布。" >&2
-    exit 1
-  fi
-}
+# ---- 凭据解析与仓库泄漏检查在 lib/publish_windows_common.sh ----
 
 if [ "$OSS_SKIP" != "true" ]; then
   OSS_PY="${OSS_PY:-$HOME/.venv-oss/bin/python}"
@@ -305,14 +220,6 @@ PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # 灰度白名单：写入已签名 v2 清单的 platforms.windows.rollout_whitelist。
 # 文件不存在表示不带白名单；改名单后必须重签并重新上传清单。
 ROLLOUT_WHITELIST_FILE="${ROLLOUT_WHITELIST_FILE:-$REPO_ROOT/deploy/rollout_whitelist.txt}"
-apply_rollout_whitelist() {
-  local target="$1"
-  [ -s "$ROLLOUT_WHITELIST_FILE" ] || return 0
-  echo "写入灰度白名单：$target ← $ROLLOUT_WHITELIST_FILE"
-  python3 "$REPO_ROOT/tools/package/manifest_whitelist.py" \
-    --manifest "$target" --key "$SIGNING_KEY" \
-    --file "$ROLLOUT_WHITELIST_FILE" --platform windows --out "$target"
-}
 
 SETUP_KEY="$PRODUCT_DIR/$V2_SETUP_NAME"
 SETUP_PUBLIC_URL="$CDN_DOMAIN/$SETUP_KEY"
@@ -351,123 +258,7 @@ fi
 #   用于没有 setup 的壳专发包。
 # inno：清单只写 artifacts.setup；安装版可用，但绿色版无法更新，优先用 full。
 # skip：本次不动壳清单（例如只改服务端、不想触发壳重启）。
-SHELL_UPDATE_MODE="${SHELL_UPDATE_MODE:-auto}"
-SHELL_ARTIFACT_LOCAL=""
-SHELL_TREE_ARTIFACT_LOCAL=""
-SHELL_MANIFEST_LOCAL=""
-SHELL_RELAYUP_MANIFEST_LOCAL=""
-SHELL_TREE_MANIFEST_LOCAL=""
-SHELL_ARTIFACT_KEY=""
-SHELL_TREE_ARTIFACT_KEY=""
-SHELL_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell/manifest.json"
-SHELL_RELAYUP_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell-relayup/manifest.json"
-SHELL_TREE_MANIFEST_KEY="$PRODUCT_DIR/updates/$CHANNEL/shell-relayup-tree/manifest.json"
-
-if [ "$NOTES_ONLY" != "true" ]; then
-  if [ "$SHELL_UPDATE_MODE" = "auto" ]; then
-    if [ -f "$ZIP_PATH" ] && [ -f "$SETUP_PATH" ]; then
-      SHELL_UPDATE_MODE="full"
-    elif [ -f "$ZIP_PATH" ]; then
-      SHELL_UPDATE_MODE="file+tree"
-    elif [ -f "$SETUP_PATH" ]; then
-      SHELL_UPDATE_MODE="inno"
-    else
-      SHELL_UPDATE_MODE="skip"
-    fi
-  fi
-  case "$SHELL_UPDATE_MODE" in
-    file|file+tree|full)
-      [ -f "$ZIP_PATH" ] || { echo "SHELL_UPDATE_MODE=$SHELL_UPDATE_MODE 需要绿色包：$ZIP_PATH" >&2; exit 1; }
-      SHELL_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-shell-${VERSION}-win64.exe"
-      python3 - "$ZIP_PATH" "$SHELL_ARTIFACT_LOCAL" <<'PY_SHELL_EXTRACT'
-import sys, zipfile
-src, dst = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(src) as zf:
-    names = [n for n in zf.namelist() if n.replace("\\", "/").endswith("/xiaotu-shell.exe")]
-    if not names:
-        names = [n for n in zf.namelist() if n.replace("\\", "/") == "xiaotu-shell.exe"]
-    if len(names) != 1:
-        raise SystemExit(f"绿色包内应恰好有一个 xiaotu-shell.exe，实际 {names}")
-    with zf.open(names[0]) as fin, open(dst, "wb") as fout:
-        fout.write(fin.read())
-PY_SHELL_EXTRACT
-      SHELL_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-shell-${VERSION}-win64.exe"
-      # relayup 壳 feed：单文件 artifact，relaunch_exe=xiaotu-shell.exe。
-      SHELL_RELAYUP_MANIFEST_LOCAL="$DIST_DIR/shell-relayup/manifest.json"
-      python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
-        --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
-        --artifact "$SHELL_ARTIFACT_LOCAL" \
-        --artifact-url "$CDN_DOMAIN/$SHELL_ARTIFACT_KEY" \
-        --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
-        --out-dir "$DIST_DIR/shell-relayup"
-      python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
-        --manifest "$SHELL_RELAYUP_MANIFEST_LOCAL" \
-        --pub "$SIGNING_PUB" --artifact "$SHELL_ARTIFACT_LOCAL"
-      if [ "$SHELL_UPDATE_MODE" = "full" ]; then
-        # 全量发布不给安装版 shell 选项：安装版回落到 setup（Inno 全量），
-        # 壳与 server 一起更新；单文件壳产物仍上传，留给 feed 与后续热修。
-        SHELL_ARTIFACTS=("setup=$SETUP_PATH")
-      else
-        SHELL_ARTIFACTS=("shell=$SHELL_ARTIFACT_LOCAL")
-      fi
-
-      if [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
-        # 绿色版整树归档：去掉标准 zip 的顶层目录，根目录即安装根内容。
-        SHELL_TREE_ARTIFACT_LOCAL="$DIST_DIR/xiaotu-shell-${VERSION}-win64-tree.zip"
-        SHELL_TREE_ARTIFACT_KEY="$PRODUCT_DIR/xiaotu-shell-${VERSION}-win64-tree.zip"
-        python3 "$REPO_ROOT/tools/release/make_tree_zip.py" \
-          --src "$ZIP_PATH" --out "$SHELL_TREE_ARTIFACT_LOCAL"
-        SHELL_TREE_MANIFEST_LOCAL="$DIST_DIR/shell-relayup-tree/manifest.json"
-        python3 "$REPO_ROOT/tools/release/relayup_manifest.py" generate \
-          --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" \
-          --artifact "$SHELL_TREE_ARTIFACT_LOCAL" --archive \
-          --artifact-url "$CDN_DOMAIN/$SHELL_TREE_ARTIFACT_KEY" \
-          --key "$SIGNING_KEY" --pub "$SIGNING_PUB" \
-          --out-dir "$DIST_DIR/shell-relayup-tree"
-        python3 "$REPO_ROOT/tools/release/relayup_manifest.py" verify \
-          --manifest "$SHELL_TREE_MANIFEST_LOCAL" \
-          --pub "$SIGNING_PUB" --artifact "$SHELL_TREE_ARTIFACT_LOCAL" --archive
-        SHELL_ARTIFACTS+=("shell-tree=$SHELL_TREE_ARTIFACT_LOCAL")
-      fi
-
-      SHELL_MANIFEST_LOCAL="$DIST_DIR/shell/manifest.json"
-      SHELL_MANIFEST_ARGS=(generate --product "$PRODUCT" --channel "$CHANNEL"
-        --platform windows --version "$VERSION" --build "$BUILD" --min-os "$MIN_OS")
-      for _artifact in "${SHELL_ARTIFACTS[@]}"; do
-        SHELL_MANIFEST_ARGS+=(--artifact "$_artifact")
-      done
-      SHELL_MANIFEST_ARGS+=(--key-id "$KEY_ID" --key "$SIGNING_KEY"
-        --out "$SHELL_MANIFEST_LOCAL" --rollout "${ROLLOUT_PERCENT:-100}")
-      [ -n "$RELEASE_NOTES_URL" ] && SHELL_MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
-      python3 "$REPO_ROOT/tools/release/manifest_v2.py" "${SHELL_MANIFEST_ARGS[@]}"
-      apply_rollout_whitelist "$SHELL_MANIFEST_LOCAL"
-      for _artifact in "${SHELL_ARTIFACTS[@]}"; do
-        python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
-          --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" --artifact "$_artifact"
-      done
-      ;;
-    inno)
-      [ -f "$SETUP_PATH" ] || { echo "SHELL_UPDATE_MODE=inno 需要安装包：$SETUP_PATH" >&2; exit 1; }
-      SHELL_MANIFEST_LOCAL="$DIST_DIR/shell/manifest.json"
-      SHELL_MANIFEST_ARGS=(generate --product "$PRODUCT" --channel "$CHANNEL"
-        --platform windows --version "$VERSION" --build "$BUILD" --min-os "$MIN_OS"
-        --artifact "setup=$SETUP_PATH" --key-id "$KEY_ID"
-        --key "$SIGNING_KEY" --out "$SHELL_MANIFEST_LOCAL"
-        --rollout "${ROLLOUT_PERCENT:-100}")
-      [ -n "$RELEASE_NOTES_URL" ] && SHELL_MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
-      python3 "$REPO_ROOT/tools/release/manifest_v2.py" "${SHELL_MANIFEST_ARGS[@]}"
-      apply_rollout_whitelist "$SHELL_MANIFEST_LOCAL"
-      python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify \
-        --manifest "$SHELL_MANIFEST_LOCAL" --pub "$SIGNING_PUB" \
-        --artifact "setup=$SETUP_PATH"
-      ;;
-    skip)
-      echo "[shell] SHELL_UPDATE_MODE=skip：本次不发布壳更新清单"
-      ;;
-    *)
-      echo "SHELL_UPDATE_MODE 必须是 full / file / file+tree / inno / skip：$SHELL_UPDATE_MODE" >&2; exit 1 ;;
-  esac
-fi
+prepare_shell_updates
 
 echo "===== OSS 发布 · Windows 安装包 ====="
 echo "版本 / channel：          ${VERSION} / ${CHANNEL}"
@@ -491,66 +282,7 @@ STAGE="$(mktemp -d -t xiaotu-win-stage)"
 trap 'rm -rf "$STAGE"' EXIT
 # 清单直接写 dist/；STAGE 只放仅补发说明页时的线上清单快照
 
-oss_upload() {
-  # oss_upload <local_path> <oss_key> <cache_control> <content_type>
-  local LP="$1" OK="$2" CC="$3" CT="$4"
-  "$OSS_PY" - "$OSS_BUCKET" "$OSS_REGION" "$OSS_ACCESS_KEY_ID" "$OSS_ACCESS_KEY_SECRET" \
-    "$LP" "$OK" "$CC" "$CT" <<'PY_EOF'
-import sys, oss2
-bucket, region, ak, sk, lp, ok, cc, ct = sys.argv[1:]
-endpoint = f"https://oss-{region}.aliyuncs.com"
-bkt = oss2.Bucket(oss2.Auth(ak, sk), endpoint, bucket)
-with open(lp, "rb") as f:
-    bkt.put_object(ok, f, headers={"Cache-Control": cc, "Content-Type": ct})
-print(f"  ✓ {ok}  ({ct}, {cc})")
-PY_EOF
-}
-
-# ---- 仅补发说明页：上传 notes + resign 重签清单，不碰安装包 / 绿色包 ----
-if [ "$NOTES_ONLY" = "true" ]; then
-  echo ""
-  echo "===== 仅补发说明页"
-  NOTES_VERSION="${NOTES_VERSION:-$VERSION}"
-  NOTES_FILE="${RELEASE_NOTES_FILE:-$REPO_ROOT/docs/release-notes-$NOTES_VERSION.html}"
-  [ -f "$NOTES_FILE" ] || { echo "发行说明不存在：$NOTES_FILE" >&2; exit 1; }
-  NOTES_URL="${RELEASE_NOTES_URL:-$CDN_DOMAIN/$PRODUCT_DIR/release-notes-$NOTES_VERSION.html}"
-  case "$NOTES_URL" in
-    http://*|https://*) ;;
-    *) echo "RELEASE_NOTES_URL 必须是绝对 http(s) 地址：$NOTES_URL" >&2; exit 2 ;;
-  esac
-
-  LIVE="$STAGE/manifest-live.json"
-  echo "拉取线上清单：$CDN_DOMAIN/$MANIFEST_KEY"
-  curl -fsSL "$CDN_DOMAIN/$MANIFEST_KEY" -o "$LIVE" \
-    || { echo "拉取线上清单失败：$CDN_DOMAIN/$MANIFEST_KEY" >&2; exit 1; }
-  python3 - "$LIVE" "$NOTES_VERSION" <<'PY_CHECK_EOF'
-import json, sys
-body = json.load(open(sys.argv[1], encoding="utf-8"))
-want = sys.argv[2]
-versions = {k: v.get("version") for k, v in body.get("platforms", {}).items()}
-if not versions or set(versions.values()) != {want}:
-    sys.exit(f"线上清单版本 {versions} 与 NOTES_VERSION={want} 不一致，已中止")
-print(f"  线上清单版本：{want}（{', '.join(sorted(versions))}）")
-PY_CHECK_EOF
-
-  SIGNED="$DIST_DIR/manifest.json"
-  echo "重签清单：notes_url=${NOTES_URL}（platform=all）"
-  python3 "$REPO_ROOT/tools/release/manifest_v2.py" resign --manifest "$LIVE" \
-    --key "$SIGNING_KEY" --notes-url "$NOTES_URL" --platform all --out "$SIGNED"
-  python3 "$REPO_ROOT/tools/release/manifest_v2.py" verify --manifest "$SIGNED" --pub "$SIGNING_PUB"
-
-  if [ "$OSS_SKIP" != "true" ]; then
-    echo "上传发行说明 → ${PRODUCT_DIR}/release-notes-${NOTES_VERSION}.html"
-    oss_upload "$NOTES_FILE" "${PRODUCT_DIR}/release-notes-${NOTES_VERSION}.html" \
-      "public, max-age=3600" "text/html; charset=utf-8"
-    echo "上传 manifest.json → $MANIFEST_KEY"
-    oss_upload "$SIGNED" "$MANIFEST_KEY" "no-cache, max-age=60" "application/json"
-  else
-    echo "[dry-run] 未上传；已生成 $SIGNED"
-  fi
-  echo "完成：仅补发说明页，安装包 / 绿色包未改动"
-  exit 0
-fi
+run_notes_only
 
 MANIFEST_V2_PY="$REPO_ROOT/tools/release/manifest_v2.py"
 MANIFEST_LOCAL="$DIST_DIR/manifest.json"
@@ -578,190 +310,14 @@ if [ "$OSS_SKIP" != "true" ]; then
   curl -fsSL "$CDN_DOMAIN/$MANIFEST_KEY" -o "$MANIFEST_LOCAL" 2>/dev/null || rm -f "$MANIFEST_LOCAL"
 fi
 
-# ---- ① 生成并签名 manifest.json（v2）----
-MANIFEST_ARGS=(
-  generate
-  --product "$PRODUCT"
-  --channel "$CHANNEL"
-  --platform windows
-  --version "$VERSION"
-  --build "$BUILD"
-  --min-os "$MIN_OS"
-  --artifact "setup=$SETUP_PATH"
-  --key-id "$KEY_ID"
-  --key "$SIGNING_KEY"
-  --out "$MANIFEST_LOCAL"
-)
-[ -f "$ZIP_PATH" ] && MANIFEST_ARGS+=(--artifact "portable=$ZIP_PATH")
-MANIFEST_ARGS+=(--rollout "$ROLLOUT_PERCENT")
-if [ "$MANDATORY_ON" = "1" ]; then
-  MANIFEST_ARGS+=(--mandatory --mandatory-reason "$MANDATORY_REASON")
-  [ -n "$MANDATORY_DEADLINE" ] && MANIFEST_ARGS+=(--mandatory-deadline "$MANDATORY_DEADLINE")
-fi
-[ -n "$RELEASE_NOTES_URL" ] && MANIFEST_ARGS+=(--notes-url "$RELEASE_NOTES_URL")
-[ -s "$MANIFEST_LOCAL" ] && MANIFEST_ARGS+=(--prev "$MANIFEST_LOCAL")
+build_windows_manifest
+guard_windows_manifest
 
-echo ""
-echo "===== ① 生成 manifest.json（v2）"
-python3 "$MANIFEST_V2_PY" "${MANIFEST_ARGS[@]}"
-apply_rollout_whitelist "$MANIFEST_LOCAL"
+# ---- ④ 上传 setup.exe / 绿色包 / manifest.json，并执行线上门禁 ----
+upload_windows_release
 
-# ---- ② 本地验签 ----
-echo ""
-echo "===== ② 本地验签"
-VERIFY_ARGS=(--manifest "$MANIFEST_LOCAL" --pub "$SIGNING_PUB" --artifact "setup=$SETUP_PATH")
-[ -f "$ZIP_PATH" ] && VERIFY_ARGS+=(--artifact "portable=$ZIP_PATH")
-python3 "$MANIFEST_V2_PY" verify "${VERIFY_ARGS[@]}"
-
-# ---- ③ 发布门禁（三仓库共用 tools/release/guard.py，v2 规则）----
-# 校验 v2 命名、版本/构建号单调、同名覆盖风险、manifest.json 签名与产物一致性，
-# 以及绿色包内壳的清单地址（v2 要求指向 manifest.json）。
-GUARD_PY="${GUARD_PY:-$REPO_ROOT/tools/release/guard.py}"
-GUARD_ARGS=(
-  --product xiaotu --kind win --channel "$CHANNEL"
-  --file "$SETUP_PATH" --name "$V2_SETUP_NAME"
-  --manifest "$MANIFEST_LOCAL" --pub "$SIGNING_PUB" --build "$BUILD"
-# 注：guard.py 已移除 --schema 参数（argparse 无此选项），强制 v2
-)
-if [ -f "$ZIP_PATH" ]; then
-  GUARD_ARGS+=(--zip "$ZIP_PATH" --zip-name "$V2_ZIP_NAME")
-fi
-[ "$OSS_SKIP" = "true" ] && GUARD_ARGS+=(--offline)
-echo ""
-echo "===== ③ 发布门禁"
-python3 "$GUARD_PY" preflight "${GUARD_ARGS[@]}"
-
-# ---- ④ 上传 setup.exe / 绿色包 / manifest.json ----
-if [ "$OSS_SKIP" != "true" ]; then
-  echo ""
-  echo "===== ④ 上传安装包 → $SETUP_KEY"
-  oss_upload "$SETUP_PATH" "$SETUP_KEY" \
-    "public, max-age=31536000, immutable" "application/octet-stream"
-  if [ -n "$ZIP_KEY" ]; then
-    echo "===== ④ 上传绿色包 → $ZIP_KEY"
-    oss_upload "$ZIP_PATH" "$ZIP_KEY" \
-      "public, max-age=31536000, immutable" "application/zip"
-  fi
-  if [ -n "$RELEASE_NOTES_FILE" ]; then
-    echo "===== ④ 上传发行说明 → $NOTES_KEY"
-    oss_upload "$RELEASE_NOTES_FILE" "$NOTES_KEY" \
-      "public, max-age=3600" "text/html; charset=utf-8"
-  fi
-  echo "===== ④ 上传 manifest.json → $MANIFEST_KEY"
-  oss_upload "$MANIFEST_LOCAL" "$MANIFEST_KEY" \
-    "no-cache, max-age=60" "application/json"
-  if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
-      echo "===== ④d 上传壳单文件 → $SHELL_ARTIFACT_KEY"
-      oss_upload "$SHELL_ARTIFACT_LOCAL" "$SHELL_ARTIFACT_KEY" \
-        "public, max-age=31536000, immutable" "application/octet-stream"
-      echo "===== ④d 上传壳 relayup 清单 → $SHELL_RELAYUP_MANIFEST_KEY"
-      oss_upload "$SHELL_RELAYUP_MANIFEST_LOCAL" "$SHELL_RELAYUP_MANIFEST_KEY" \
-        "no-cache, max-age=60" "application/json"
-      if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
-        echo "===== ④d 上传壳整树归档 → $SHELL_TREE_ARTIFACT_KEY"
-        oss_upload "$SHELL_TREE_ARTIFACT_LOCAL" "$SHELL_TREE_ARTIFACT_KEY" \
-          "public, max-age=31536000, immutable" "application/zip"
-        echo "===== ④d 上传壳整树 relayup 清单 → $SHELL_TREE_MANIFEST_KEY"
-        oss_upload "$SHELL_TREE_MANIFEST_LOCAL" "$SHELL_TREE_MANIFEST_KEY" \
-          "no-cache, max-age=60" "application/json"
-      fi
-    fi
-    echo "===== ④d 上传壳清单 → $SHELL_MANIFEST_KEY"
-    oss_upload "$SHELL_MANIFEST_LOCAL" "$SHELL_MANIFEST_KEY" \
-      "no-cache, max-age=60" "application/json"
-  fi
-  if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
-    echo "===== ④c 上传 relayup 清单 → $RELAYUP_MANIFEST_KEY"
-    oss_upload "$RELAYUP_ARTIFACT_LOCAL" "$RELAYUP_ARTIFACT_KEY" \
-      "public, max-age=31536000, immutable" "application/octet-stream"
-    oss_upload "$RELAYUP_MANIFEST_LOCAL" "$RELAYUP_MANIFEST_KEY" \
-      "no-cache, max-age=60" "application/json"
-  fi
-  echo ""
-  echo "===== ④b 线上门禁"
-  python3 "$GUARD_PY" verify-live "${GUARD_ARGS[@]}"
-else
-  echo ""
-  echo "===== ④ [dry-run] 将上传 $SETUP_KEY + $MANIFEST_KEY"
-  [ -n "$ZIP_KEY" ] && echo "===== ④ [dry-run] 将上传 $ZIP_KEY"
-  [ -n "$RELEASE_NOTES_FILE" ] && echo "===== ④ [dry-run] 将上传 $NOTES_KEY"
-  if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
-    echo "===== ④ [dry-run] 将上传 $RELAYUP_ARTIFACT_KEY + $RELAYUP_MANIFEST_KEY"
-  fi
-  if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-    if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
-      echo "===== ④ [dry-run] 将上传 $SHELL_ARTIFACT_KEY + $SHELL_RELAYUP_MANIFEST_KEY"
-    fi
-    if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
-      echo "===== ④ [dry-run] 将上传 $SHELL_TREE_ARTIFACT_KEY + $SHELL_TREE_MANIFEST_KEY"
-    fi
-    echo "===== ④ [dry-run] 将上传 $SHELL_MANIFEST_KEY"
-  fi
-fi
-
-# ---- ⑤ purge CDN ----
-if [ "$OSS_SKIP" != "true" ] && [ "$PURGE" = "true" ]; then
-  echo ""
-  echo "===== ⑤ purge CDN 缓存"
-  purge_urls=("$SETUP_PUBLIC_URL" "$MANIFEST_PUBLIC")
-  [ -n "$ZIP_KEY" ] && purge_urls+=("$ZIP_PUBLIC_URL")
-  [ -n "$RELEASE_NOTES_FILE" ] && purge_urls+=("$RELEASE_NOTES_URL")
-  for url in "${purge_urls[@]}"; do
-    if command -v aliyun >/dev/null 2>&1; then
-      if aliyun cdn RefreshObjectCaches --ObjectPath "$url" >/dev/null 2>&1; then
-        echo "  ✓ $url"
-      else
-        echo "  ✗ purge 失败：${url}（手动 purge）"
-      fi
-    else
-      echo "  (手动 purge：$url)"
-    fi
-  done
-elif [ "$OSS_SKIP" != "true" ]; then
-  echo ""
-  echo "===== ⑤ 跳过 purge（PURGE=false）"
-fi
+# ---- ⑤ purge CDN（PURGE=false 时只在实际上传后提示跳过）----
+purge_windows_cdn
 
 # ---- 完成 ----
-echo ""
-echo "================ 发布完成 ================"
-echo "版本 / build / channel：  $VERSION / $BUILD / $CHANNEL"
-GIT_HASH="$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-echo "commit：                   $GIT_HASH"
-echo "安装包下载地址：          $SETUP_PUBLIC_URL"
-echo "  sha256 / size：         $SETUP_SHA256 / $SETUP_SIZE 字节"
-[ -n "$ZIP_KEY" ] && echo "绿色包下载地址：          $ZIP_PUBLIC_URL
-  sha256 / size：         $ZIP_SHA256 / $ZIP_SIZE 字节"
-echo "manifest.json：            $MANIFEST_PUBLIC"
-if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
-  echo "relayup 清单：              $CDN_DOMAIN/$RELAYUP_MANIFEST_KEY"
-  echo "  产物：                    $CDN_DOMAIN/$RELAYUP_ARTIFACT_KEY"
-fi
-if [ -n "$SHELL_MANIFEST_LOCAL" ]; then
-  # 变量名必须用 ${} 包住：macOS 自带 bash 3.2 在 UTF-8 locale 下会把紧跟其后的
-  # 全角括号首字节并进变量名，set -u 时报 "SHELL_UPDATE_MODE\xef: unbound variable"。
-  echo "壳清单（${SHELL_UPDATE_MODE}）：          $CDN_DOMAIN/$SHELL_MANIFEST_KEY"
-  if [ "$SHELL_UPDATE_MODE" = "file" ] || [ "$SHELL_UPDATE_MODE" = "file+tree" ] || [ "$SHELL_UPDATE_MODE" = "full" ]; then
-    echo "  壳 relayup 清单：          $CDN_DOMAIN/$SHELL_RELAYUP_MANIFEST_KEY"
-    echo "  壳单文件：                $CDN_DOMAIN/$SHELL_ARTIFACT_KEY"
-  fi
-  if [ "$SHELL_UPDATE_MODE" = "full" ] || [ "$SHELL_UPDATE_MODE" = "inno" ]; then
-    echo "  安装版通道（setup）：      $SETUP_PUBLIC_URL"
-  fi
-  if [ -n "$SHELL_TREE_MANIFEST_LOCAL" ]; then
-    echo "  壳整树 relayup 清单：      $CDN_DOMAIN/$SHELL_TREE_MANIFEST_KEY"
-    echo "  壳整树归档：              $CDN_DOMAIN/$SHELL_TREE_ARTIFACT_KEY"
-  fi
-fi
-echo ""
-echo "→ 立即验证："
-if [ "$OSS_SKIP" = "true" ]; then
-  echo "  python3 tools/release/manifest_v2.py verify --manifest $MANIFEST_LOCAL --pub $SIGNING_PUB --artifact setup=$SETUP_PATH"
-  if [ -n "$RELAYUP_MANIFEST_LOCAL" ]; then
-    echo "  python3 tools/release/relayup_manifest.py verify --manifest $RELAYUP_MANIFEST_LOCAL --pub $SIGNING_PUB --artifact $RELAYUP_ARTIFACT_LOCAL"
-  fi
-else
-  echo "  curl -s $MANIFEST_PUBLIC | python3 -m json.tool | head -15"
-  echo "  python3 tools/release/guard.py verify-live ${GUARD_ARGS[*]}"
-fi
+print_windows_completion

@@ -18,7 +18,17 @@ NS_ASSUME_NONNULL_BEGIN
                   healthBase:(nullable NSString*)healthBase
                      channel:(NSString*)channel;
 
+// options 支持可选布尔 auto_check（关闭后手动检查仍可用）；其余键忽略。
+// 结果 code 为 UPDATED；参数类型不对返回 INVALID_ARGUMENT。
+- (void)setOptions:(nullable id)options
+        completion:(void (^)(NSDictionary<NSString*, id>* result))completion;
+
+- (NSDictionary<NSString*, id>*)status;
+
+@end
+
 // 以下桥方法结果字典见本头文件声明与 web/app/update_bridge.js；completion 主线程回调。
+@interface XiaotuUpdater (UpdateCheckActions)
 
 // 立即检查一次（绕过 24h 定时，遵守跳过）；手动检查不设冷却。
 - (void)checkNowWithCompletion:(void (^)(NSDictionary<NSString*, id>* result))completion;
@@ -29,16 +39,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)checkMinSupportedVersionWithCompletion:
     (void (^)(NSDictionary<NSString*, id>* result))completion;
 
+@end
+
+@interface XiaotuUpdater (UpdateInstallActions)
+
 // 无待安装版本返回 NO_PENDING_UPDATE；从只读位置运行返回 TRANSLOCATED；
 // 无 Sparkle（dev 构建）返回 UNAVAILABLE。成功返回 STARTED（Sparkle 接管）。
 - (void)installUpdateWithCompletion:(void (^)(NSDictionary<NSString*, id>* result))completion;
-
-// options 支持可选布尔 auto_check（关闭后手动检查仍可用）；其余键忽略。
-// 结果 code 为 UPDATED；参数类型不对返回 INVALID_ARGUMENT。
-- (void)setOptions:(nullable id)options
-        completion:(void (^)(NSDictionary<NSString*, id>* result))completion;
-
-- (NSDictionary<NSString*, id>*)status;
 
 @end
 

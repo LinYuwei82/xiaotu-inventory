@@ -38,7 +38,11 @@ struct Services {
         stock(database),
         finance(database),
         settlements(database),
-        reports(database),
+        stock_reports(database),
+        sales_reports(database),
+        purchase_reports(database),
+        finance_reports(database),
+        dashboards(database),
         print_templates(database),
         cost_recalc(database),
         settings(database),
@@ -58,7 +62,11 @@ struct Services {
   StockService stock;
   FinanceService finance;
   SettlementService settlements;
-  ReportService reports;
+  StockReportService stock_reports;
+  SalesReportService sales_reports;
+  PurchaseReportService purchase_reports;
+  FinanceReportService finance_reports;
+  DashboardService dashboards;
   PrintTemplateService print_templates;
   CostRecalcService cost_recalc;
   SettingService settings;

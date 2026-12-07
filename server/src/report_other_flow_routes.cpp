@@ -44,7 +44,7 @@ void register_report_other_flow_routes(httplib::Server& server, Services& servic
                      if (params.has("biz_category")) {
                        filter.biz_category = params.text("biz_category");
                      }
-                     const auto rows = services.reports.other_flow_summary(filter);
+                     const auto rows = services.stock_reports.other_flow_summary(filter);
                      const std::string scope = other_flow_scope(filter);
                      const ReportView<OtherFlowSummaryRow> view{
                          .title = "其他出入库汇总",

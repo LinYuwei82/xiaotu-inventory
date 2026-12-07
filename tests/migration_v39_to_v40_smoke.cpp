@@ -39,16 +39,7 @@ void insert_ledger(xiaotu::Conn& conn, std::int64_t id, std::int64_t doc_id,
   stmt.run();
 }
 
-}  // namespace
-
-int main() {
-  namespace fs = std::filesystem;
-  const fs::path root = fs::temp_directory_path() / "xiaotu_migration_v39_v40";
-  std::error_code ignored;
-  fs::remove_all(root, ignored);
-  fs::create_directories(root);
-  const fs::path file = root / "app.db";
-
+static void prepare_v39(const std::filesystem::path& file) {
   {
     xiaotu::Db db(file, 2);
     xiaotu::migrate_to(db, 39);
@@ -81,6 +72,64 @@ int main() {
     });
   }
 
+}
+
+
+static void check_schema_record(xiaotu::Conn& conn) {
+  xiaotu::Stmt max_version(conn, "SELECT MAX(version) FROM schema_migration;");
+  check(max_version.step() && max_version.i64(0) == xiaotu::target_schema_version(),
+        "schema_migration 应记录到目标版本");
+}
+
+static void check_ledger_rows_after_upgrade(xiaotu::Conn& conn) {
+  xiaotu::Stmt ledger(conn,
+                      "SELECT id, qty, amount_cents, batch_no, expiry_date"
+                      " FROM stock_ledger ORDER BY id;");
+  LedgerRow rows[3];
+  int count = 0;
+  while (ledger.step() && count < 3) {
+    rows[count].qty = ledger.i64(1);
+    rows[count].amount = ledger.i64(2);
+    rows[count].batch = ledger.text(3);
+    rows[count].expiry = ledger.text(4);
+    ++count;
+  }
+  check(count == 3, "v40 重建后应保留 3 条库存流水");
+  check(rows[0].qty == 10 && rows[0].amount == 5000 && rows[0].batch == "B001" &&
+            rows[0].expiry.empty(),
+        "普通流水数量/金额/批次应原样保留");
+  check(rows[1].qty == 0 && rows[1].amount == 300,
+        "零数量非零金额的成本调整流水应保留");
+  check(rows[2].qty == -2 && rows[2].amount == -1000, "负数回冲流水应保留");
+}
+
+static void check_other_tables_after_upgrade(xiaotu::Conn& conn) {
+  xiaotu::Stmt item(conn, "SELECT name FROM item WHERE id = 1;");
+  check(item.step() && item.text(0) == "夹具商品", "商品数据不应受迁移影响");
+
+  xiaotu::Stmt token(conn,
+                     "SELECT token_hash, expires_at FROM local_remember_token WHERE id = 1;");
+  check(token.step() && token.text(0) == "hash-v39" &&
+            token.text(1) == "2026-12-01 09:00:00",
+        "记住登录令牌应保留");
+}
+
+static void check_ledger_indexes(xiaotu::Conn& conn) {
+  xiaotu::Stmt indexes(conn,
+                       "SELECT name FROM sqlite_master WHERE type = 'index'"
+                       " AND tbl_name = 'stock_ledger' ORDER BY name;");
+  int uuidx = 0;
+  int plain = 0;
+  while (indexes.step()) {
+    const std::string name = indexes.text(0);
+    if (name.rfind("uk_stock_ledger_doc_line", 0) == 0) ++uuidx;
+    if (name.rfind("idx_stock_ledger_", 0) == 0) ++plain;
+  }
+  check(uuidx == 1, "v40 应重建 doc_line 唯一索引");
+  check(plain == 2, "v40 应重建两条普通索引");
+}
+
+static void verify_v40(const std::filesystem::path& file) {
   // 重新打开并升级到最新（当前 v40）。
   {
     xiaotu::Db db(file, 2);
@@ -91,51 +140,10 @@ int main() {
     check(xiaotu::target_schema_version() >= 40, "目标版本至少应包含 v40");
 
     db.read([&](xiaotu::Conn& conn) {
-      xiaotu::Stmt max_version(conn, "SELECT MAX(version) FROM schema_migration;");
-      check(max_version.step() && max_version.i64(0) == xiaotu::target_schema_version(),
-            "schema_migration 应记录到目标版本");
-
-      xiaotu::Stmt ledger(conn,
-                          "SELECT id, qty, amount_cents, batch_no, expiry_date"
-                          " FROM stock_ledger ORDER BY id;");
-      LedgerRow rows[3];
-      int count = 0;
-      while (ledger.step() && count < 3) {
-        rows[count].qty = ledger.i64(1);
-        rows[count].amount = ledger.i64(2);
-        rows[count].batch = ledger.text(3);
-        rows[count].expiry = ledger.text(4);
-        ++count;
-      }
-      check(count == 3, "v40 重建后应保留 3 条库存流水");
-      check(rows[0].qty == 10 && rows[0].amount == 5000 && rows[0].batch == "B001" &&
-                rows[0].expiry.empty(),
-            "普通流水数量/金额/批次应原样保留");
-      check(rows[1].qty == 0 && rows[1].amount == 300,
-            "零数量非零金额的成本调整流水应保留");
-      check(rows[2].qty == -2 && rows[2].amount == -1000, "负数回冲流水应保留");
-
-      xiaotu::Stmt item(conn, "SELECT name FROM item WHERE id = 1;");
-      check(item.step() && item.text(0) == "夹具商品", "商品数据不应受迁移影响");
-
-      xiaotu::Stmt token(conn,
-                         "SELECT token_hash, expires_at FROM local_remember_token WHERE id = 1;");
-      check(token.step() && token.text(0) == "hash-v39" &&
-                token.text(1) == "2026-12-01 09:00:00",
-            "记住登录令牌应保留");
-
-      xiaotu::Stmt indexes(conn,
-                           "SELECT name FROM sqlite_master WHERE type = 'index'"
-                           " AND tbl_name = 'stock_ledger' ORDER BY name;");
-      int uuidx = 0;
-      int plain = 0;
-      while (indexes.step()) {
-        const std::string name = indexes.text(0);
-        if (name.rfind("uk_stock_ledger_doc_line", 0) == 0) ++uuidx;
-        if (name.rfind("idx_stock_ledger_", 0) == 0) ++plain;
-      }
-      check(uuidx == 1, "v40 应重建 doc_line 唯一索引");
-      check(plain == 2, "v40 应重建两条普通索引");
+      check_schema_record(conn);
+      check_ledger_rows_after_upgrade(conn);
+      check_other_tables_after_upgrade(conn);
+      check_ledger_indexes(conn);
     });
 
     // 新约束：数量与金额同时为 0 的流水必须被拒绝；零数量非零金额继续允许。
@@ -149,6 +157,24 @@ int main() {
     }
     check(zero_rejected, "v40 应拒绝数量与金额同时为 0 的流水");
   }
+}
+
+
+}  // namespace
+
+int main() {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::temp_directory_path() / "xiaotu_migration_v39_v40";
+  std::error_code ignored;
+  fs::remove_all(root, ignored);
+  fs::create_directories(root);
+  const fs::path file = root / "app.db";
+
+  prepare_v39(file);
+
+
+  verify_v40(file);
+
 
   fs::remove_all(root, ignored);
   if (g_failures != 0) {

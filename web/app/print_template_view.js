@@ -3,8 +3,7 @@
  */
 import { escapeHtml } from "./core_format.js";
 
-  // 模板页骨架：标题栏工具栏 + 编辑卡片 + 模板列表卡片。
-  export function printTemplatePageHtml() {
+  function printTemplateHeadHtml() {
     return `
       <div class="page-head">
         <div>
@@ -16,17 +15,18 @@ import { escapeHtml } from "./core_format.js";
           <button class="btn" data-role="new">新建模板</button>
           <button class="btn" data-role="refresh">刷新</button>
         </div>
-      </div>
-      <div class="card" data-role="editor-card" hidden>
-        <div class="card-head">
-          <h3 data-role="editor-title">新建模板</h3>
-          <button class="btn small" type="button" data-role="copy-default">从内置默认复制列</button>
-        </div>
-        <form data-role="editor">
-          <div class="doc-head">
+      </div>`;
+  }
+
+  function printTemplateTargetFieldsHtml() {
+    return `
             <label class="field"><span>名称</span><input data-role="name" maxlength="100" /></label>
             <label class="field"><span>编码</span><input data-role="code" maxlength="50" /></label>
-            <label class="field"><span>目标</span><select data-role="target"></select></label>
+            <label class="field"><span>目标</span><select data-role="target"></select></label>`;
+  }
+
+  function printTemplatePaperFieldsHtml() {
+    return `
             <label class="field"><span>纸张</span>
               <select data-role="page-size">
                 <option value="A4">A4</option>
@@ -65,7 +65,11 @@ import { escapeHtml } from "./core_format.js";
             </label>
             <label class="field" data-role="custom-size"><span>纸张高（mm）</span>
               <input type="number" min="1" max="1000" data-role="paper-height" />
-            </label>
+            </label>`;
+  }
+
+  function printTemplateContentFieldsHtml() {
+    return `
             <label class="field"><span>页眉文本</span>
               <input data-role="header" maxlength="500" placeholder="可用 {title} {date} {doc_no} 等占位符" />
             </label>
@@ -74,7 +78,21 @@ import { escapeHtml } from "./core_format.js";
             </label>
             <label class="checkbox"><input type="checkbox" data-role="show-page-no" />显示页码</label>
             <label class="checkbox"><input type="checkbox" data-role="is-default" />设为该目标默认</label>
-            <label class="checkbox"><input type="checkbox" data-role="active" />启用</label>
+            <label class="checkbox"><input type="checkbox" data-role="active" />启用</label>`;
+  }
+
+  function printTemplateEditorHtml() {
+    return `
+      <div class="card" data-role="editor-card" hidden>
+        <div class="card-head">
+          <h3 data-role="editor-title">新建模板</h3>
+          <button class="btn small" type="button" data-role="copy-default">从内置默认复制列</button>
+        </div>
+        <form data-role="editor">
+          <div class="doc-head">
+            ${printTemplateTargetFieldsHtml()}
+            ${printTemplatePaperFieldsHtml()}
+            ${printTemplateContentFieldsHtml()}
           </div>
           <p class="page-sub" data-role="layout-hint"></p>
           <table class="table print-columns" data-role="columns"></table>
@@ -83,10 +101,19 @@ import { escapeHtml } from "./core_format.js";
             <button class="btn" type="button" data-role="cancel">取消</button>
           </div>
         </form>
-      </div>
+      </div>`;
+  }
+
+  // 模板页骨架：标题栏工具栏 + 编辑卡片 + 模板列表卡片。
+  export function printTemplatePageHtml() {
+    return (
+      printTemplateHeadHtml() +
+      printTemplateEditorHtml() +
+      `
       <div class="card">
         <table class="table" data-role="list"></table>
-      </div>`;
+      </div>`
+    );
   }
 
   // 列配置表：显示/列名/宽度/对齐/字号/加粗/上下移动。

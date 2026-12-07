@@ -76,25 +76,8 @@ std::string read_text(xiaotu::Db& db, const std::string& sql) {
   return value;
 }
 
-}  // namespace
-
-int main() {
-  namespace fs = std::filesystem;
-#if defined(_WIN32)
-  const long process_id = _getpid();
-#else
-  const long process_id = ::getpid();
-#endif
-  const fs::path dir =
-      fs::temp_directory_path() / ("xiaotu-session-" + std::to_string(process_id));
-
-  try {
-    fs::remove_all(dir);
-    const fs::path database = dir / "app.db";
-
-    std::int64_t operator_id = 0;
-    std::string token;
-
+static void create_and_restart_session(const std::filesystem::path& database,
+                                        std::int64_t& operator_id, std::string& token) {
     // ---- 建库、登录、模拟重启 ----
     {
       xiaotu::Db db(database, 2);
@@ -135,6 +118,10 @@ int main() {
       check(!sessions.get(token).has_value(), "登出后会话应失效");
     }
 
+}
+
+static void check_session_lifetime(const std::filesystem::path& database,
+                                   std::int64_t operator_id) {
     {
       xiaotu::Db db(database, 2);
       xiaotu::UserService users(db);
@@ -211,6 +198,29 @@ int main() {
       check(!sessions.get(absolute_token).has_value(),
             "超过签发后绝对上限的会话应被拒绝");
     }
+
+}
+
+}  // namespace
+
+int main() {
+  namespace fs = std::filesystem;
+#if defined(_WIN32)
+  const long process_id = _getpid();
+#else
+  const long process_id = ::getpid();
+#endif
+  const fs::path dir =
+      fs::temp_directory_path() / ("xiaotu-session-" + std::to_string(process_id));
+
+  try {
+    fs::remove_all(dir);
+    const fs::path database = dir / "app.db";
+
+    std::int64_t operator_id = 0;
+    std::string token;
+    create_and_restart_session(database, operator_id, token);
+    check_session_lifetime(database, operator_id);
 
     fs::remove_all(dir);
   } catch (const std::exception& error) {

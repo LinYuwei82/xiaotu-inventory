@@ -27,7 +27,7 @@ void register_report_dashboard_routes(httplib::Server& server, Services& service
                      EditionPolicy::instance().require("report.dashboard");
                      const report_common::ReportParams params(req);
                      const std::string today = params.text("today", today_text());
-                     const auto result = services.reports.dashboard(today);
+                     const auto result = services.dashboards.dashboard(today);
                      const nlohmann::json debtors = report_common::rows_json(
                          result.top_debtors, [](const auto& debtor) {
                            return nlohmann::json{{"partner_id", debtor.partner_id},

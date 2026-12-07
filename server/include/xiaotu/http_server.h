@@ -82,13 +82,37 @@ class HttpServer {
   int inflight_requests() const { return inflight_.load(); }
 
  private:
+  // 构造步骤：传输参数、请求钩子和业务/指标/静态路由分别装配。
+  void configure_transport();
+  void install_request_hooks();
+  void register_metrics_route();
   void register_routes();
   // 路由装配：构造只做传输层配置，具体路由按职责分文件注册。
   void register_health_routes();
   void register_update_routes();
+  void register_update_check_route();
+  void register_update_status_route();
+  void register_update_download_route();
+  void register_update_cancel_route();
+  void register_update_install_route();
+  bool prepare_update_handoff(const std::string& version, int build,
+                              const std::string& update_id,
+                              const std::filesystem::path& payload, bool archive,
+                              int keep_backups, bool require_platform_signature,
+                              std::string& prep_error, bool& draining,
+                              bool& intent_written, std::string& prepare_detail);
   void register_restore_routes();
   void register_auth_routes();
+  void register_me_route();
+  void register_bootstrap_session_route();
+  void register_login_route();
+  void register_password_change_route();
+  void register_logout_route();
   void register_local_auth_routes();
+  void register_local_password_setup_routes();
+  void register_local_remember_exchange_route();
+  void register_local_remember_setting_routes();
+  void register_local_remember_clear_route();
   void register_system_routes();
   void register_static_routes();
   bool consume_bootstrap_token(const std::string& token);

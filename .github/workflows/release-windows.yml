@@ -379,126 +379,12 @@ jobs:
         env:
           XIAOTU_UPDATE_SIGNING_KEY: ${{ secrets.XIAOTU_UPDATE_SIGNING_KEY }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          # 灰度首档：手动输入优先，其次仓库变量；都没有就失败，绝不回退到 generate 的默认 100。
-          $rolloutRaw = '${{ inputs.rollout }}'.Trim()
-          if (-not $rolloutRaw) { $rolloutRaw = '${{ vars.RELEASE_ROLLOUT_PERCENT }}'.Trim() }
-          if (-not $rolloutRaw) {
-            Write-Host "未指定灰度比例：请设仓库变量 RELEASE_ROLLOUT_PERCENT（首档建议 10），或手动触发时填 rollout 输入。"
-            Write-Host "不回退到默认值——manifest_v2.py generate 默认 100，那是全量发布。"
-            exit 1
-          }
-          if ($rolloutRaw -notmatch '^[0-9]+$' -or [int]$rolloutRaw -gt 100) {
-            Write-Host "灰度比例非法：'$rolloutRaw'（必须是 0–100 的整数，0 = 停量，只放行白名单）"
-            exit 1
-          }
-          "ROLLOUT=$rolloutRaw" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "本次发布灰度首档：$rolloutRaw%"
-          New-Item -ItemType Directory -Force dist | Out-Null
-          $keyPath = Join-Path $env:RUNNER_TEMP 'update_signing.pem'
-          [IO.File]::WriteAllText($keyPath, $env:XIAOTU_UPDATE_SIGNING_KEY.Replace("`n", "`r`n"))
-          $v = '${{ env.VERSION }}'; $b = '${{ env.BUILD }}'
-          # 发行说明页随发布上传到 OSS；清单里写 notes_url，客户端「更新说明」直接可打开
-          $notesFile = "docs/release-notes-$v.html"
-          $notesArgs = @()
-          if (Test-Path -LiteralPath $notesFile) {
-            $notesUrl = "https://dl.xiaotu.online/xiaotu/release-notes-$v.html"
-            $notesArgs = @('--notes-url', $notesUrl)
-            Write-Host "清单写 notes_url：$notesUrl"
-          } else {
-            Write-Host "未找到 $notesFile：清单不写 notes_url（不阻断发布）"
-          }
-          # 另一平台段已在线上：先拉线上清单作为 --prev 合并，否则只写 windows 会把 macOS 段丢掉
-          $prev = "dist/manifest.prev.json"
-          $prevArgs = @()
-          try {
-            Invoke-WebRequest -Uri "https://dl.xiaotu.online/xiaotu/updates/${{ inputs.channel || 'stable' }}/manifest.json" `
-              -OutFile $prev -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache' }
-            $prevArgs = @('--prev', $prev)
-            Write-Host "合并线上清单：$prev"
-          } catch {
-            Write-Host "线上清单不可读（首次发布？），不合并"
-          }
-          python tools/release/manifest_v2.py generate `
-            --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
-            --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-            --rollout $rolloutRaw `
-            --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-            --artifact "portable=dist/xiaotu-inventory-$v-win64.zip" `
-            --key $keyPath --out dist/manifest.json @prevArgs @notesArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/release/manifest_v2.py verify `
-            --manifest dist/manifest.json --key $keyPath `
-            --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-            --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          # 壳更新：独立 v2 壳清单 + relayup 源（feed 为 v3 统一信封，无 detached .sig）。
-          #   全量发布给安装版 setup（Inno 全量，壳与 server 一起换）、给绿色版
-          #   shell-tree（relayup archive 整树替换）。清单里**不写 shell**：安装版若
-          #   选到 artifacts.shell，file 模式只替换 xiaotu-shell.exe，server 会永远
-          #   停在旧版，服务端业务修复传不到安装版用户。
-          #   只改壳的紧急热修由 publish_windows.sh SHELL_UPDATE_MODE=file 发布。
-          $shellTmp = Join-Path $env:RUNNER_TEMP "shell-extract"
-          Remove-Item -LiteralPath $shellTmp -Recurse -Force -ErrorAction SilentlyContinue
-          Expand-Archive -Path "dist/xiaotu-inventory-$v-win64.zip" -DestinationPath $shellTmp
-          $shellExe = Get-ChildItem -Path $shellTmp -Recurse -Filter xiaotu-shell.exe | Select-Object -First 1
-          if (-not $shellExe) { throw "绿色包内没有 xiaotu-shell.exe" }
-          Copy-Item $shellExe.FullName "dist/xiaotu-shell-$v-win64.exe" -Force
-          python tools/release/relayup_manifest.py generate `
-            --version $v --build $b --channel ${{ inputs.channel || 'stable' }} `
-            --artifact "dist/xiaotu-shell-$v-win64.exe" `
-            --artifact-url "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64.exe" `
-            --key $keyPath --out-dir dist/shell-relayup
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/release/make_tree_zip.py `
-            --src "dist/xiaotu-inventory-$v-win64.zip" `
-            --out "dist/xiaotu-shell-$v-win64-tree.zip"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/release/relayup_manifest.py generate `
-            --version $v --build $b --channel ${{ inputs.channel || 'stable' }} `
-            --artifact "dist/xiaotu-shell-$v-win64-tree.zip" --archive `
-            --artifact-url "https://dl.xiaotu.online/xiaotu/xiaotu-shell-$v-win64-tree.zip" `
-            --key $keyPath --out-dir dist/shell-relayup-tree
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/release/manifest_v2.py generate `
-            --product xiaotu --channel ${{ inputs.channel || 'stable' }} --platform windows `
-            --version $v --build $b --min-os 10.0 --key-id 2026-11 `
-            --rollout $rolloutRaw `
-            --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-            --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip" `
-            --key $keyPath --out dist/shell/manifest.json @notesArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/release/manifest_v2.py verify `
-            --manifest dist/shell/manifest.json --key $keyPath `
-            --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-            --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # 灰度白名单：命中名单的设备无视 rollout_percent（含 0）都收到更新。
-          # manifest_whitelist.py 会先验原签名再重签，因此这一步之后必须重新 verify。
-          $wlFile = 'deploy/rollout_whitelist.txt'
-          if (Test-Path -LiteralPath $wlFile) {
-            foreach ($m in @('dist/manifest.json', 'dist/shell/manifest.json')) {
-              Write-Host "写入灰度白名单：$m ← $wlFile"
-              python tools/package/manifest_whitelist.py --manifest $m --key $keyPath `
-                --file $wlFile --platform windows --rollout $rolloutRaw --out $m
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            python tools/release/manifest_v2.py verify `
-              --manifest dist/manifest.json --key $keyPath `
-              --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-              --artifact "portable=dist/xiaotu-inventory-$v-win64.zip"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            python tools/release/manifest_v2.py verify `
-              --manifest dist/shell/manifest.json --key $keyPath `
-              --artifact "setup=dist/xiaotu-inventory-$v-win64-setup.exe" `
-              --artifact "shell-tree=dist/xiaotu-shell-$v-win64-tree.zip"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            Write-Host "未找到 $wlFile：清单不带白名单，rollout 起始即对全量分桶生效（首档请确认这是期望行为）"
-          }
-          $pubHex = (python tools/release/manifest_v2.py pubkey --key $keyPath) -replace '.*：', ''
-          "PUB_HEX=$pubHex" | Out-File -FilePath $env:GITHUB_ENV -Append
+          . ./.github/scripts/release_manifest.ps1 `
+            -Version '${{ env.VERSION }}' `
+            -Build '${{ env.BUILD }}' `
+            -Channel '${{ inputs.channel || 'stable' }}' `
+            -RolloutInput '${{ inputs.rollout }}' `
+            -RolloutVariable '${{ vars.RELEASE_ROLLOUT_PERCENT }}'
 
       # 失败重跑时，上一次可能已把 setup/zip 传成 immutable 对象但没写清单；
       # 同名不同内容会被 guard preflight 拒绝。只在手动勾选时删除本次版本对应的
@@ -512,30 +398,8 @@ jobs:
           OSS_BUCKET: ${{ vars.OSS_BUCKET || 'xiaotu-update-sz' }}
           OSS_REGION: ${{ vars.OSS_REGION || 'cn-shenzhen' }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          python -m pip install --quiet oss2
-          $env:VERSION = '${{ env.VERSION }}'
-          $py = @'
-          import os, oss2
-          ak, sk = os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"]
-          endpoint = f"https://oss-{os.environ.get('OSS_REGION', 'cn-shenzhen')}.aliyuncs.com"
-          bkt = oss2.Bucket(oss2.Auth(ak, sk), endpoint, os.environ.get('OSS_BUCKET', 'xiaotu-update-sz'))
-          v = os.environ["VERSION"]
-          keys = [
-              f"xiaotu/xiaotu-{v}-win64-setup.exe",
-              f"xiaotu/xiaotu-{v}-win64-portable.zip",
-              f"xiaotu/xiaotu-shell-{v}-win64.exe",
-              f"xiaotu/xiaotu-shell-{v}-win64-tree.zip",
-          ]
-          for k in keys:
-              if bkt.object_exists(k):
-                  bkt.delete_object(k)
-                  print(f"  delete {k}")
-              else:
-                  print(f"  skip   {k}")
-          '@
-          $py | Out-File "$env:RUNNER_TEMP\purge.py" -Encoding utf8
-          python "$env:RUNNER_TEMP\purge.py"
+          . ./.github/scripts/purge_orphans.ps1 `
+            -Version '${{ env.VERSION }}'
 
       - name: guard preflight（v2）
         shell: pwsh
@@ -559,61 +423,9 @@ jobs:
           OSS_BUCKET: ${{ vars.OSS_BUCKET || 'xiaotu-update-sz' }}
           OSS_REGION: ${{ vars.OSS_REGION || 'cn-shenzhen' }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          python -m pip install --quiet oss2
-          $v = '${{ env.VERSION }}'
-          $env:UPLOAD_SETUP = "dist/xiaotu-inventory-$v-win64-setup.exe"
-          $env:UPLOAD_ZIP = "dist/xiaotu-inventory-$v-win64.zip"
-          $env:UPLOAD_MANIFEST = 'dist/manifest.json'
-          $env:UPLOAD_SHELL = "dist/xiaotu-shell-$v-win64.exe"
-          $env:UPLOAD_SHELL_TREE = "dist/xiaotu-shell-$v-win64-tree.zip"
-          $env:UPLOAD_SHELL_MANIFEST = 'dist/shell/manifest.json'
-          $env:UPLOAD_SHELL_RELAYUP_MANIFEST = 'dist/shell-relayup/manifest.json'
-          $env:UPLOAD_SHELL_TREE_RELAYUP_MANIFEST = 'dist/shell-relayup-tree/manifest.json'
-          $notesFile = "docs/release-notes-$v.html"
-          if (Test-Path -LiteralPath $notesFile) {
-            $env:UPLOAD_NOTES_PATH = $notesFile
-            $env:UPLOAD_NOTES_KEY = "xiaotu/release-notes-$v.html"
-          }
-          $env:CHANNEL = '${{ inputs.channel || 'stable' }}'
-          $py = @'
-          import os, oss2
-          ak, sk = os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"]
-          endpoint = f"https://oss-{os.environ.get('OSS_REGION', 'cn-shenzhen')}.aliyuncs.com"
-          bkt = oss2.Bucket(oss2.Auth(ak, sk), endpoint, os.environ.get('OSS_BUCKET', 'xiaotu-update-sz'))
-          jobs = [
-              ("UPLOAD_SETUP", "xiaotu/xiaotu-{v}-win64-setup.exe",
-               "application/octet-stream", "public, max-age=31536000, immutable"),
-              ("UPLOAD_ZIP", "xiaotu/xiaotu-{v}-win64-portable.zip",
-               "application/zip", "public, max-age=31536000, immutable"),
-              ("UPLOAD_MANIFEST", "xiaotu/updates/{ch}/manifest.json",
-               "application/json", "no-cache, max-age=60"),
-              ("UPLOAD_SHELL", "xiaotu/xiaotu-shell-{v}-win64.exe",
-               "application/octet-stream", "public, max-age=31536000, immutable"),
-              ("UPLOAD_SHELL_TREE", "xiaotu/xiaotu-shell-{v}-win64-tree.zip",
-               "application/zip", "public, max-age=31536000, immutable"),
-              ("UPLOAD_SHELL_RELAYUP_MANIFEST", "xiaotu/updates/{ch}/shell-relayup/manifest.json",
-               "application/json", "no-cache, max-age=60"),
-              ("UPLOAD_SHELL_TREE_RELAYUP_MANIFEST", "xiaotu/updates/{ch}/shell-relayup-tree/manifest.json",
-               "application/json", "no-cache, max-age=60"),
-              ("UPLOAD_SHELL_MANIFEST", "xiaotu/updates/{ch}/shell/manifest.json",
-               "application/json", "no-cache, max-age=60"),
-          ]
-          for env_key, key_tpl, ct, cc in jobs:
-              key = key_tpl.format(v=os.environ["VERSION"], ch=os.environ["CHANNEL"])
-              with open(os.environ[env_key], "rb") as f:
-                  bkt.put_object(key, f, headers={"Cache-Control": cc, "Content-Type": ct})
-              print(f"  OK {key}")
-          notes = os.environ.get("UPLOAD_NOTES_PATH")
-          if notes:
-              key = os.environ["UPLOAD_NOTES_KEY"]
-              bkt.put_object_from_file(key, notes, headers={
-                  "Cache-Control": "public, max-age=3600",
-                  "Content-Type": "text/html; charset=utf-8"})
-              print(f"  OK {key}")
-          '@
-          $py | Out-File "$env:RUNNER_TEMP\upload.py" -Encoding utf8
-          python "$env:RUNNER_TEMP\upload.py"
+          . ./.github/scripts/upload_oss.ps1 `
+            -Version '${{ env.VERSION }}' `
+            -Channel '${{ inputs.channel || 'stable' }}'
 
       - name: guard verify-live（v2）
         if: ${{ inputs.dry_run != true }}

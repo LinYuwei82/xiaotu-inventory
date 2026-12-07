@@ -6,6 +6,26 @@
 // 用不存在的程序名启动子进程，验证失败原因可用。
 // Windows：CreateProcessW 直接失败，必须 started=false 且带系统错误码；
 // POSIX：fork 成功后由子进程 execvp 失败，按既有约定以 127 退出。
+static void check_clean_messages(int& failures) {
+  const auto check_clean = [&failures](const std::string& input, const std::string& expected,
+                                       const char* label) {
+    const std::string actual = xiaotu::clean_windows_error_message(input);
+    if (actual != expected) {
+      std::cerr << label << " 清理结果不符，期望 [" << expected << "]，实际 [" << actual << "]"
+                << std::endl;
+      ++failures;
+    }
+  };
+  check_clean("无法启动程序（系统错误 193：%1 不是有效的 Win32 应用程序。）",
+              "无法启动程序（系统错误 193：不是有效的 Win32 应用程序。）", "带 %1 的中文消息");
+  check_clean("%1", "", "只有编号占位符");
+  check_clean("%n", "", "只有换行转义");
+  check_clean("100%% %n %2 可用", "100% 可用", "%% 与转义");
+  check_clean("参数（%1）无效", "参数无效", "空括号");
+  check_clean("10% 可用", "10% 可用", "非占位符百分号");
+
+}
+
 int main() {
   int failures = 0;
   const xiaotu::ProcessResult result =
@@ -41,22 +61,8 @@ int main() {
 
   // 清理函数单测：直接喂带 %N 的消息，不依赖 Windows 真实系统描述。
   // 断言的是“占位符清掉、空白与空括号不残留”，不是某句具体文案。
-  const auto check_clean = [&failures](const std::string& input, const std::string& expected,
-                                       const char* label) {
-    const std::string actual = xiaotu::clean_windows_error_message(input);
-    if (actual != expected) {
-      std::cerr << label << " 清理结果不符，期望 [" << expected << "]，实际 [" << actual << "]"
-                << std::endl;
-      ++failures;
-    }
-  };
-  check_clean("无法启动程序（系统错误 193：%1 不是有效的 Win32 应用程序。）",
-              "无法启动程序（系统错误 193：不是有效的 Win32 应用程序。）", "带 %1 的中文消息");
-  check_clean("%1", "", "只有编号占位符");
-  check_clean("%n", "", "只有换行转义");
-  check_clean("100%% %n %2 可用", "100% 可用", "%% 与转义");
-  check_clean("参数（%1）无效", "参数无效", "空括号");
-  check_clean("10% 可用", "10% 可用", "非占位符百分号");
+  check_clean_messages(failures);
+
 
   // 下面两组断言守的是「未启动」与「已启动但收集失败」必须可区分这一语义，
   // 不锁定整句措辞：未启动只要求原样透出底层错误；收集失败只要求带「已启动」
